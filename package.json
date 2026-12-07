@@ -1,0 +1,40 @@
+{
+  "name": "log-inn",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A VR web browser: bookmarks are cabins in a night landscape, websites are buildings you walk through.",
+  "scripts": {
+    "dev": "vite",
+    "dev:lan": "vite --host --mode https",
+    "build": "tsc --noEmit && vite build && vite build --ssr server/main.ts",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "playwright test",
+    "test:all": "npm run typecheck && npm run test && npm run test:e2e",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "@types/webxr": "^0.5.24",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "jsdom": "^31.0.1",
+    "three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "bin": {
+    "log-inn": "dist/server.js"
+  },
+  "files": [
+    "dist"
+  ]
+}

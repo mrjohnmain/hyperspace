@@ -1,0 +1,782 @@
+/**
+ * The head-up display: compass, navigation buttons, status text and screen fade. It's all in
+ * the 3D scene, attached to the camera, so it works identically on a monitor and in a headset.
+ */
+import * as THREE from 'three';
+import { canvasTexture, context2d, createCanvas } from '../scene/canvas';
+
+const HUD_PX_W = 1024;
+const HUD_PX_H = 96;
+const CRUMB_PX_W = 1536;
+const CRUMB_PX_H = 64;
+/** At the very top of the view. */
+const CRUMB_TOP_FRACTION = 0.04;
+/** Space kept beside the compass for the app's name, as a share of half the view's width. */
+const BRAND_ROOM = 0.28;
+const CRUMB_MAX_CHARS = 30;
+const CRUMB_SEPARATOR = '  ›  ';
+const SLIDER_PX_W = 384;
+const SLIDER_PX_H = 112;
+const COMPASS_PX = 256;
+const BUTTON_PX = 96;
+const DISTANCE = 1;
+const STATUS_WIDTH = 0.8;
+/** Controls need to be bigger in a headset, to be easy to hit with a controller ray. */
+const IMMERSIVE_SCALE = 1.5;
+/** A comfortable region of a headset's view, as the frame to anchor to. */
+const IMMERSIVE_HALF_W = 0.62;
+const IMMERSIVE_HALF_H = 0.46;
+
+export type HudButtonId =
+  | 'back'
+  | 'open'
+  | 'home'
+  | 'turnLeft'
+  | 'forward'
+  | 'turnRight'
+  | 'strafeLeft'
+  | 'backward'
+  | 'strafeRight'
+  | 'lookUp'
+  | 'bookmarks'
+  | 'lookDown'
+  | 'origin';
+
+export interface HudButtonDef {
+  id: HudButtonId;
+  label: string;
+  /** Held buttons act for as long as they're pressed; others act once on press. */
+  hold: boolean;
+  col: number;
+  row: number;
+  /** Words on a button the full width of the grid, in place of a symbol. */
+  text?: string;
+}
+
+export const HUD_BUTTONS: HudButtonDef[] = [
+  { id: 'back', label: 'Back (Backspace)', hold: false, col: 0, row: 0 },
+  { id: 'open', label: 'Open what the ring is on (Space)', hold: false, col: 1, row: 0 },
+  { id: 'home', label: 'Back to the valley (H)', hold: false, col: 2, row: 0 },
+  { id: 'turnLeft', label: 'Turn left (←)', hold: true, col: 0, row: 1 },
+  { id: 'forward', label: 'Walk forward (W)', hold: true, col: 1, row: 1 },
+  { id: 'turnRight', label: 'Turn right (→)', hold: true, col: 2, row: 1 },
+  { id: 'strafeLeft', label: 'Step left (Shift + ←)', hold: true, col: 0, row: 2 },
+  { id: 'backward', label: 'Walk backward (S)', hold: true, col: 1, row: 2 },
+  { id: 'strafeRight', label: 'Step right (Shift + →)', hold: true, col: 2, row: 2 },
+  { id: 'lookUp', label: 'Look up (Shift + ↑)', hold: true, col: 0, row: 3 },
+  { id: 'origin', label: 'Return to the start (O)', hold: false, col: 1, row: 3 },
+  { id: 'lookDown', label: 'Look down (Shift + ↓)', hold: true, col: 2, row: 3 },
+  { id: 'bookmarks', label: 'Bookmarks (N)', hold: false, col: 0, row: 4, text: 'Bookmarks' },
+];
+
+export const MIN_SPEED = 0.25;
+export const MAX_SPEED = 4;
+/** Each end is the same number of doublings from normal, which is the slider's middle. */
+const SPEED_RANGE = MAX_SPEED / MIN_SPEED;
+/** The track stops short of the ends, so that the knob stays on the control. */
+const SLIDER_INSET = 0.09;
+/** Near the middle, it settles on exactly normal speed. */
+const SLIDER_DETENT = 0.03;
+
+/** Movement speed for a slider position from 0 to 1. */
+export function speedAt(fraction: number): number {
+  const f = Math.max(0, Math.min(1, fraction));
+  if (Math.abs(f - 0.5) < SLIDER_DETENT) return 1;
+  return Math.round(MIN_SPEED * SPEED_RANGE ** f * 100) / 100;
+}
+
+/** Slider position for a movement speed. */
+export function sliderPosition(speed: number): number {
+  const clamped = Math.max(MIN_SPEED, Math.min(MAX_SPEED, speed));
+  return Math.log(clamped / MIN_SPEED) / Math.log(SPEED_RANGE);
+}
+
+export interface HudLayout {
+  compass: { x: number; y: number; radius: number };
+  buttons: Record<HudButtonId, { x: number; y: number; size: number; width: number }>;
+  slider: { x: number; y: number; width: number; height: number };
+  /** Under the name in the top-left corner, up to the compass. */
+  crumbs: { x: number; y: number; width: number; height: number };
+  statusY: number;
+  /** Keeps the status text inside narrow windows. */
+  statusScale: number;
+}
+
+/** Anchors everything to the top-right of a view with these half-extents at the HUD's distance. */
+export function hudLayout(halfW: number, halfH: number, scale = 1): HudLayout {
+  const size = Math.min(halfH * 0.09, halfW * 0.07) * scale;
+  const gap = size * 0.12;
+  const margin = size * 0.35;
+  const gridW = size * 3 + gap * 2;
+  const radius = gridW / 2;
+  const left = halfW - margin - gridW;
+  const compass = { x: left + radius, y: halfH - margin - radius, radius };
+  const gridTop = compass.y - radius - gap * 2;
+  const buttons = {} as HudLayout['buttons'];
+  for (const def of HUD_BUTTONS) {
+    buttons[def.id] = {
+      x: def.text ? left + gridW / 2 : left + size / 2 + def.col * (size + gap),
+      y: gridTop - size / 2 - def.row * (size + gap),
+      size,
+      width: def.text ? gridW : size,
+    };
+  }
+  const rows = Math.max(...HUD_BUTTONS.map((def) => def.row)) + 1;
+  const sliderHeight = size * 0.8;
+  const slider = { x: left + gridW / 2, y: gridTop - rows * (size + gap) - gap - sliderHeight / 2, width: gridW, height: sliderHeight };
+  const crumbsLeft = -halfW + margin;
+  const crumbsRoom = Math.max(size, left - margin - halfW * BRAND_ROOM - crumbsLeft);
+  const crumbsHeight = Math.min(size * 0.6, (crumbsRoom * CRUMB_PX_H) / CRUMB_PX_W);
+  const crumbsWidth = (crumbsHeight * CRUMB_PX_W) / CRUMB_PX_H;
+  const crumbs = { x: crumbsLeft + crumbsWidth / 2, y: halfH * (1 - CRUMB_TOP_FRACTION) - crumbsHeight / 2, width: crumbsWidth, height: crumbsHeight };
+  return { compass, buttons, slider, crumbs, statusY: -halfH * 0.6, statusScale: Math.min(1, (halfW * 1.8) / STATUS_WIDTH) };
+}
+
+/** Half-extents of the view at the HUD's distance. */
+export function viewExtents(aspect: number, fovDeg: number): { halfW: number; halfH: number } {
+  const halfH = Math.tan((fovDeg * Math.PI) / 360) * DISTANCE;
+  return { halfW: halfH * aspect, halfH };
+}
+
+/** Compass bearing in degrees, clockwise from north (-z), for a horizontal direction. */
+export function headingFromDirection(x: number, z: number): number {
+  const degrees = (Math.atan2(x, -z) * 180) / Math.PI;
+  return (degrees + 360) % 360;
+}
+
+const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+export function cardinal(degrees: number): string {
+  return CARDINALS[Math.round(((degrees % 360) + 360) % 360 / 45) % 8];
+}
+
+type Ctx = CanvasRenderingContext2D;
+
+/** The rotating card: north up in its own frame, degree ticks and cardinal letters. */
+export function paintCompassCard(ctx: Ctx, size: number): void {
+  const c = size / 2;
+  ctx.clearRect(0, 0, size, size);
+  ctx.beginPath();
+  ctx.arc(c, c, c - 2, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.82)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.85)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let degrees = 0; degrees < 360; degrees += 15) {
+    const angle = (degrees * Math.PI) / 180;
+    const major = degrees % 90 === 0;
+    const minor = degrees % 45 === 0;
+    const sin = Math.sin(angle);
+    const cos = Math.cos(angle);
+    const outer = c - 8;
+    const inner = outer - (major ? 18 : minor ? 13 : 7);
+    ctx.beginPath();
+    ctx.moveTo(c + sin * inner, c - cos * inner);
+    ctx.lineTo(c + sin * outer, c - cos * outer);
+    ctx.lineWidth = major ? 4 : 2;
+    ctx.strokeStyle = degrees === 0 ? '#ff5b4f' : 'rgba(223, 230, 255, 0.8)';
+    ctx.stroke();
+    if (major) {
+      const letter = CARDINALS[degrees / 45];
+      ctx.save();
+      ctx.translate(c + sin * (c - 46), c - cos * (c - 46));
+      ctx.rotate(angle);
+      ctx.font = `700 ${size * 0.15}px system-ui, sans-serif`;
+      ctx.fillStyle = degrees === 0 ? '#ff5b4f' : '#eef2ff';
+      ctx.fillText(letter, 0, 0);
+      ctx.restore();
+    }
+  }
+}
+
+/** The fixed marker at the top of the compass, showing which way you face. */
+export function paintCompassMarker(ctx: Ctx, size: number): void {
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.moveTo(size / 2, 14);
+  ctx.lineTo(size / 2 - 11, -6);
+  ctx.lineTo(size / 2 + 11, -6);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function paintCompassReadout(ctx: Ctx, size: number, text: string): void {
+  ctx.clearRect(0, 0, size, size);
+  ctx.font = `700 ${size * 0.5}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText(text, size / 2, size / 2);
+}
+
+function arrow(ctx: Ctx, c: number, angle: number, length: number): void {
+  ctx.save();
+  ctx.translate(c, c);
+  ctx.rotate(angle);
+  ctx.beginPath();
+  ctx.moveTo(0, -length);
+  ctx.lineTo(length * 0.72, length * 0.45);
+  ctx.lineTo(-length * 0.72, length * 0.45);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/** A button with words on it. */
+export function paintWordButton(ctx: Ctx, width: number, height: number, text: string): void {
+  ctx.clearRect(0, 0, width, height);
+  ctx.beginPath();
+  ctx.roundRect(2, 2, width - 4, height - 4, height * 0.2);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = `600 ${height * 0.42}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#eef2ff';
+  ctx.fillText(text, width / 2, height / 2 + 2);
+}
+
+/** Button faces are drawn as shapes, so they don't depend on what fonts exist. */
+export function paintButton(ctx: Ctx, size: number, id: HudButtonId): void {
+  const c = size / 2;
+  const unit = size * 0.26;
+  ctx.clearRect(0, 0, size, size);
+  ctx.beginPath();
+  ctx.roundRect(2, 2, size - 4, size - 4, size * 0.2);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#eef2ff';
+  ctx.strokeStyle = '#eef2ff';
+  ctx.lineWidth = size * 0.07;
+  ctx.lineCap = 'round';
+  switch (id) {
+    case 'forward':
+      return arrow(ctx, c, 0, unit);
+    case 'backward':
+      return arrow(ctx, c, Math.PI, unit);
+    case 'strafeLeft':
+      return arrow(ctx, c, -Math.PI / 2, unit);
+    case 'strafeRight':
+      return arrow(ctx, c, Math.PI / 2, unit);
+    case 'back':
+      ctx.beginPath();
+      ctx.moveTo(c + unit, c);
+      ctx.lineTo(c - unit * 0.5, c);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(c - unit * 1.1, c);
+      ctx.lineTo(c - unit * 0.3, c - unit * 0.65);
+      ctx.lineTo(c - unit * 0.3, c + unit * 0.65);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    case 'home':
+      ctx.beginPath();
+      ctx.moveTo(c, c - unit * 1.1);
+      ctx.lineTo(c + unit * 1.1, c - unit * 0.05);
+      ctx.lineTo(c + unit * 0.7, c - unit * 0.05);
+      ctx.lineTo(c + unit * 0.7, c + unit);
+      ctx.lineTo(c - unit * 0.7, c + unit);
+      ctx.lineTo(c - unit * 0.7, c - unit * 0.05);
+      ctx.lineTo(c - unit * 1.1, c - unit * 0.05);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    case 'origin':
+      // A map pin.
+      ctx.beginPath();
+      ctx.arc(c, c - unit * 0.35, unit * 0.7, Math.PI * 0.85, Math.PI * 0.15);
+      ctx.lineTo(c, c + unit * 1.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(8, 11, 24, 0.9)';
+      ctx.beginPath();
+      ctx.arc(c, c - unit * 0.35, unit * 0.26, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    case 'open':
+      ctx.beginPath();
+      ctx.arc(c, c, unit * 0.8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(c, c, unit * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    case 'turnLeft':
+    case 'turnRight': {
+      const left = id === 'turnLeft';
+      ctx.beginPath();
+      ctx.arc(c, c + unit * 0.2, unit * 0.85, left ? -Math.PI * 0.1 : -Math.PI * 0.9, left ? -Math.PI * 0.8 : -Math.PI * 0.2, left);
+      ctx.stroke();
+      const tipX = c + (left ? -1 : 1) * unit * 0.9;
+      const tipY = c - unit * 0.1;
+      ctx.beginPath();
+      ctx.moveTo(tipX + (left ? -1 : 1) * unit * 0.35, tipY - unit * 0.1);
+      ctx.lineTo(tipX - (left ? -1 : 1) * unit * 0.5, tipY - unit * 0.35);
+      ctx.lineTo(tipX - (left ? -1 : 1) * unit * 0.25, tipY + unit * 0.45);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
+    case 'lookUp':
+    case 'lookDown': {
+      const dir = id === 'lookUp' ? 1 : -1;
+      ctx.beginPath();
+      ctx.moveTo(c - unit, c + dir * unit * 0.3);
+      ctx.lineTo(c, c - dir * unit * 0.5);
+      ctx.lineTo(c + unit, c + dir * unit * 0.3);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(c - unit, c + dir * unit);
+      ctx.lineTo(c + unit, c + dir * unit);
+      ctx.stroke();
+      return;
+    }
+  }
+}
+
+/** The speed slider: its value in words, above a track with a knob. */
+export function paintSlider(ctx: Ctx, width: number, height: number, speed: number): void {
+  ctx.clearRect(0, 0, width, height);
+  ctx.beginPath();
+  ctx.roundRect(2, 2, width - 4, height - 4, height * 0.18);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.78)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.font = `600 ${height * 0.34}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#eef2ff';
+  ctx.fillText(`Speed ${speed}×`, width / 2, height * 0.3);
+  const y = height * 0.72;
+  const from = width * SLIDER_INSET;
+  const to = width * (1 - SLIDER_INSET);
+  const knob = from + (to - from) * sliderPosition(speed);
+  ctx.lineCap = 'round';
+  ctx.lineWidth = height * 0.08;
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.4)';
+  ctx.beginPath();
+  ctx.moveTo(from, y);
+  ctx.lineTo(to, y);
+  ctx.stroke();
+  ctx.strokeStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.moveTo(from, y);
+  ctx.lineTo(knob, y);
+  ctx.stroke();
+  // A tick at normal speed, to find it again.
+  ctx.fillStyle = 'rgba(223, 230, 255, 0.8)';
+  ctx.fillRect((from + to) / 2 - 1.5, y - height * 0.11, 3, height * 0.22);
+  ctx.beginPath();
+  ctx.arc(knob, y, height * 0.11, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffd166';
+  ctx.fill();
+}
+
+export interface CrumbRegion {
+  /** Its place in the history, or null for the marker standing in for those that don't fit. */
+  index: number | null;
+  label: string;
+  x: number;
+  width: number;
+}
+
+const clampLabel = (label: string) => (label.length > CRUMB_MAX_CHARS ? `${label.slice(0, CRUMB_MAX_CHARS - 1).trimEnd()}…` : label);
+
+/** Which crumbs fit, and where. When too many, the oldest give way, except where it all began. */
+export function layoutCrumbs(labels: readonly string[], width: number, measure: (text: string) => number): CrumbRegion[] {
+  const pad = 14;
+  const separator = measure(CRUMB_SEPARATOR);
+  const widthOf = (label: string) => measure(label) + pad * 2;
+  const clamped = labels.map(clampLabel);
+  const total = (indexes: number[]) => indexes.reduce((sum, i) => sum + widthOf(clamped[i]) + separator, -separator);
+  let shown = clamped.map((_, i) => i);
+  const gap = '…';
+  let hasGap = false;
+  while (shown.length > 2 && total(shown) + (hasGap ? widthOf(gap) + separator : 0) > width) {
+    shown = [shown[0], ...shown.slice(2)];
+    hasGap = true;
+  }
+  const regions: CrumbRegion[] = [];
+  let x = 0;
+  shown.forEach((index, i) => {
+    regions.push({ index, label: clamped[index], x, width: widthOf(clamped[index]) });
+    x += widthOf(clamped[index]) + separator;
+    if (i === 0 && hasGap) {
+      regions.push({ index: null, label: gap, x, width: widthOf(gap) });
+      x += widthOf(gap) + separator;
+    }
+  });
+  return regions;
+}
+
+function paintCrumbs(ctx: Ctx, regions: readonly CrumbRegion[]): void {
+  ctx.clearRect(0, 0, CRUMB_PX_W, CRUMB_PX_H);
+  ctx.font = CRUMB_FONT;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const last = regions[regions.length - 1];
+  if (!last) return;
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.78)';
+  ctx.beginPath();
+  ctx.roundRect(0, 0, Math.min(CRUMB_PX_W, last.x + last.width), CRUMB_PX_H, CRUMB_PX_H * 0.25);
+  ctx.fill();
+  regions.forEach((region, i) => {
+    // The last is where you are, and the others are links.
+    ctx.fillStyle = region === last ? '#ffffff' : region.index === null ? '#a8b1d3' : '#ffd166';
+    ctx.fillText(region.label, region.x + 14, CRUMB_PX_H / 2 + 2);
+    if (i < regions.length - 1) {
+      ctx.fillStyle = '#a8b1d3';
+      ctx.fillText(CRUMB_SEPARATOR, region.x + region.width, CRUMB_PX_H / 2 + 2);
+    }
+  });
+}
+
+const CRUMB_FONT = '600 36px system-ui, sans-serif';
+
+function hudMaterial(map: THREE.Texture): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({ map, transparent: true, depthTest: false, depthWrite: false, fog: false, toneMapped: false });
+}
+
+const NORMAL_OPACITY = 0.82;
+
+export class Hud {
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly texture: THREE.CanvasTexture;
+  private readonly panel: THREE.Mesh;
+  private readonly veil: THREE.Mesh;
+  private readonly veilMaterial: THREE.MeshBasicMaterial;
+  readonly reticle: THREE.Mesh;
+  private text = '';
+  private transient = '';
+  private transientUntil = 0;
+  private shown = '';
+
+  private readonly card: THREE.Mesh;
+  private readonly marker: THREE.Mesh;
+  private readonly readout: THREE.Mesh;
+  private readonly readoutCtx: CanvasRenderingContext2D;
+  private readonly readoutTexture: THREE.CanvasTexture;
+  private readoutText = '';
+  private headingDegrees = 0;
+  private readonly buttons = new Map<HudButtonId, THREE.Mesh>();
+  private readonly disabled = new Set<HudButtonId>();
+  private hovered: HudButtonId | null = null;
+  private readonly pressed = new Set<HudButtonId>();
+  private readonly slider: THREE.Mesh;
+  private readonly sliderCtx: CanvasRenderingContext2D;
+  private readonly sliderTexture: THREE.CanvasTexture;
+  private readonly crumbs: THREE.Mesh;
+  private readonly crumbsCtx: CanvasRenderingContext2D;
+  private readonly crumbsTexture: THREE.CanvasTexture;
+  private crumbRegions: CrumbRegion[] = [];
+  private crumbKey = '';
+
+  constructor(camera: THREE.Camera) {
+    const canvas = createCanvas(HUD_PX_W, HUD_PX_H);
+    this.ctx = context2d(canvas);
+    this.texture = canvasTexture(canvas, 1);
+    this.panel = new THREE.Mesh(new THREE.PlaneGeometry(STATUS_WIDTH, 0.075), hudMaterial(this.texture));
+    this.panel.renderOrder = 1000;
+    this.panel.visible = false;
+    camera.add(this.panel);
+
+    this.veilMaterial = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false });
+    this.veil = new THREE.Mesh(new THREE.SphereGeometry(0.4, 16, 12), this.veilMaterial);
+    this.veil.renderOrder = 999;
+    this.veil.visible = false;
+    camera.add(this.veil);
+
+    this.reticle = new THREE.Mesh(
+      new THREE.RingGeometry(0.004, 0.0065, 24),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false }),
+    );
+    this.reticle.position.z = -0.6;
+    this.reticle.renderOrder = 1000;
+    camera.add(this.reticle);
+
+    const square = () => new THREE.PlaneGeometry(1, 1);
+    const cardCanvas = createCanvas(COMPASS_PX, COMPASS_PX);
+    paintCompassCard(context2d(cardCanvas), COMPASS_PX);
+    this.card = new THREE.Mesh(square(), hudMaterial(canvasTexture(cardCanvas, 4)));
+    this.card.name = 'compass-card';
+    this.card.renderOrder = 1001;
+    camera.add(this.card);
+
+    const markerCanvas = createCanvas(COMPASS_PX, COMPASS_PX);
+    paintCompassMarker(context2d(markerCanvas), COMPASS_PX);
+    this.marker = new THREE.Mesh(square(), hudMaterial(canvasTexture(markerCanvas, 1)));
+    this.marker.renderOrder = 1002;
+    camera.add(this.marker);
+
+    const readoutCanvas = createCanvas(BUTTON_PX, BUTTON_PX);
+    this.readoutCtx = context2d(readoutCanvas);
+    this.readoutTexture = canvasTexture(readoutCanvas, 1);
+    this.readout = new THREE.Mesh(square(), hudMaterial(this.readoutTexture));
+    this.readout.renderOrder = 1003;
+    camera.add(this.readout);
+
+    for (const def of HUD_BUTTONS) {
+      const buttonCanvas = createCanvas(def.text ? BUTTON_PX * 3 : BUTTON_PX, BUTTON_PX);
+      if (def.text) paintWordButton(context2d(buttonCanvas), BUTTON_PX * 3, BUTTON_PX, def.text);
+      else paintButton(context2d(buttonCanvas), BUTTON_PX, def.id);
+      const material = hudMaterial(canvasTexture(buttonCanvas, 1));
+      material.opacity = NORMAL_OPACITY;
+      const mesh = new THREE.Mesh(square(), material);
+      mesh.name = `hud-${def.id}`;
+      mesh.renderOrder = 1001;
+      this.buttons.set(def.id, mesh);
+      camera.add(mesh);
+    }
+    const sliderCanvas = createCanvas(SLIDER_PX_W, SLIDER_PX_H);
+    this.sliderCtx = context2d(sliderCanvas);
+    this.sliderTexture = canvasTexture(sliderCanvas, 1);
+    const sliderMaterial = hudMaterial(this.sliderTexture);
+    sliderMaterial.opacity = NORMAL_OPACITY;
+    this.slider = new THREE.Mesh(square(), sliderMaterial);
+    this.slider.name = 'hud-speed';
+    this.slider.renderOrder = 1001;
+    camera.add(this.slider);
+    const crumbCanvas = createCanvas(CRUMB_PX_W, CRUMB_PX_H);
+    this.crumbsCtx = context2d(crumbCanvas);
+    this.crumbsTexture = canvasTexture(crumbCanvas, 1);
+    this.crumbs = new THREE.Mesh(square(), hudMaterial(this.crumbsTexture));
+    this.crumbs.name = 'hud-breadcrumbs';
+    this.crumbs.renderOrder = 1001;
+    this.crumbs.visible = false;
+    camera.add(this.crumbs);
+    this.setSpeed(1);
+    this.setHeading(0);
+    this.setViewport(16 / 9, 70);
+  }
+
+  /** Re-anchors for a window of this shape. */
+  setViewport(aspect: number, fovDeg: number): void {
+    const { halfW, halfH } = viewExtents(aspect, fovDeg);
+    this.applyLayout(hudLayout(halfW, halfH));
+  }
+
+  /** Re-anchors for a headset, whose edges aren't comfortable to look at. */
+  setImmersive(): void {
+    this.applyLayout(hudLayout(IMMERSIVE_HALF_W, IMMERSIVE_HALF_H, IMMERSIVE_SCALE));
+  }
+
+  private applyLayout(layout: HudLayout): void {
+    const { compass, buttons, statusY, statusScale } = layout;
+    const diameter = compass.radius * 2;
+    for (const [mesh, scale] of [[this.card, diameter], [this.marker, diameter], [this.readout, diameter * 0.42]] as const) {
+      mesh.position.set(compass.x, compass.y, -DISTANCE);
+      mesh.scale.setScalar(scale);
+    }
+    for (const [id, mesh] of this.buttons) {
+      const place = buttons[id];
+      mesh.position.set(place.x, place.y, -DISTANCE);
+      mesh.scale.set(place.width, place.size, 1);
+    }
+    this.crumbs.position.set(layout.crumbs.x, layout.crumbs.y, -DISTANCE);
+    this.crumbs.scale.set(layout.crumbs.width, layout.crumbs.height, 1);
+    this.slider.position.set(layout.slider.x, layout.slider.y, -DISTANCE);
+    this.slider.scale.set(layout.slider.width, layout.slider.height, 1);
+    this.panel.position.set(0, statusY, -DISTANCE);
+    this.panel.scale.setScalar(statusScale);
+  }
+
+  /** Turns the card to a bearing. Facing east, the E comes round to the top. */
+  setHeading(degrees: number): void {
+    this.headingDegrees = degrees;
+    this.card.rotation.z = (degrees * Math.PI) / 180;
+    const text = cardinal(degrees);
+    if (text !== this.readoutText) {
+      this.readoutText = text;
+      paintCompassReadout(this.readoutCtx, BUTTON_PX, text);
+      this.readoutTexture.needsUpdate = true;
+    }
+  }
+
+  get heading(): number {
+    return this.headingDegrees;
+  }
+
+  get cardRotation(): number {
+    return this.card.rotation.z;
+  }
+
+  get headingLabel(): string {
+    return this.readoutText;
+  }
+
+  /** The HUD button this ray is on, disabled or not (a disabled one still absorbs the click). */
+  buttonAt(raycaster: THREE.Raycaster): HudButtonId | null {
+    const hit = raycaster.intersectObjects([...this.buttons.values()], false)[0];
+    if (!hit) return null;
+    for (const [id, mesh] of this.buttons) if (mesh === hit.object) return id;
+    return null;
+  }
+
+  /** Shows the trail of places travelled through. With only one, there's nothing to show. */
+  setCrumbs(labels: readonly string[]): void {
+    const key = labels.join('\n');
+    if (key === this.crumbKey) return;
+    this.crumbKey = key;
+    this.crumbs.visible = labels.length > 1;
+    this.crumbsCtx.font = CRUMB_FONT;
+    this.crumbRegions = layoutCrumbs(labels, CRUMB_PX_W, (text) => this.crumbsCtx.measureText(text).width);
+    paintCrumbs(this.crumbsCtx, this.crumbRegions);
+    this.crumbsTexture.needsUpdate = true;
+  }
+
+  /** The crumb this ray is on, if it's one that can be gone back to. */
+  crumbAt(raycaster: THREE.Raycaster): CrumbRegion | null {
+    if (!this.crumbs.visible) return null;
+    const hit = raycaster.intersectObject(this.crumbs, false)[0];
+    if (!hit?.uv) return null;
+    const x = hit.uv.x * CRUMB_PX_W;
+    const last = this.crumbRegions[this.crumbRegions.length - 1];
+    return this.crumbRegions.find((region) => region !== last && region.index !== null && x >= region.x && x <= region.x + region.width) ?? null;
+  }
+
+  /** Where a crumb is on the HUD, in the plane of the crumbs, from -0.5 to 0.5 across. */
+  crumbPosition(index: number): number | null {
+    const region = this.crumbRegions.find((r) => r.index === index);
+    return region ? (region.x + region.width / 2) / CRUMB_PX_W - 0.5 : null;
+  }
+
+  get crumbsMesh(): THREE.Mesh {
+    return this.crumbs;
+  }
+
+  get crumbLabels(): string[] {
+    return this.crumbs.visible ? this.crumbRegions.map((region) => region.label) : [];
+  }
+
+  /** Shows a movement speed on the slider. */
+  setSpeed(speed: number): void {
+    paintSlider(this.sliderCtx, SLIDER_PX_W, SLIDER_PX_H, speed);
+    this.sliderTexture.needsUpdate = true;
+  }
+
+  isOnSlider(raycaster: THREE.Raycaster): boolean {
+    return raycaster.intersectObject(this.slider, false).length > 0;
+  }
+
+  /** Where a ray points along the slider, from 0 to 1, even off its ends: it's being dragged. */
+  sliderFractionFrom(ray: THREE.Ray): number | null {
+    this.slider.updateWorldMatrix(true, false);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+      new THREE.Vector3(0, 0, 1).transformDirection(this.slider.matrixWorld),
+      new THREE.Vector3().setFromMatrixPosition(this.slider.matrixWorld),
+    );
+    const point = ray.intersectPlane(plane, new THREE.Vector3());
+    if (!point) return null;
+    const x = this.slider.worldToLocal(point).x + 0.5;
+    return Math.max(0, Math.min(1, (x - SLIDER_INSET) / (1 - SLIDER_INSET * 2)));
+  }
+
+  get sliderMesh(): THREE.Mesh {
+    return this.slider;
+  }
+
+  /** Everything the mouse can see of the HUD, for checking how it fits the window. */
+  get controls(): THREE.Mesh[] {
+    return [this.card, ...this.buttons.values(), this.slider];
+  }
+
+  buttonMesh(id: HudButtonId): THREE.Mesh {
+    return this.buttons.get(id) as THREE.Mesh;
+  }
+
+  isEnabled(id: HudButtonId): boolean {
+    return !this.disabled.has(id);
+  }
+
+  setEnabled(id: HudButtonId, enabled: boolean): void {
+    if (enabled === this.isEnabled(id)) return;
+    if (enabled) this.disabled.delete(id);
+    else this.disabled.add(id);
+    this.refreshButton(id);
+  }
+
+  setHoveredButton(id: HudButtonId | null): void {
+    if (id === this.hovered) return;
+    const previous = this.hovered;
+    this.hovered = id;
+    if (previous) this.refreshButton(previous);
+    if (id) this.refreshButton(id);
+  }
+
+  setPressed(id: HudButtonId, pressed: boolean): void {
+    if (pressed) this.pressed.add(id);
+    else this.pressed.delete(id);
+    this.refreshButton(id);
+  }
+
+  private refreshButton(id: HudButtonId): void {
+    const material = this.buttonMesh(id).material as THREE.MeshBasicMaterial;
+    if (this.disabled.has(id)) {
+      material.opacity = 0.28;
+      material.color.setHex(0xffffff);
+      return;
+    }
+    material.opacity = this.hovered === id || this.pressed.has(id) ? 1 : NORMAL_OPACITY;
+    material.color.setHex(this.pressed.has(id) ? 0xffd166 : 0xffffff);
+  }
+
+  private render(text: string): void {
+    const { ctx } = this;
+    ctx.clearRect(0, 0, HUD_PX_W, HUD_PX_H);
+    this.panel.visible = !!text;
+    if (text) {
+      ctx.font = '36px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      let shown = text;
+      while (ctx.measureText(shown).width > HUD_PX_W - 60 && shown.length > 4) shown = `${shown.slice(0, -2).trimEnd()}…`;
+      const width = Math.min(HUD_PX_W, ctx.measureText(shown).width + 56);
+      ctx.fillStyle = 'rgba(5, 7, 15, 0.78)';
+      ctx.fillRect((HUD_PX_W - width) / 2, 8, width, HUD_PX_H - 16);
+      ctx.fillStyle = '#eef2ff';
+      ctx.fillText(shown, HUD_PX_W / 2, HUD_PX_H / 2 + 2);
+    }
+    this.texture.needsUpdate = true;
+  }
+
+  /** Sets what's being aimed at. A transient message takes priority until it expires. */
+  setStatus(text: string): void {
+    this.text = text;
+  }
+
+  /** Shows a message for a while, such as a loading state or error. */
+  flash(text: string, durationMs = 4000): void {
+    this.transient = text;
+    this.transientUntil = performance.now() + durationMs;
+  }
+
+  get currentMessage(): string {
+    return this.shown;
+  }
+
+  setFade(opacity: number): void {
+    this.veilMaterial.opacity = opacity;
+    this.veil.visible = opacity > 0;
+  }
+
+  update(now: number): void {
+    const wanted = now < this.transientUntil ? this.transient : this.text;
+    if (wanted !== this.shown) {
+      this.shown = wanted;
+      this.render(wanted);
+    }
+  }
+}

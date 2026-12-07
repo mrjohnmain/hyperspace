@@ -1,0 +1,1535 @@
+/** Wires the scene, input and site pipeline together, and owns the frame loop. */
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { planBuilding, ROOM_PODIUM_HALF, type BuildingPlan, type RoomPlan } from '../layout/rooms';
+import { applyFaceKey, BOX, SUBMIT } from '../layout/searchKeys';
+import { PODIUM, terrainHeight, type HutPlacement } from '../layout/village';
+import { buildRoom, clampDetail, type BuiltRoom, type DoorAction, type Interactable } from '../scene/interior';
+import { context2d, createCanvas } from '../scene/canvas';
+import { measureWith } from '../scene/painter';
+import type { DoorStyle } from '../scene/door';
+import { buildWorld, disposeWorld, type Hut, type World } from '../scene/world';
+import { loadSite, SiteCache, SiteLoadError } from '../site/loader';
+import { logoForCache } from '../site/logoCheck';
+import { isErrorTitle } from '../site/errorTitle';
+import { applyIgnoreRules, IgnoreRules } from '../site/ignoreRules';
+import type { SiteModel } from '../site/model';
+import { pageInfoFor, pageTitleFor } from '../site/pageInfo';
+import type { DoorLook, PageInfo, PageInfoCache } from '../site/pageInfoCache';
+import { loadSearch, searchCabinLook, searchQueryOf, searchUrl } from '../site/search';
+import { BookmarkPanel } from './bookmarkPanel';
+import type { Bookmark } from './bookmarks';
+import { browserStorage, normalizeSiteInput, type BookmarkStore } from './bookmarkStore';
+import { clampToDisc, clampToRect, collideAll } from './collision';
+import { cardinal, headingFromDirection, Hud, HUD_BUTTONS, hudLayout, sliderPosition, speedAt, viewExtents, type HudButtonId } from './hud';
+import { KeyState } from './keyState';
+import { readMotion } from './motion';
+import { loadSession, SessionWriter, type Session } from './session';
+import { Navigator, type Location, type Pose } from './navigator';
+import { ButtonEdge, SnapTurn, stickToMovement, thumbstick } from './xrInput';
+
+const OPEN_KEYS = new Set(['Space', 'KeyE', 'Enter']);
+const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const EYE_HEIGHT = 1.6;
+const WALK_SPEED = 6.4;
+const RUN_SPEED = 13;
+const LOOK_SPEED = 1.7;
+const PITCH_LIMIT = 1.4;
+/** A press that moves less than this is a click rather than a drag. */
+const DRAG_THRESHOLD_PX = 5;
+const PLAYER_RADIUS = 0.4;
+/** The HUD is close, and a longer reach than this would only risk hitting something behind it. */
+const HUD_REACH = 9;
+const POINTER_LINE_LENGTH = 40;
+const FADE_MS = 220;
+const DOOR_OPEN_MS = 420;
+const CONCURRENT_PREVIEWS = 3;
+const DEFAULT_DOOR_FONT = 'Georgia, serif';
+const DEFAULT_DOOR_COLOUR = '#6b4a2e';
+/** Just off-centre: paths meet exactly at the origin, and a vertex on the camera plane clips badly. */
+const SPAWN: Pose = { x: 0.2, z: 2.1, yaw: 0 };
+/** Where you stand to use the podium. */
+const AT_PODIUM: Pose = { x: 0, z: PODIUM.z + 1.5, yaw: 0 };
+/** How far in front of a door you end up when moved to it. */
+const MOVE_TO_DISTANCE = 3.2;
+/** However fast and however low the frame rate, a step this size can't pass through a wall. */
+const MAX_MOVE_STEP = 0.3;
+const CABIN_RISE_MS = 700;
+const CABIN_RISE_FROM = -5.5;
+const CONCURRENT_DOOR_LOOKUPS = 3;
+const SPEED_KEY = 'vr-browser.speed';
+const ARRIVAL_X = 0.2;
+const BRAND_GAP_PX = 10;
+const SESSION_SAVE_MS = 1000;
+
+interface Tween {
+  start: number;
+  duration: number;
+  step: (t: number) => void;
+  done: () => void;
+}
+
+interface RayHit {
+  interactable: Interactable;
+  resolved: { label: string; action: DoorAction };
+}
+
+export class App {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly rig = new THREE.Group();
+  private readonly hud: Hud;
+  private world: World;
+  private bookmarks: Bookmark[];
+  private readonly skySeed = Math.floor(Math.random() * 2 ** 32);
+  private readonly panel: BookmarkPanel;
+  private readonly searchInput: HTMLInputElement;
+  private readonly ignoreRules = new IgnoreRules(browserStorage());
+  private ignoreChanged = false;
+  private searchStatus: string | undefined;
+  private searching = false;
+  /** The latest search, whose results stand in the search cabin. */
+  private searchCabinState: { url: string; query: string; detail?: string; style: DoorStyle } | null = null;
+  private readonly sessionWriter = new SessionWriter(browserStorage());
+  private lastSessionSave = 0;
+  /** Nothing is saved until the last visit has been put back, or it would be overwritten. */
+  private resumed = false;
+  /** Bookmark edits wait for the panel to close, and are then applied together. */
+  private bookmarksChanged = false;
+  private afterPanelClose: (() => void | Promise<void>) | null = null;
+  private readonly nav = new Navigator();
+  private readonly sites = new SiteCache((url) => (searchQueryOf(url) === null ? loadSite(url) : loadSearch(url)));
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly measure = measureWith(context2d(createCanvas(4, 4)));
+
+  private yaw = 0;
+  private pitch = 0;
+  private busy = false;
+  private tweens: Tween[] = [];
+  private lastTime = 0;
+  private readonly keys = new KeyState();
+  /** Multiplies walking and running, set with the slider on the HUD. */
+  private speed = 1;
+  private draggingSlider = false;
+  private readonly controllerOnSlider = new Set<THREE.Group>();
+  /** Whether they come by themselves. Tests that compare pictures of the sky turn this off. */
+  private shootingStars = true;
+  private dragging = false;
+  private dragDistance = 0;
+  /** Where the mouse is, in device coordinates; null when aiming by the ring instead. */
+  private pointer: THREE.Vector2 | null = null;
+  /** HUD buttons being held down, by whatever is holding them. */
+  private readonly heldButtons = new Set<HudButtonId>();
+  private readonly mouseHeld = new Set<HudButtonId>();
+  private readonly controllerHeld = new Map<THREE.Group, HudButtonId>();
+  private readonly controllerOnHud = new Set<THREE.Group>();
+  private previewsDone = 0;
+  private hutTitles: string[];
+
+  private building: { url: string; model: SiteModel; plan: BuildingPlan } | null = null;
+  private room: BuiltRoom | null = null;
+  private roomPlan: RoomPlan | null = null;
+  private interactables: Interactable[] = [];
+  private occluders: THREE.Object3D[] = [];
+  private hovered: RayHit | null = null;
+
+  private readonly xrControllers: THREE.Group[] = [];
+  private readonly xrSources = new Map<THREE.Group, XRInputSource>();
+  private readonly snapTurn = new SnapTurn();
+  private readonly xrBack = new ButtonEdge();
+
+  constructor(
+    container: HTMLElement,
+    private readonly store: BookmarkStore,
+    private readonly pageInfo: PageInfoCache,
+  ) {
+    this.bookmarks = [...store.list];
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.xr.enabled = true;
+    this.renderer.xr.setReferenceSpaceType('local-floor');
+    this.renderer.xr.setFoveation(0.5);
+    container.appendChild(this.renderer.domElement);
+
+    this.hutTitles = this.bookmarks.map((b) => b.title);
+    this.world = this.createWorld();
+    this.scene.add(this.world.group);
+    this.scene.background = new THREE.Color(0x03040c);
+
+    const farPlane = this.world.dims.mountainOuter * 2;
+    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, farPlane);
+    this.camera.position.y = EYE_HEIGHT;
+    this.rig.add(this.camera);
+    this.scene.add(this.rig);
+    this.hud = new Hud(this.camera);
+    this.hud.setViewport(this.camera.aspect, this.camera.fov);
+    this.restoreSpeed();
+    this.placeBrand();
+
+    this.setWorldInteractables();
+    this.setPose(SPAWN);
+    this.panel = new BookmarkPanel(container, {
+      list: () => this.store.list,
+      add: (address, name) => this.addSite(address, name),
+      update: (url, address, name) => this.updateSite(url, address, name),
+      remove: (url) => this.editBookmarks(() => this.store.remove(url)),
+      reorder: (url, delta) => this.editBookmarks(() => this.store.move(url, delta)),
+      moveTo: (url) => this.closePanelThen(() => this.moveToCabin(url)),
+      ignoreRules: () => this.ignoreRules.list,
+      addIgnoreRule: (fragment, site) => {
+        const problem = this.ignoreRules.add(fragment, site);
+        if (!problem) this.ignoreChanged = true;
+        return problem;
+      },
+      removeIgnoreRule: (rule) => {
+        this.ignoreRules.remove(rule);
+        this.ignoreChanged = true;
+      },
+      reset: () => this.editBookmarks(() => this.store.reset()),
+      clearCache: () => {
+        this.pageInfo.clear();
+        this.sites.clear();
+        this.bookmarksChanged = true;
+        this.hud.flash('Titles and logos will be fetched afresh', 4000);
+      },
+      closed: () => void this.panelClosed(),
+    });
+    this.searchInput = this.createSearchInput(container);
+    window.addEventListener('pagehide', () => {
+      this.pageInfo.flush();
+      this.saveSession();
+    });
+    this.bindDesktopInput();
+    this.bindXr();
+    void this.loadPreviews(this.world);
+  }
+
+  start(): void {
+    this.renderer.setAnimationLoop((time) => this.frame(time));
+    void this.resume();
+  }
+
+  // --- Picking up where you left off ----------------------------------------------------
+
+  private session(): Session {
+    const cabin = this.searchCabinState;
+    return {
+      history: this.nav.history,
+      pose: this.pose(),
+      pitch: this.pitch,
+      searchText: this.searchInput.value,
+      ...(cabin ? { searchCabin: { query: cabin.query, ...(cabin.detail ? { detail: cabin.detail } : {}) } } : {}),
+    };
+  }
+
+  private saveSession(): void {
+    if (this.resumed) this.sessionWriter.save(this.session());
+  }
+
+  /** Puts everything back as it was before the page was reloaded. */
+  private async resume(): Promise<void> {
+    const saved = loadSession(browserStorage());
+    try {
+      if (!saved) return;
+      this.searchInput.value = saved.searchText;
+      if (saved.searchCabin) this.placeSearchCabin(saved.searchCabin.query, saved.searchCabin.detail, false);
+      this.showPodium();
+      this.nav.restoreHistory(saved.history);
+      await this.exclusive(() =>
+        this.faded(async () => {
+          await this.restore({ location: this.nav.current, pose: saved.pose });
+          this.pitch = saved.pitch;
+          this.applyOrientation();
+          // The village may have changed, and something may now stand here.
+          this.moveBy(0, 0);
+        }),
+      );
+    } finally {
+      this.resumed = true;
+    }
+  }
+
+  // --- Bookmarks ------------------------------------------------------------------------
+
+  private createWorld(): World {
+    const styles = this.bookmarks.map((b) => ({ title: b.title, background: DEFAULT_DOOR_COLOUR, font: DEFAULT_DOOR_FONT }));
+    return buildWorld(styles, this.skySeed);
+  }
+
+  /** Dresses a cabin as its site looks. */
+  private dressCabin(hut: Hut, index: number, bookmark: Bookmark, info: PageInfo & { look: DoorLook }): void {
+    const title = bookmark.custom ? bookmark.title : (info.title ?? bookmark.title);
+    this.hutTitles[index] = title;
+    hut.door.paint({
+      title,
+      detail: clampDetail(info.description),
+      background: info.look.background,
+      color: info.look.color,
+      font: info.look.font,
+      fontWeight: info.look.fontWeight,
+      logoSrc: info.logoSrc,
+      logoBackground: info.logoBackground,
+    });
+    hut.setPalette(info.look.accent, info.look.pageBackground);
+  }
+
+  /** Reads a site's outward appearance from its model. */
+  private async describeSite(model: SiteModel): Promise<PageInfo & { look: DoorLook }> {
+    const logoSrc = model.logo ? ((await logoForCache(model.logo.src)) ?? model.logo.src) : undefined;
+    const detail = model.description ?? (model.logo?.alt !== model.title ? model.logo?.alt : undefined);
+    return {
+      title: model.title,
+      ...(detail ? { description: detail } : {}),
+      ...(logoSrc ? { logoSrc, logoBackground: model.logo?.background ?? model.palette.background } : {}),
+      look: {
+        background: model.style.nav.background,
+        color: model.style.nav.color,
+        font: model.style.nav.fontFamily,
+        fontWeight: model.style.nav.fontWeight,
+        accent: model.palette.accent,
+        pageBackground: model.palette.background,
+      },
+    };
+  }
+
+  /**
+   * Dresses each cabin as its site: from the cache where possible, which takes no requests at
+   * all, and otherwise by loading the site in the background.
+   */
+  private async loadPreviews(world: World): Promise<void> {
+    const bookmarks = this.bookmarks;
+    const pending: number[] = [];
+    bookmarks.forEach((bookmark, index) => {
+      const cached = this.pageInfo.get(bookmark.url);
+      // Older versions could remember an error page as if it were the site.
+      if (cached?.look && !isErrorTitle(cached.title)) {
+        this.dressCabin(world.huts[index], index, bookmark, { ...cached, look: cached.look });
+        this.previewsDone++;
+      } else {
+        pending.push(index);
+      }
+    });
+    const worker = async () => {
+      for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
+        try {
+          const model = await this.sites.get(bookmarks[index].url);
+          // An error page says nothing about the site. It keeps its name, and isn't remembered.
+          if (model.problem) {
+            if (world === this.world) world.huts[index].door.paint({ title: bookmarks[index].title, detail: `Not available just now: ${model.problem}`, background: DEFAULT_DOOR_COLOUR, font: DEFAULT_DOOR_FONT });
+            continue;
+          }
+          const info = await this.describeSite(model);
+          this.pageInfo.set(bookmarks[index].url, info);
+          // The world may have been rebuilt with different cabins by now.
+          if (world !== this.world) return;
+          this.dressCabin(world.huts[index], index, bookmarks[index], info);
+        } catch (err) {
+          // The cabin keeps its bookmark name, and opening it will report the problem.
+          console.warn(`Preview failed for ${bookmarks[index].url}:`, err);
+        } finally {
+          if (world === this.world) this.previewsDone++;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENT_PREVIEWS }, worker));
+  }
+
+  /** Relabels a room's doors from what the pages behind them say about themselves. */
+  private async dressLinkDoors(room: BuiltRoom, currentTitle: string): Promise<void> {
+    const queue = [...room.linkDoors];
+    const worker = async () => {
+      for (let door = queue.shift(); door; door = queue.shift()) {
+        const target = door;
+        const info = await pageInfoFor(target.href, this.pageInfo);
+        if (this.room !== room) return;
+        if (info) {
+          target.dress({
+            title: pageTitleFor(info.title, currentTitle),
+            detail: info.description,
+            logoSrc: info.logoSrc,
+            logoBackground: info.logoBackground,
+          });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENT_DOOR_LOOKUPS }, worker));
+  }
+
+  // --- Editing bookmarks ----------------------------------------------------------------
+
+  private editBookmarks(change: () => void): void {
+    change();
+    this.bookmarksChanged = true;
+  }
+
+  /** Validates and adds a site. Returns a message for the person if it can't be added. */
+  private addSite(address: string, name: string): string | null {
+    const url = normalizeSiteInput(address);
+    if (!url) return "That doesn't look like a web address.";
+    if (this.store.has(url)) return 'That site already has a cabin.';
+    const custom = !!name.trim();
+    const bookmark: Bookmark = { url, title: name.trim() || new URL(url).hostname, ...(custom ? { custom } : {}) };
+    const remembered = this.store.add(bookmark);
+    this.bookmarksChanged = true;
+    this.afterPanelClose = () => {
+      const hut = this.world.huts[this.world.huts.length - 1].placement;
+      const bearing = headingFromDirection(hut.x - this.rig.position.x, hut.z - this.rig.position.z);
+      const where = `${bookmark.title}: its cabin is to the ${cardinal(bearing)}`;
+      this.hud.flash(remembered ? where : `${where}, but it can't be saved in this browser`, 6000);
+    };
+    return null;
+  }
+
+  /** Validates and applies an edit to a site. Returns a message for the person if it can't be. */
+  private updateSite(url: string, address: string, name: string): string | null {
+    const next = normalizeSiteInput(address);
+    if (!next) return "That doesn't look like a web address.";
+    if (next !== url && this.store.has(next)) return 'That site already has a cabin.';
+    const current = this.store.list.find((b) => b.url === url);
+    const title = name.trim() || new URL(next).hostname;
+    // Only a name that was actually changed takes over from the site's own title.
+    const custom = !!name.trim() && (current?.custom === true || title !== current?.title);
+    this.editBookmarks(() => this.store.update(url, { url: next, title, ...(custom ? { custom } : {}) }));
+    return null;
+  }
+
+  private closePanelThen(next: () => void | Promise<void>): void {
+    this.afterPanelClose = next;
+    this.panel.close();
+  }
+
+  private async panelClosed(): Promise<void> {
+    this.renderer.domElement.focus();
+    const next = this.afterPanelClose;
+    this.afterPanelClose = null;
+    if (this.bookmarksChanged) {
+      this.bookmarksChanged = false;
+      this.bookmarks = [...this.store.list];
+      await this.rebuildWorld();
+    }
+    if (this.ignoreChanged) {
+      this.ignoreChanged = false;
+      await this.replanCurrentRoom();
+    }
+    await next?.();
+  }
+
+  /** Redraws the room you're standing in, for when what it should show has changed. */
+  private async replanCurrentRoom(): Promise<void> {
+    const building = this.building;
+    if (!building) return;
+    const location = this.nav.current;
+    const room = location.kind === 'site' ? location.room : 0;
+    const pose = this.pose();
+    while (this.busy) await this.animate(50, () => undefined);
+    await this.exclusive(() =>
+      this.faded(async () => {
+        this.enterBuilding(building.url, building.model, room, 'entry');
+        this.setPose(pose);
+      }),
+    );
+  }
+
+  /** Replaces the landscape to fit the current bookmarks. */
+  private async rebuildWorld(): Promise<void> {
+    while (this.busy) await this.animate(50, () => undefined);
+    await this.exclusive(() =>
+      this.faded(async () => {
+        const previous = this.world;
+        const wasVisible = previous.group.visible;
+        this.scene.remove(previous.group);
+        disposeWorld(previous);
+        this.hutTitles = this.bookmarks.map((b) => b.title);
+        this.previewsDone = 0;
+        this.world = this.createWorld();
+        if (this.searchCabinState) this.world.searchCabin(this.searchCabinState.style);
+        this.showPodium();
+        this.world.group.visible = wasVisible;
+        this.scene.add(this.world.group);
+        this.camera.far = this.world.dims.mountainOuter * 2;
+        this.camera.updateProjectionMatrix();
+        if (wasVisible) {
+          this.setWorldInteractables();
+          this.hovered = null;
+          // A removal can shift later cabins onto where you're standing.
+          this.moveBy(0, 0);
+        }
+        void this.loadPreviews(this.world);
+      }),
+    );
+  }
+
+  // --- Moving to places -----------------------------------------------------------------
+
+  /** A pose just outside a cabin's door, looking at it. */
+  private poseAtDoor(hut: HutPlacement): Pose {
+    const dx = hut.x - hut.doorstep.x;
+    const dz = hut.z - hut.doorstep.z;
+    const length = Math.hypot(dx, dz) || 1;
+    return {
+      x: hut.doorstep.x - (dx / length) * MOVE_TO_DISTANCE,
+      z: hut.doorstep.z - (dz / length) * MOVE_TO_DISTANCE,
+      yaw: Math.atan2(-dx, -dz),
+    };
+  }
+
+  /** Fades across to somewhere in the landscape, leaving any building you're inside. */
+  private async travelTo(pose: Pose): Promise<void> {
+    while (this.busy) await this.animate(50, () => undefined);
+    await this.exclusive(() =>
+      this.faded(async () => {
+        if (this.nav.depth > 0) this.nav.home();
+        this.showWorld(pose);
+        // Standing further back can put you among other cabins.
+        this.moveBy(0, 0);
+      }),
+    );
+  }
+
+  private async moveToCabin(url: string): Promise<void> {
+    const index = this.bookmarks.findIndex((b) => b.url === url);
+    const hut = this.world.huts[index];
+    if (!hut) return;
+    await this.travelTo(this.poseAtDoor(hut.placement));
+    this.hud.flash(this.hutTitles[index], 3000);
+  }
+
+  // --- Search ---------------------------------------------------------------------------
+
+  /** A real text field behind the podium's box, for typing, pasting and moving the caret. */
+  private createSearchInput(container: HTMLElement): HTMLInputElement {
+    const input = document.createElement('input');
+    input.id = 'search-input';
+    input.setAttribute('aria-label', 'Search the web');
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.maxLength = 200;
+    for (const type of ['input', 'keyup', 'focus', 'blur', 'select']) input.addEventListener(type, () => this.showPodium());
+    input.addEventListener('keydown', (event) => {
+      // Typing is for this box alone. Enter in particular would otherwise go on to press what's aimed at.
+      event.stopPropagation();
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        input.blur();
+        void this.search();
+      } else if (event.key === 'Escape') {
+        input.blur();
+      }
+    });
+    container.append(input);
+    return input;
+  }
+
+  private get typingSearch(): boolean {
+    return document.activeElement === this.searchInput;
+  }
+
+  private showPodium(): void {
+    const input = this.searchInput;
+    this.world.podium.show({
+      text: input.value,
+      caret: this.typingSearch ? (input.selectionStart ?? input.value.length) : null,
+      ...(this.searchStatus ? { status: this.searchStatus } : {}),
+    });
+  }
+
+  private focusSearch(): void {
+    if (this.renderer.xr.isPresenting) return;
+    this.keys.clear();
+    this.releaseAllHudButtons();
+    this.dragging = false;
+    if (this.pointerLocked()) document.exitPointerLock();
+    this.searchInput.focus();
+    this.searchInput.setSelectionRange(this.searchInput.value.length, this.searchInput.value.length);
+  }
+
+  private pressSearchKey(key: string): void {
+    if (key === SUBMIT) {
+      this.searchInput.blur();
+      void this.search();
+      return;
+    }
+    if (key !== BOX) this.searchInput.value = applyFaceKey(this.searchInput.value, key);
+    this.focusSearch();
+    this.showPodium();
+  }
+
+  private async search(): Promise<void> {
+    const query = this.searchInput.value.trim();
+    if (!query || this.searching) return;
+    this.searching = true;
+    this.searchStatus = 'Searching…';
+    this.showPodium();
+    this.hud.flash(`Searching for ${query}…`, 30_000);
+    try {
+      const url = searchUrl(query);
+      const model = await this.sites.get(url);
+      this.placeSearchCabin(query, model.description, true);
+      const hut = this.world.existingSearchCabin()?.placement;
+      const bearing = hut ? ` to the ${cardinal(headingFromDirection(hut.x - this.rig.position.x, hut.z - this.rig.position.z))}` : '';
+      this.hud.flash(`Results for ${query}: the new cabin${bearing}`, 6000);
+    } catch (err) {
+      console.warn('Search failed:', err);
+      this.hud.flash(err instanceof SiteLoadError ? err.message : "The search didn't work", 6000);
+    } finally {
+      this.searching = false;
+      this.searchStatus = undefined;
+      this.showPodium();
+    }
+  }
+
+  /** Puts the results of a search in the cabin. It rises into view, unless it was already there. */
+  private placeSearchCabin(query: string, detail: string | undefined, rise: boolean): void {
+    const look = searchCabinLook(query, detail);
+    this.searchCabinState = { url: searchUrl(query), query, ...(detail ? { detail } : {}), style: look.door };
+    const hut = this.world.searchCabin(look.door);
+    hut.setPalette(look.accent, look.pageBackground);
+    if (rise) {
+      void this.animate(CABIN_RISE_MS, (t) => {
+        hut.group.position.y = CABIN_RISE_FROM * (1 - t) ** 3;
+      });
+    }
+    if (this.world.group.visible) this.setWorldInteractables();
+  }
+
+  private openPanel(): void {
+    if (this.renderer.xr.isPresenting || this.panel.isOpen) return;
+    this.releaseEverything();
+    if (this.pointerLocked()) document.exitPointerLock();
+    this.panel.open();
+  }
+
+  private setWorldInteractables(): void {
+    this.interactables = this.world.huts.map((hut, index) => ({
+      mesh: hut.door.hitTarget,
+      door: hut.door,
+      resolve: () => ({
+        label: `${this.hutTitles[index]} — ${this.bookmarks[index].url}`,
+        action: { type: 'open', url: this.bookmarks[index].url },
+      }),
+    }));
+    this.interactables.push(this.world.podium.interactable);
+    const cabin = this.world.existingSearchCabin();
+    this.occluders = [...this.world.huts, ...(cabin ? [cabin] : [])].flatMap((hut) => hut.solid);
+    const results = this.searchCabinState;
+    if (cabin && results) {
+      this.interactables.push({
+        mesh: cabin.door.hitTarget,
+        door: cabin.door,
+        resolve: () => ({ label: results.style.title, action: { type: 'open', url: results.url } }),
+      });
+    }
+  }
+
+  // --- Navigation -----------------------------------------------------------------------
+
+  private animate(duration: number, step: (t: number) => void): Promise<void> {
+    return new Promise((done) => {
+      this.tweens.push({ start: -1, duration, step, done });
+    });
+  }
+
+  private fadeTo(from: number, to: number): Promise<void> {
+    return this.animate(FADE_MS, (t) => this.hud.setFade(from + (to - from) * t));
+  }
+
+  /** Fades out for a change and always fades back in. */
+  private async faded(change: () => Promise<void>): Promise<void> {
+    await this.fadeTo(0, 1);
+    try {
+      await change();
+    } finally {
+      await this.fadeTo(1, 0);
+    }
+  }
+
+  /** Runs one navigation at a time. Input arriving meanwhile is ignored. */
+  private async exclusive(work: () => Promise<void>): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await work();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private perform(hit: RayHit): void {
+    const { action } = hit.resolved;
+    if (this.busy) return;
+    if (action.type === 'searchKey') {
+      this.pressSearchKey(action.key);
+      return;
+    }
+    if (action.type === 'open') void this.openPage(action.url, hit.interactable);
+    else if (action.type === 'back') void this.goBack(hit.interactable);
+    else if (action.type === 'home') void this.goHome(hit.interactable);
+    else void this.switchRoom(action.index, action.arrive, hit.interactable);
+  }
+
+  /** Swings the door you went through, if you went through one. */
+  private async swing(source?: Interactable): Promise<void> {
+    const door = source?.door;
+    if (door) await this.animate(DOOR_OPEN_MS, (t) => door.setOpen(t));
+  }
+
+  private openPage(url: string, source?: Interactable): Promise<void> {
+    return this.exclusive(async () => {
+      const door = source?.door;
+      this.hud.flash('Loading…', 30_000);
+      // Started now so the page can be ready by the time the door has swung.
+      const loading = this.sites.get(url);
+      loading.catch(() => undefined);
+      await this.swing(source);
+      await this.faded(async () => {
+        try {
+          const model = await loading;
+          this.nav.open(url, this.pose(), model.problem ? undefined : model.title);
+          this.enterBuilding(url, model, 0, 'entry');
+          // Scripts don't run here, so a page that builds itself in JavaScript comes out empty.
+          if (model.problem) this.hud.flash(`This site answered with an error: ${model.problem}`, 8000);
+          else if (model.blocks.length === 0) this.hud.flash('This page has no content without JavaScript', 6000);
+          else this.hud.flash('', 0);
+        } catch (err) {
+          const reason = err instanceof SiteLoadError ? err.message : 'something went wrong';
+          console.warn(`Could not open ${url}:`, err);
+          this.hud.flash(`Couldn't open this page: ${reason}`, 6000);
+        }
+        door?.setOpen(0);
+      });
+    });
+  }
+
+  private pose(): Pose {
+    return { x: this.rig.position.x, z: this.rig.position.z, yaw: this.yaw };
+  }
+
+  private exitLabelFor(): string {
+    const previous = this.nav.previous;
+    if (!previous || previous.kind === 'world') return '←';
+    return `← ${previous.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
+  }
+
+  private enterBuilding(url: string, model: SiteModel, roomIndex: number, arrive: 'entry' | 'far'): void {
+    // With only the landscape behind you, the doorway out already goes back.
+    const plan = planBuilding(applyIgnoreRules(model, this.ignoreRules.list), this.measure, { hasBack: this.nav.previous?.kind === 'site' });
+    this.building = { url, model, plan };
+    this.showRoom(roomIndex, arrive);
+  }
+
+  private showRoom(index: number, arrive: 'entry' | 'far'): void {
+    const building = this.building;
+    if (!building) return;
+    this.clearRoom();
+    const plan = building.plan.rooms[Math.min(index, building.plan.rooms.length - 1)];
+    const room = buildRoom(plan, {
+      palette: building.plan.palette,
+      style: building.model.style,
+      exitLabel: this.exitLabelFor(),
+      seed: new URL(building.url).origin,
+      ...(building.model.logo ? { logo: building.model.logo } : {}),
+    });
+    this.room = room;
+    this.roomPlan = plan;
+    this.scene.add(room.group);
+    this.world.group.visible = false;
+    this.scene.background = new THREE.Color(building.plan.palette.background);
+    this.interactables = room.interactables;
+    this.occluders = room.occluders;
+    this.hovered = null;
+    void this.dressLinkDoors(room, building.model.title);
+    const z = arrive === 'entry' ? plan.length / 2 - 2 : -plan.length / 2 + 2;
+    // Just off the room's centre line, so that walking straight on slides past the podium.
+    this.setPose({ x: ARRIVAL_X, z, yaw: arrive === 'entry' ? 0 : Math.PI });
+  }
+
+  private clearRoom(): void {
+    if (this.room) {
+      this.scene.remove(this.room.group);
+      this.room.dispose();
+    }
+    this.room = null;
+    this.roomPlan = null;
+  }
+
+  private showWorld(pose?: Pose): void {
+    this.clearRoom();
+    this.building = null;
+    this.world.group.visible = true;
+    this.scene.background = new THREE.Color(0x03040c);
+    this.setWorldInteractables();
+    this.hovered = null;
+    this.setPose(pose ?? SPAWN);
+  }
+
+  /** Returns to a history entry. An evicted page may fail to reload; the landscape always works. */
+  private async restore(target: { location: Location; pose?: Pose }): Promise<void> {
+    if (target.location.kind === 'world') {
+      this.showWorld(target.pose);
+      return;
+    }
+    try {
+      const model = await this.sites.get(target.location.url);
+      this.enterBuilding(target.location.url, model, target.location.room, 'entry');
+      if (target.pose) this.setPose(target.pose);
+    } catch (err) {
+      console.warn(`Could not return to ${target.location.url}:`, err);
+      this.hud.flash("Couldn't reopen that page, so you're back outside", 6000);
+      this.showWorld(this.nav.home().pose);
+    }
+  }
+
+  private goBack(source?: Interactable): Promise<void> {
+    if (!this.nav.previous) return Promise.resolve();
+    return this.exclusive(async () => {
+      await this.swing(source);
+      await this.faded(async () => {
+        const target = this.nav.back();
+        if (target) await this.restore(target);
+      });
+    });
+  }
+
+  private goHome(source?: Interactable): Promise<void> {
+    if (this.nav.depth === 0) return Promise.resolve();
+    return this.exclusive(async () => {
+      await this.swing(source);
+      await this.faded(() => this.restore(this.nav.home()));
+    });
+  }
+
+  private switchRoom(index: number, arrive: 'entry' | 'far', source?: Interactable): Promise<void> {
+    return this.exclusive(async () => {
+      await this.swing(source);
+      await this.faded(async () => {
+        this.nav.goToRoom(index);
+        this.showRoom(index, arrive);
+      });
+    });
+  }
+
+  // --- Movement -------------------------------------------------------------------------
+
+  private setPose(pose: Pose): void {
+    this.rig.position.x = pose.x;
+    this.rig.position.z = pose.z;
+    this.yaw = pose.yaw;
+    this.pitch = 0;
+    this.applyOrientation();
+    this.settleHeight();
+  }
+
+  private applyOrientation(): void {
+    this.rig.rotation.y = this.yaw;
+    if (!this.renderer.xr.isPresenting) this.camera.rotation.x = this.pitch;
+  }
+
+  private settleHeight(): void {
+    const { x, z } = this.rig.position;
+    this.rig.position.y = this.world.group.visible ? terrainHeight(x, z, this.world.dims) : 0;
+  }
+
+  private moveBy(dx: number, dz: number): void {
+    let next = { x: this.rig.position.x + dx, z: this.rig.position.z + dz };
+    if (this.roomPlan) {
+      next = collideAll(next, PLAYER_RADIUS, [{ x: this.roomPlan.sign.x, z: this.roomPlan.sign.z, halfWidth: ROOM_PODIUM_HALF, halfDepth: ROOM_PODIUM_HALF, rotationY: Math.PI / 4 }]);
+      next = clampToRect(next, this.roomPlan.width / 2 - PLAYER_RADIUS, this.roomPlan.length / 2 - PLAYER_RADIUS);
+    } else {
+      next = collideAll(next, PLAYER_RADIUS, this.world.colliders);
+      next = clampToDisc(next, this.world.dims.walkRadius);
+    }
+    this.rig.position.x = next.x;
+    this.rig.position.z = next.z;
+    this.settleHeight();
+  }
+
+  private updateMotion(dt: number): void {
+    const motion = readMotion(this.keys.held, this.heldButtons);
+    const presenting = this.renderer.xr.isPresenting;
+    if (motion.yaw) {
+      const turn = motion.yaw * LOOK_SPEED * dt;
+      if (presenting) this.turnAroundHead(turn);
+      else this.yaw += turn;
+    }
+    if (motion.pitch && !presenting) {
+      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch + motion.pitch * LOOK_SPEED * dt));
+    }
+    if (motion.yaw || motion.pitch) this.applyOrientation();
+    if (!motion.forward && !motion.strafe) return;
+    const speed = (motion.run ? RUN_SPEED : WALK_SPEED) * this.speed * dt;
+    const norm = Math.hypot(motion.forward, motion.strafe);
+    const heading = presenting ? this.headYaw() : this.yaw;
+    const sin = Math.sin(heading);
+    const cos = Math.cos(heading);
+    const f = (motion.forward / norm) * speed;
+    const s = (motion.strafe / norm) * speed;
+    const steps = Math.max(1, Math.ceil(speed / MAX_MOVE_STEP));
+    for (let i = 0; i < steps; i++) this.moveBy((-sin * f + cos * s) / steps, (-cos * f - sin * s) / steps);
+  }
+
+  /** Runs a HUD button's action. Held buttons act through updateMotion while they're down. */
+  /** Sits the app's name in the top-right corner, just left of the compass. */
+  private placeBrand(): void {
+    const brand = document.getElementById('brand');
+    if (!brand) return;
+    const { halfW, halfH } = viewExtents(this.camera.aspect, this.camera.fov);
+    const { compass } = hudLayout(halfW, halfH);
+    const fromRight = ((halfW - (compass.x - compass.radius)) / (halfW * 2)) * window.innerWidth;
+    brand.style.right = `${Math.round(fromRight + BRAND_GAP_PX)}px`;
+  }
+
+  private restoreSpeed(): void {
+    try {
+      const saved = Number(browserStorage()?.getItem(SPEED_KEY));
+      // Going through the slider's own scale keeps out-of-range values out.
+      if (saved > 0) this.setSpeed(speedAt(sliderPosition(saved)));
+    } catch {
+      // Normal speed will do.
+    }
+  }
+
+  private setSpeed(speed: number): void {
+    if (speed === this.speed) return;
+    this.speed = speed;
+    this.hud.setSpeed(speed);
+    try {
+      browserStorage()?.setItem(SPEED_KEY, String(speed));
+    } catch {
+      // It just won't be remembered.
+    }
+  }
+
+  /** Moves the slider to where a ray points, as during a drag. */
+  private dragSliderWith(ray: THREE.Ray): void {
+    const fraction = this.hud.sliderFractionFrom(ray);
+    if (fraction !== null) this.setSpeed(speedAt(fraction));
+  }
+
+  private pressHudButton(id: HudButtonId): boolean {
+    if (!this.hud.isEnabled(id)) return false;
+    const def = HUD_BUTTONS.find((button) => button.id === id);
+    if (def?.hold) {
+      this.heldButtons.add(id);
+      this.hud.setPressed(id, true);
+      return true;
+    }
+    if (id === 'back') void this.goBack();
+    else if (id === 'home') void this.goHome();
+    else if (id === 'open') this.activate();
+    else if (id === 'bookmarks') this.openPanel();
+    else if (id === 'origin') void this.travelTo(SPAWN);
+    return false;
+  }
+
+  private releaseHudButton(id: HudButtonId): void {
+    this.heldButtons.delete(id);
+    this.hud.setPressed(id, false);
+  }
+
+  /** Lets go of everything, for whenever a release might not be reported to us. */
+  private releaseEverything(): void {
+    this.keys.clear();
+    this.dragging = false;
+    this.draggingSlider = false;
+    this.releaseAllHudButtons();
+  }
+
+  private releaseAllHudButtons(): void {
+    for (const id of [...this.heldButtons]) this.releaseHudButton(id);
+    this.mouseHeld.clear();
+    this.controllerHeld.clear();
+  }
+
+  private pointerLocked(): boolean {
+    return document.pointerLockElement === this.renderer.domElement;
+  }
+
+  private setPointerFrom(event: MouseEvent): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer ??= new THREE.Vector2();
+    this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  }
+
+  private hudButtonAtPointer(): HudButtonId | null {
+    if (!this.pointer || this.pointerLocked()) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    this.raycaster.far = HUD_REACH;
+    return this.hud.buttonAt(this.raycaster);
+  }
+
+  /** Whether the mouse is on the slider. Leaves the raycaster aimed along the mouse. */
+  private onSliderAtPointer(): boolean {
+    if (!this.pointer || this.pointerLocked()) return false;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    this.raycaster.far = HUD_REACH;
+    return this.hud.isOnSlider(this.raycaster);
+  }
+
+  private togglePointerLock(): void {
+    const canvas = this.renderer.domElement;
+    if (this.pointerLocked()) document.exitPointerLock();
+    else void Promise.resolve(canvas.requestPointerLock?.()).catch(() => undefined);
+  }
+
+  private bindDesktopInput(): void {
+    const canvas = this.renderer.domElement;
+    window.addEventListener('resize', () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      if (!this.renderer.xr.isPresenting) this.hud.setViewport(this.camera.aspect, this.camera.fov);
+      this.placeBrand();
+    });
+    window.addEventListener('keydown', (event) => {
+      // While the panel or the search box is open, the keyboard is for typing.
+      if (this.panel.isOpen) {
+        if (event.code === 'Escape') this.panel.close();
+        return;
+      }
+      if (this.typingSearch) return;
+      // Browser shortcuts such as Cmd+N are not for us, and repeats of a released key are ignored.
+      if (!this.keys.down(event)) return;
+      if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
+      // The keys are doing the aiming now. Done here since a quick tap can fall between frames.
+      if (MOVEMENT_KEYS.has(event.code)) this.pointer = null;
+      if (event.repeat) return;
+      if (OPEN_KEYS.has(event.code)) this.openWithKey();
+      if (event.code === 'Backspace') {
+        event.preventDefault();
+        void this.goBack();
+      }
+      if (event.code === 'KeyH') void this.goHome();
+      if (event.code === 'KeyO') void this.travelTo(SPAWN);
+      if (event.code === 'KeyM') this.togglePointerLock();
+      if (event.code === 'KeyN') {
+        // Without this, the N would land in the address field that's about to get focus.
+        event.preventDefault();
+        this.openPanel();
+      }
+    });
+    window.addEventListener('keyup', (event) => this.keys.up(event));
+    // None of these leave us any chance of hearing about a key or button coming up.
+    window.addEventListener('blur', () => this.releaseEverything());
+    window.addEventListener('pagehide', () => this.releaseEverything());
+    window.addEventListener('contextmenu', () => this.releaseEverything());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.releaseEverything();
+    });
+
+    canvas.addEventListener('mousedown', (event) => {
+      if (this.pointerLocked()) {
+        this.activate();
+        return;
+      }
+      this.setPointerFrom(event);
+      // The press that dismisses the bookmarks does nothing else.
+      if (this.panel.isOpen) {
+        event.preventDefault();
+        return;
+      }
+      const crumb = this.crumbAtPointer();
+      if (crumb?.index !== undefined && crumb.index !== null) {
+        event.preventDefault();
+        void this.goToCrumb(crumb.index);
+        return;
+      }
+      if (this.pointer && this.onSliderAtPointer()) {
+        event.preventDefault();
+        this.draggingSlider = true;
+        this.dragSliderWith(this.raycaster.ray);
+        return;
+      }
+      const button = this.hudButtonAtPointer();
+      if (button) {
+        // Otherwise the press would take focus straight back from a panel this button opens.
+        event.preventDefault();
+        if (this.pressHudButton(button)) this.mouseHeld.add(button);
+        return;
+      }
+      this.dragging = true;
+      this.dragDistance = 0;
+    });
+    window.addEventListener('mouseup', () => {
+      this.draggingSlider = false;
+      for (const id of this.mouseHeld) this.releaseHudButton(id);
+      this.mouseHeld.clear();
+      if (this.dragging && this.dragDistance < DRAG_THRESHOLD_PX) this.activateAimed();
+      this.dragging = false;
+    });
+    window.addEventListener('mousemove', (event) => {
+      this.keys.syncShift(event.shiftKey);
+      const locked = this.pointerLocked();
+      // The button came up somewhere we couldn't see it, such as outside the window.
+      if (!locked && event.buttons === 0) {
+        this.dragging = false;
+        this.draggingSlider = false;
+        for (const id of this.mouseHeld) this.releaseHudButton(id);
+        this.mouseHeld.clear();
+      }
+      if (this.draggingSlider) {
+        this.setPointerFrom(event);
+        if (this.pointer) {
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+          this.dragSliderWith(this.raycaster.ray);
+        }
+        return;
+      }
+      if (!locked) {
+        if (event.target === canvas) this.setPointerFrom(event);
+        else if (!this.dragging) this.pointer = null;
+      }
+      if (!locked && !this.dragging) return;
+      this.dragDistance += Math.abs(event.movementX) + Math.abs(event.movementY);
+      this.yaw -= event.movementX * 0.0022;
+      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch - event.movementY * 0.0022));
+      this.applyOrientation();
+    });
+  }
+
+  // --- VR -------------------------------------------------------------------------------
+
+  private bindXr(): void {
+    document.body.appendChild(VRButton.createButton(this.renderer));
+    for (const i of [0, 1]) {
+      const controller = this.renderer.xr.getController(i);
+      this.rig.add(controller);
+      const ray = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -POINTER_LINE_LENGTH)]),
+        new THREE.LineBasicMaterial({ color: 0xbcd0ff, transparent: true, opacity: 0.6 }),
+      );
+      ray.name = 'pointer';
+      controller.add(ray);
+      controller.addEventListener('connected', (event) => this.xrSources.set(controller, (event as unknown as { data: XRInputSource }).data));
+      controller.addEventListener('disconnected', () => this.xrSources.delete(controller));
+      // A press on the HUD belongs to the HUD, and holds for as long as the trigger does.
+      controller.addEventListener('selectstart', () => {
+        this.aimRayFromController(controller);
+        const crumb = this.hud.crumbAt(this.raycaster);
+        if (crumb?.index !== undefined && crumb.index !== null) {
+          this.controllerOnHud.add(controller);
+          void this.goToCrumb(crumb.index);
+          return;
+        }
+        if (this.hud.isOnSlider(this.raycaster)) {
+          this.controllerOnSlider.add(controller);
+          this.controllerOnHud.add(controller);
+          return;
+        }
+        const button = this.hud.buttonAt(this.raycaster);
+        if (button && this.pressHudButton(button)) this.controllerHeld.set(controller, button);
+        if (button) this.controllerOnHud.add(controller);
+      });
+      controller.addEventListener('selectend', () => {
+        this.controllerOnSlider.delete(controller);
+        const held = this.controllerHeld.get(controller);
+        if (held) this.releaseHudButton(held);
+        this.controllerHeld.delete(controller);
+      });
+      controller.addEventListener('select', () => {
+        if (!this.controllerOnHud.delete(controller)) this.activateFrom(controller);
+      });
+      this.xrControllers.push(controller);
+    }
+    this.renderer.xr.addEventListener('sessionstart', () => {
+      this.hud.setImmersive();
+      this.hud.reticle.visible = false;
+      this.camera.rotation.set(0, 0, 0);
+      this.pitch = 0;
+      document.getElementById('help')?.setAttribute('hidden', '');
+    });
+    this.renderer.xr.addEventListener('sessionend', () => {
+      this.releaseAllHudButtons();
+      this.camera.position.set(0, EYE_HEIGHT, 0);
+      this.camera.rotation.set(0, 0, 0);
+      this.camera.fov = 70;
+      this.camera.updateProjectionMatrix();
+      this.hud.setViewport(this.camera.aspect, this.camera.fov);
+      document.getElementById('help')?.removeAttribute('hidden');
+    });
+  }
+
+  private updateXr(dt: number): void {
+    for (const controller of this.controllerOnSlider) {
+      this.aimRayFromController(controller);
+      this.dragSliderWith(this.raycaster.ray);
+    }
+    for (const source of this.xrSources.values()) {
+      const pad = source.gamepad;
+      if (!pad) continue;
+      const stick = thumbstick(pad.axes);
+      if (source.handedness === 'left') {
+        // The direction of movement follows the head, not the rig.
+        const { dx, dz } = stickToMovement(stick.x, stick.y, this.headYaw(), WALK_SPEED * this.speed, dt);
+        if (dx || dz) this.moveBy(dx, dz);
+      } else if (source.handedness === 'right') {
+        const turn = this.snapTurn.update(stick.x);
+        if (turn) this.turnAroundHead(turn);
+        // B on the right controller goes back.
+        if (this.xrBack.update(pad.buttons[5]?.pressed ?? false)) void this.goBack();
+      }
+    }
+  }
+
+  private headDirection(): THREE.Vector3 {
+    const direction = new THREE.Vector3();
+    const camera = this.renderer.xr.isPresenting ? this.renderer.xr.getCamera() : this.camera;
+    return camera.getWorldDirection(direction);
+  }
+
+  private headYaw(): number {
+    const head = this.headDirection();
+    return Math.atan2(-head.x, -head.z);
+  }
+
+  /** Rotates the rig about the player's head, so that a snap turn doesn't also shift them. */
+  private turnAroundHead(angle: number): void {
+    const head = new THREE.Vector3();
+    this.renderer.xr.getCamera().getWorldPosition(head);
+    const dx = this.rig.position.x - head.x;
+    const dz = this.rig.position.z - head.z;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    this.rig.position.x = head.x + dx * cos + dz * sin;
+    this.rig.position.z = head.z - dx * sin + dz * cos;
+    this.yaw += angle;
+    this.applyOrientation();
+  }
+
+  // --- Pointing -------------------------------------------------------------------------
+
+  private castFrom(origin: THREE.Vector3, direction: THREE.Vector3): RayHit | null {
+    this.raycaster.set(origin, direction);
+    // Anything you can see, you can open, however far away. So what's hidden has to stay out of it.
+    this.raycaster.far = Infinity;
+    const meshes = [...this.interactables.map((i) => i.mesh), ...this.occluders];
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    for (const hit of hits) {
+      const interactable = this.interactables.find((i) => i.mesh === hit.object);
+      if (!interactable && this.occluders.includes(hit.object)) return null;
+      const resolved = interactable?.resolve(hit.uv ?? null);
+      if (interactable && resolved) return { interactable, resolved };
+    }
+    return null;
+  }
+
+  private castFromCamera(): RayHit | null {
+    const origin = new THREE.Vector3();
+    const direction = new THREE.Vector3();
+    this.camera.getWorldPosition(origin);
+    this.camera.getWorldDirection(direction);
+    return this.castFrom(origin, direction);
+  }
+
+  private aimRayFromController(controller: THREE.Group): void {
+    const origin = new THREE.Vector3();
+    const quaternion = new THREE.Quaternion();
+    controller.getWorldPosition(origin);
+    controller.getWorldQuaternion(quaternion);
+    this.raycaster.set(origin, new THREE.Vector3(0, 0, -1).applyQuaternion(quaternion));
+    this.raycaster.far = HUD_REACH;
+  }
+
+  private castFromController(controller: THREE.Group): RayHit | null {
+    this.aimRayFromController(controller);
+    return this.castFrom(this.raycaster.ray.origin.clone(), this.raycaster.ray.direction.clone());
+  }
+
+  /** Under the mouse if it's in use, otherwise under the ring. */
+  private castAimed(): RayHit | null {
+    if (!this.pointer || this.pointerLocked()) return this.castFromCamera();
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    return this.castFrom(this.raycaster.ray.origin.clone(), this.raycaster.ray.direction.clone());
+  }
+
+  private activate(): void {
+    const hit = this.castFromCamera();
+    if (hit) this.perform(hit);
+  }
+
+  private activateAimed(): void {
+    const hit = this.castAimed();
+    if (hit) this.perform(hit);
+  }
+
+  /** A key has no position of its own, so it takes whichever of mouse or ring is on something. */
+  private openWithKey(): void {
+    const hit = this.castAimed() ?? this.castFromCamera();
+    if (hit) this.perform(hit);
+  }
+
+  private activateFrom(controller: THREE.Group): void {
+    const hit = this.castFromController(controller);
+    if (hit) this.perform(hit);
+  }
+
+  private updateHover(): void {
+    let hit: RayHit | null = null;
+    let button: HudButtonId | null = null;
+    let onSlider = false;
+    let crumb: ReturnType<Hud['crumbAt']> = null;
+    if (this.renderer.xr.isPresenting) {
+      for (const controller of this.xrControllers) {
+        this.aimRayFromController(controller);
+        onSlider = this.hud.isOnSlider(this.raycaster);
+        if (onSlider) break;
+        button = this.hud.buttonAt(this.raycaster);
+        if (button) break;
+        hit = this.castFromController(controller);
+        if (hit) break;
+      }
+    } else {
+      crumb = this.draggingSlider ? null : this.crumbAtPointer();
+      onSlider = !crumb && (this.draggingSlider || this.onSliderAtPointer());
+      button = onSlider || crumb ? null : this.hudButtonAtPointer();
+      if (!button && !onSlider && !crumb) hit = this.castAimed();
+      const canvas = this.renderer.domElement;
+      canvas.style.cursor = this.dragging ? 'grabbing' : button || hit || onSlider || crumb ? 'pointer' : 'grab';
+      // The ring only means something while it, not the mouse, is doing the aiming.
+      this.hud.reticle.visible = !this.pointer || this.pointerLocked();
+    }
+    this.hud.setHoveredButton(button);
+    if (hit?.interactable !== this.hovered?.interactable) {
+      this.hovered?.interactable.door?.setHighlight(false);
+      hit?.interactable.door?.setHighlight(true);
+    }
+    this.hovered = hit;
+    const buttonLabel = button && HUD_BUTTONS.find((b) => b.id === button)?.label;
+    this.hud.setStatus(crumb ? `Back to ${crumb.label}` : onSlider ? `Movement speed: ${this.speed}×` : (buttonLabel ?? hit?.resolved.label ?? ''));
+  }
+
+  // --- Frame loop -----------------------------------------------------------------------
+
+  private runTweens(now: number): void {
+    const finished: Tween[] = [];
+    for (const tween of this.tweens) {
+      if (tween.start < 0) tween.start = now;
+      const t = Math.min(1, (now - tween.start) / tween.duration);
+      tween.step(t);
+      if (t >= 1) finished.push(tween);
+    }
+    if (finished.length) {
+      this.tweens = this.tweens.filter((tween) => !finished.includes(tween));
+      finished.forEach((tween) => tween.done());
+    }
+  }
+
+  /** The trail shown on the HUD: the valley, then each page, with the room if it's past the first. */
+  private crumbLabels(): string[] {
+    return this.nav.history.map((entry) => {
+      if (entry.location.kind === 'world') return 'Valley';
+      const name = entry.title ?? new URL(entry.location.url).hostname.replace(/^www\./, '');
+      return entry.location.room > 0 ? `${name} (room ${entry.location.room + 1})` : name;
+    });
+  }
+
+  /** Goes back along the trail to an earlier place. */
+  private goToCrumb(index: number): Promise<void> {
+    return this.exclusive(() =>
+      this.faded(async () => {
+        const target = this.nav.goTo(index);
+        if (target) await this.restore(target);
+      }),
+    );
+  }
+
+  private crumbAtPointer() {
+    if (!this.pointer || this.pointerLocked()) return null;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    this.raycaster.far = HUD_REACH;
+    return this.hud.crumbAt(this.raycaster);
+  }
+
+  private updateHud(): void {
+    this.hud.setCrumbs(this.crumbLabels());
+    this.hud.setEnabled('back', this.nav.previous !== null);
+    this.hud.setEnabled('home', this.nav.depth > 0);
+    // Typing needs the page, which can't be seen in a headset.
+    this.hud.setEnabled('bookmarks', !this.renderer.xr.isPresenting);
+    const head = this.headDirection();
+    this.hud.setHeading(headingFromDirection(head.x, head.z));
+  }
+
+  private frame(now: number): void {
+    const dt = Math.min(0.1, (now - this.lastTime) / 1000 || 0);
+    this.lastTime = now;
+    if (!this.busy) {
+      this.updateMotion(dt);
+      if (this.renderer.xr.isPresenting) this.updateXr(dt);
+    }
+    this.runTweens(now);
+    this.updateHud();
+    this.updateHover();
+    this.hud.update(performance.now());
+    if (this.world.group.visible) this.world.tick(now / 1000, this.shootingStars);
+    if (now - this.lastSessionSave > SESSION_SAVE_MS) {
+      this.lastSessionSave = now;
+      this.saveSession();
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  // --- Debug surface for end-to-end tests, enabled with ?debug --------------------------
+
+  debugApi() {
+    this.shootingStars = false;
+    return {
+      /** Sends a shooting star across the sky now. */
+      fireShootingStar: () => this.world.shootingStar.fire(this.lastTime / 1000),
+      state: () => ({
+        location: this.nav.current,
+        depth: this.nav.depth,
+        busy: this.busy,
+        message: this.hud.currentMessage,
+        previewsDone: this.previewsDone,
+        panelOpen: this.panel.isOpen,
+        occluders: this.occluders.length,
+        speed: this.speed,
+        sky: {
+          shootingStar: { active: this.world.shootingStar.active, count: this.world.shootingStar.count, y: this.world.shootingStar.mesh.position.y },
+          moon: this.world.group.getObjectByName('moon')?.getWorldPosition(new THREE.Vector3()).toArray(),
+        },
+        cabinStyles: this.world.huts.map((hut) => hut.group.userData.cabinStyle),
+        crumbs: this.hud.crumbLabels,
+        heldKeys: [...this.keys.held],
+        search: {
+          typing: this.typingSearch,
+          text: this.searchInput.value,
+          cabin: this.searchCabinState && {
+            title: this.searchCabinState.style.title,
+            url: this.searchCabinState.url,
+            ...this.world.existingSearchCabin()?.placement,
+          },
+        },
+        worldVisible: this.world.group.visible,
+        pose: this.pose(),
+        eye: this.camera.getWorldPosition(new THREE.Vector3()).toArray(),
+        hovered: this.hovered?.resolved.label ?? null,
+        pitch: this.pitch,
+        compass: { heading: this.hud.heading, label: this.hud.headingLabel, cardRotation: this.hud.cardRotation },
+        hud: Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])),
+        cursor: this.renderer.domElement.style.cursor,
+        huts: this.world.huts.map((hut, i) => ({
+          title: this.hutTitles[i],
+          x: hut.placement.x,
+          z: hut.placement.z,
+          doorstep: hut.placement.doorstep,
+          rotationY: hut.placement.rotationY,
+        })),
+        pathCount: this.world.village.paths.length,
+        linkDoors: this.room?.linkDoors.map((door) => ({ href: door.href, title: door.title })) ?? [],
+        room: this.roomPlan && {
+          index: this.roomPlan.index,
+          width: this.roomPlan.width,
+          length: this.roomPlan.length,
+          doors: this.roomPlan.doors.map((d) => ({ kind: d.kind, label: d.label, detail: d.detail, href: d.href, x: d.x, y: d.y, z: d.z, rotationY: d.rotationY })),
+          surfaces: this.building?.model.style,
+          posters: this.roomPlan.posters.map((p) => ({
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            rotationY: p.rotationY,
+            widthM: p.page.widthM,
+            heightM: p.page.heightM,
+            pxWidth: p.page.pxWidth,
+            pxHeight: p.page.pxHeight,
+            hotspots: p.page.hotspots,
+            text: p.page.items.flatMap((i) => (i.type === 'text' ? [i.text] : [])).join(' '),
+            fonts: [...new Set(p.page.items.flatMap((i) => (i.type === 'text' ? [i.font] : [])))],
+            images: p.page.items.flatMap((i) => (i.type === 'image' ? [i.src] : [])),
+            imageItems: p.page.items.flatMap((i) => (i.type === 'image' ? [i] : [])),
+            boxes: p.page.items.flatMap((i) => (i.type === 'box' ? [i] : [])),
+            textItems: p.page.items.flatMap((i) => (i.type === 'text' ? [i] : [])),
+          })),
+        },
+        rooms: this.building?.plan.rooms.length ?? 0,
+        site: this.building && {
+          title: this.building.model.title,
+          palette: this.building.model.palette,
+          logo: this.building.model.logo ?? null,
+          links: this.building.model.links,
+          blocks: this.building.model.blocks.map((b) => b.kind),
+        },
+      }),
+      /** Stands the player at a point and aims at a target, then real raycasting takes over. */
+      aim: (x: number, z: number, target: [number, number, number]) => {
+        this.rig.position.x = x;
+        this.rig.position.z = z;
+        this.settleHeight();
+        const eye = new THREE.Vector3(x, this.rig.position.y + EYE_HEIGHT, z);
+        const dir = new THREE.Vector3(...target).sub(eye);
+        this.yaw = Math.atan2(-dir.x, -dir.z);
+        this.pitch = Math.atan2(dir.y, Math.hypot(dir.x, dir.z));
+        this.pointer = null;
+        this.applyOrientation();
+      },
+      /** The on-screen box of each HUD control, in CSS pixels. */
+      hudBounds: () => {
+        this.camera.updateMatrixWorld(true);
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        return this.hud.controls.map((mesh) => {
+          const toScreen = (x: number, y: number) => {
+            const p = mesh.localToWorld(new THREE.Vector3(x, y, 0)).project(this.camera);
+            return { x: rect.left + ((p.x + 1) / 2) * rect.width, y: rect.top + ((1 - p.y) / 2) * rect.height };
+          };
+          const rotation = mesh.rotation.z;
+          mesh.rotation.z = 0;
+          mesh.updateMatrixWorld(true);
+          const [a, b] = [toScreen(-0.5, 0.5), toScreen(0.5, -0.5)];
+          mesh.rotation.z = rotation;
+          mesh.updateMatrixWorld(true);
+          return { left: a.x, top: a.y, right: b.x, bottom: b.y };
+        });
+      },
+      /** Whether each door in view of the player has its picture painted on. */
+      doorPictures: () => this.interactables.flatMap((i) => (i.door ? [{ title: i.resolve(null)?.label ?? '', hasPicture: i.door.hasPicture }] : [])),
+      /** Stands in front of the podium looking at a point on its face, given in fractions from top-left. */
+      aimAtPodium: (fx: number, fy: number) => {
+        const point = this.world.podium.face.localToWorld(new THREE.Vector3((fx - 0.5) * 1.25, (0.5 - fy) * 1.25 * (760 / 1024), 0));
+        this.rig.position.set(AT_PODIUM.x, 0, AT_PODIUM.z);
+        const eye = new THREE.Vector3(AT_PODIUM.x, EYE_HEIGHT, AT_PODIUM.z);
+        const dir = point.sub(eye);
+        this.yaw = Math.atan2(-dir.x, -dir.z);
+        this.pitch = Math.atan2(dir.y, Math.hypot(dir.x, dir.z));
+        this.pointer = null;
+        this.applyOrientation();
+      },
+      /** Where a breadcrumb appears on screen, in CSS pixels. */
+      crumbPoint: (index: number) => {
+        this.camera.updateMatrixWorld(true);
+        const along = this.hud.crumbPosition(index);
+        if (along === null) return null;
+        const point = this.hud.crumbsMesh.localToWorld(new THREE.Vector3(along, 0, 0)).project(this.camera);
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };
+      },
+      /** Where a position along the speed slider appears on screen, in CSS pixels. */
+      sliderPoint: (fraction: number) => {
+        this.camera.updateMatrixWorld(true);
+        const mesh = this.hud.sliderMesh;
+        const point = mesh.localToWorld(new THREE.Vector3(-0.5 + 0.09 + fraction * 0.82, -0.22, 0)).project(this.camera);
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };
+      },
+      /** Where a HUD button appears on screen, in CSS pixels, for clicking with the real mouse. */
+      hudPoint: (id: HudButtonId) => {
+        this.camera.updateMatrixWorld(true);
+        const point = this.hud.buttonMesh(id).getWorldPosition(new THREE.Vector3()).project(this.camera);
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };
+      },
+      activate: () => this.activate(),
+      siteModel: (url: string) => this.sites.get(url),
+      /** RGBA bytes of a region of the frame, in WebGL coordinates (y up). */
+      canvasPixels: (x: number, y: number, width = 1, height = 1) => {
+        // Render synchronously, because the drawing buffer is cleared after compositing.
+        this.renderer.render(this.scene, this.camera);
+        const gl = this.renderer.getContext();
+        const pixels = new Uint8Array(4 * width * height);
+        gl.readPixels(x, y, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        return Array.from(pixels);
+      },
+    };
+  }
+}

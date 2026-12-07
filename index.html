@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Log Inn</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070f; overflow: hidden; color: #dfe6ff;
+        font: 14px/1.4 system-ui, sans-serif; }
+      canvas { display: block; }
+      /* App.placeBrand sets how far from the right, to sit just left of the compass. */
+      #brand { position: fixed; right: 160px; top: 16px; display: flex; align-items: center; gap: 8px;
+        font-size: 15px; font-weight: 600; letter-spacing: 0.01em; color: #fff; pointer-events: none;
+        text-shadow: 0 1px 3px rgb(0 0 0 / 70%); }
+      #brand img { display: block; border-radius: 6px; }
+      #help { position: fixed; left: 16px; bottom: 16px; padding: 8px 12px; border-radius: 8px;
+        background: rgb(5 7 15 / 70%); pointer-events: none; max-width: calc(100vw - 230px); }
+      /* The help text takes the bottom left, so the VR button moves out of its way. */
+      #bookmarks { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(720px, calc(100vw - 32px));
+        max-height: calc(100vh - 48px); overflow-y: auto; box-sizing: border-box; padding: 16px; border-radius: 12px; color: #eef2ff;
+        background: rgb(8 11 24 / 96%); border: 1px solid rgb(223 230 255 / 30%); box-shadow: 0 8px 30px rgb(0 0 0 / 50%); }
+      #bookmarks[hidden], #bookmarks [hidden] { display: none !important; }
+      #bookmarks:focus { outline: none; }
+      #bookmarks h2 { margin: 0 0 12px; font-size: 16px; }
+      #bookmarks label { display: block; font-size: 13px; color: #c3cbe8; flex: 1 1 160px; min-width: 0; }
+      #bookmarks input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px; font: inherit; color: #fff;
+        background: rgb(255 255 255 / 8%); border: 1px solid rgb(223 230 255 / 35%); border-radius: 6px; }
+      #bookmarks button { padding: 7px 12px; font: inherit; font-weight: 600; color: #10163a; background: #ffd166; border: 0;
+        border-radius: 6px; cursor: pointer; white-space: nowrap; }
+      #bookmarks button.quiet { color: #eef2ff; background: rgb(255 255 255 / 12%); font-weight: 400; }
+      #bookmarks button:disabled { opacity: 0.35; cursor: default; }
+      #bookmarks .add-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
+      /* Reaches the panel's edges, so that nothing shows around it as the list scrolls beneath. */
+      #bookmarks .panel-head { position: sticky; top: -16px; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; margin: -16px -16px 12px; padding: 12px 16px; background: rgb(8 11 24); border-bottom: 1px solid rgb(223 230 255 / 18%); }
+      #bookmarks .panel-head h2 { margin: 0; }
+      #bookmarks h3 { margin: 16px 0 8px; font-size: 14px; }
+      #bookmarks .hint { margin: 0 0 8px; color: #a8b1d3; font-size: 13px; }
+      #bookmarks .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+      #bookmarks .error { margin: 0 0 10px; color: #ffb4a8; font-size: 13px; flex-basis: 100%; }
+      #bookmarks .error:empty { display: none; }
+      #bookmarks ul { list-style: none; margin: 0 0 12px; padding: 0; }
+      #bookmarks li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid rgb(223 230 255 / 18%); }
+      #bookmarks li.editing { align-items: flex-end; }
+      #bookmarks li button { padding: 5px 8px; }
+      #bookmarks .site { flex: 1 1 180px; min-width: 0; }
+      #bookmarks .site strong, #bookmarks .site small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #bookmarks .site strong { font-weight: 600; }
+      #bookmarks .site small { color: #a8b1d3; }
+      #search-input { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; }
+      #VRButton { left: auto !important; right: 16px !important; bottom: 16px !important; }
+      #help kbd { font: inherit; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <div id="brand"><img src="/logo.svg" alt="" width="28" height="28" /><span>Log Inn</span></div>
+    <div id="help">
+      Drag to look · <kbd>←</kbd><kbd>→</kbd> turn · <kbd>↑</kbd><kbd>↓</kbd>/<kbd>WS</kbd> walk ·
+      <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> step sideways · <kbd>Shift</kbd>+<kbd>↑</kbd><kbd>↓</kbd> look ·
+      <kbd>Shift</kbd>+<kbd>WS</kbd> run · <kbd>Space</kbd>/<kbd>Click</kbd> open · <kbd>Backspace</kbd> back ·
+      <kbd>H</kbd> valley · <kbd>O</kbd> start · <kbd>M</kbd> mouse look · <kbd>N</kbd> bookmarks
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
