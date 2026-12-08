@@ -3,3 +3,8 @@ dist
 coverage
 test-results
 playwright-report
+
+# Accounts databases
+*.db
+*.db-wal
+*.db-shm

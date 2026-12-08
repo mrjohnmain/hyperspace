@@ -15,7 +15,7 @@ vi.mock('../../src/scene/canvas', async () => {
   };
 });
 
-const { MOON_DIRECTION, ShootingStar, createMoon, nextStarWait, randomStarPath, starBrightness } = await import('../../src/scene/sky');
+const { MOON_DIRECTION, MoonCourse, SKY_POLE, ShootingStar, createMoon, nextStarWait, randomStarPath, starBrightness } = await import('../../src/scene/sky');
 const { fillsFrame } = await import('../../src/scene/painter');
 import { mulberry32 } from '../../src/util/random';
 
@@ -129,5 +129,61 @@ describe('images in their frames', () => {
   it('copes with unknown sizes', () => {
     expect(fillsFrame(0, 0, 100, 100)).toBe(false);
     expect(fillsFrame(100, 100, 0, 0)).toBe(false);
+  });
+});
+
+describe("the moon's course", () => {
+  const SPEED = 0.01;
+  /** Follows a course a second at a time, noting where each crossing began. */
+  const follow = (course: InstanceType<typeof MoonCourse>, seconds: number) => {
+    const path: { t: number; y: number; azimuth: number }[] = [];
+    for (let t = 0; t <= seconds; t++) {
+      const d = course.directionAt(t);
+      path.push({ t, y: d.y, azimuth: Math.atan2(d.z, d.x) });
+    }
+    return path;
+  };
+
+  it('starts where the moon is first seen, and climbs', () => {
+    const course = new MoonCourse(mulberry32(1), SPEED);
+    expect(course.directionAt(0).dot(MOON_DIRECTION)).toBeCloseTo(1);
+    expect(course.directionAt(20).y).toBeGreaterThan(MOON_DIRECTION.y);
+  });
+
+  it('crosses on a circle of its own, not about the stars\' pole', () => {
+    const course = new MoonCourse(mulberry32(1), SPEED);
+    const [a, b] = [course.directionAt(0), course.directionAt(30)];
+    // Going round the pole keeps the same angle from it; the moon doesn't.
+    expect(Math.abs(a.dot(SKY_POLE) - b.dot(SKY_POLE))).toBeGreaterThan(0.01);
+    // And it moves at its own speed, a radian a hundred seconds here.
+    expect(a.angleTo(b)).toBeCloseTo(SPEED * 30, 5);
+  });
+
+  it('sets, then rises again from another part of the horizon, again and again', () => {
+    const path = follow(new MoonCourse(mulberry32(4), SPEED), 3000);
+    // Never shown once it's fully set.
+    for (const point of path) expect(point.y).toBeGreaterThanOrEqual(-0.1);
+    // A new crossing is a step far bigger than its steady motion.
+    const restarts = path.filter((point, i) => {
+      const before = path[i - 1];
+      return i > 0 && Math.hypot(point.y - before.y, Math.sin(point.azimuth - before.azimuth)) > SPEED * 5;
+    });
+    expect(restarts.length).toBeGreaterThanOrEqual(2);
+    for (const restart of restarts) {
+      // Coming up from just below the horizon, just after it went down.
+      expect(restart.y).toBeLessThan(0);
+      expect(path[restart.t - 1].y).toBeLessThan(0);
+    }
+    for (let i = 1; i < restarts.length; i++) {
+      const turn = restarts[i].azimuth - restarts[i - 1].azimuth;
+      expect(Math.abs(Math.atan2(Math.sin(turn), Math.cos(turn)))).toBeGreaterThan(Math.PI / 3 - 0.05);
+    }
+  });
+
+  it('takes the same crossings however its time is stepped, so a rebuilt sky carries on', () => {
+    const stepped = new MoonCourse(mulberry32(9), SPEED);
+    for (let t = 0; t <= 1800; t += 7) stepped.directionAt(t);
+    const jumped = new MoonCourse(mulberry32(9), SPEED);
+    expect(jumped.directionAt(1800).distanceTo(stepped.directionAt(1800))).toBeLessThan(1e-9);
   });
 });

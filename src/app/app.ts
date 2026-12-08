@@ -1,6 +1,7 @@
 /** Wires the scene, input and site pipeline together, and owns the frame loop. */
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { config } from '../config';
 import { planBuilding, ROOM_PODIUM_HALF, type BuildingPlan, type RoomPlan } from '../layout/rooms';
 import { applyFaceKey, BOX, SUBMIT } from '../layout/searchKeys';
 import { PODIUM, terrainHeight, type HutPlacement } from '../layout/village';
@@ -17,7 +18,9 @@ import type { SiteModel } from '../site/model';
 import { pageInfoFor, pageTitleFor } from '../site/pageInfo';
 import type { DoorLook, PageInfo, PageInfoCache } from '../site/pageInfoCache';
 import { loadSearch, searchCabinLook, searchQueryOf, searchUrl } from '../site/search';
+import { signOut, type Account } from './account';
 import { BookmarkPanel } from './bookmarkPanel';
+import { Splash, splashWanted } from './splash';
 import type { Bookmark } from './bookmarks';
 import { browserStorage, normalizeSiteInput, type BookmarkStore } from './bookmarkStore';
 import { clampToDisc, clampToRect, collideAll } from './collision';
@@ -31,9 +34,6 @@ import { ButtonEdge, SnapTurn, stickToMovement, thumbstick } from './xrInput';
 const OPEN_KEYS = new Set(['Space', 'KeyE', 'Enter']);
 const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const EYE_HEIGHT = 1.6;
-const WALK_SPEED = 6.4;
-const RUN_SPEED = 13;
-const LOOK_SPEED = 1.7;
 const PITCH_LIMIT = 1.4;
 /** A press that moves less than this is a click rather than a drag. */
 const DRAG_THRESHOLD_PX = 5;
@@ -84,6 +84,7 @@ export class App {
   private bookmarks: Bookmark[];
   private readonly skySeed = Math.floor(Math.random() * 2 ** 32);
   private readonly panel: BookmarkPanel;
+  private readonly splash: Splash;
   private readonly searchInput: HTMLInputElement;
   private readonly ignoreRules = new IgnoreRules(browserStorage());
   private ignoreChanged = false;
@@ -110,11 +111,13 @@ export class App {
   private lastTime = 0;
   private readonly keys = new KeyState();
   /** Multiplies walking and running, set with the slider on the HUD. */
-  private speed = 1;
+  private speed = config().movement.defaultSpeed;
   private draggingSlider = false;
   private readonly controllerOnSlider = new Set<THREE.Group>();
   /** Whether they come by themselves. Tests that compare pictures of the sky turn this off. */
   private shootingStars = true;
+  /** Whether the stars and moon move. Tests that compare pictures keep them still. */
+  private skyTurns = true;
   private dragging = false;
   private dragDistance = 0;
   /** Where the mouse is, in device coordinates; null when aiming by the ring instead. */
@@ -143,6 +146,7 @@ export class App {
     container: HTMLElement,
     private readonly store: BookmarkStore,
     private readonly pageInfo: PageInfoCache,
+    private readonly account: Account = { authRequired: false, user: null },
   ) {
     this.bookmarks = [...store.list];
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -165,7 +169,9 @@ export class App {
     this.scene.add(this.rig);
     this.hud = new Hud(this.camera);
     this.hud.setViewport(this.camera.aspect, this.camera.fov);
+    this.hud.setSpeed(this.speed);
     this.restoreSpeed();
+    this.applyPageSettings();
     this.placeBrand();
 
     this.setWorldInteractables();
@@ -188,6 +194,14 @@ export class App {
         this.ignoreChanged = true;
       },
       reset: () => this.editBookmarks(() => this.store.reset()),
+      ...(this.account.user
+        ? {
+            account: this.account.user,
+            signOut: () => {
+              void signOut().finally(() => location.reload());
+            },
+          }
+        : {}),
       clearCache: () => {
         this.pageInfo.clear();
         this.sites.clear();
@@ -201,9 +215,16 @@ export class App {
       this.pageInfo.flush();
       this.saveSession();
     });
+    this.splash = new Splash(container, browserStorage(), () => this.renderer.domElement.focus());
+    if (splashWanted(browserStorage())) this.splash.open();
     this.bindDesktopInput();
     this.bindXr();
     void this.loadPreviews(this.world);
+  }
+
+  /** Shows a message on the HUD for a while. */
+  flash(message: string): void {
+    this.hud.flash(message, 6000);
   }
 
   start(): void {
@@ -255,7 +276,8 @@ export class App {
 
   private createWorld(): World {
     const styles = this.bookmarks.map((b) => ({ title: b.title, background: DEFAULT_DOOR_COLOUR, font: DEFAULT_DOOR_FONT }));
-    return buildWorld(styles, this.skySeed);
+    // A rebuilt world carries on with the sky where the old one had got to. (On the first build there's none.)
+    return buildWorld(styles, this.skySeed, { skyTime: (this.world as World | undefined)?.skyTime });
   }
 
   /** Dresses a cabin as its site looks. */
@@ -834,7 +856,8 @@ export class App {
   private moveBy(dx: number, dz: number): void {
     let next = { x: this.rig.position.x + dx, z: this.rig.position.z + dz };
     if (this.roomPlan) {
-      next = collideAll(next, PLAYER_RADIUS, [{ x: this.roomPlan.sign.x, z: this.roomPlan.sign.z, halfWidth: ROOM_PODIUM_HALF, halfDepth: ROOM_PODIUM_HALF, rotationY: Math.PI / 4 }]);
+      const podium = { x: this.roomPlan.sign.x, z: this.roomPlan.sign.z, halfWidth: ROOM_PODIUM_HALF, halfDepth: ROOM_PODIUM_HALF, rotationY: Math.PI / 4 };
+      next = collideAll(next, PLAYER_RADIUS, [podium, ...(this.room?.colliders ?? [])]);
       next = clampToRect(next, this.roomPlan.width / 2 - PLAYER_RADIUS, this.roomPlan.length / 2 - PLAYER_RADIUS);
     } else {
       next = collideAll(next, PLAYER_RADIUS, this.world.colliders);
@@ -849,16 +872,17 @@ export class App {
     const motion = readMotion(this.keys.held, this.heldButtons);
     const presenting = this.renderer.xr.isPresenting;
     if (motion.yaw) {
-      const turn = motion.yaw * LOOK_SPEED * dt;
+      const turn = motion.yaw * config().movement.lookSpeed * dt;
       if (presenting) this.turnAroundHead(turn);
       else this.yaw += turn;
     }
     if (motion.pitch && !presenting) {
-      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch + motion.pitch * LOOK_SPEED * dt));
+      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch + motion.pitch * config().movement.lookSpeed * dt));
     }
     if (motion.yaw || motion.pitch) this.applyOrientation();
     if (!motion.forward && !motion.strafe) return;
-    const speed = (motion.run ? RUN_SPEED : WALK_SPEED) * this.speed * dt;
+    const { runSpeed, walkSpeed } = config().movement;
+    const speed = (motion.run ? runSpeed : walkSpeed) * this.speed * dt;
     const norm = Math.hypot(motion.forward, motion.strafe);
     const heading = presenting ? this.headYaw() : this.yaw;
     const sin = Math.sin(heading);
@@ -870,13 +894,29 @@ export class App {
   }
 
   /** Runs a HUD button's action. Held buttons act through updateMotion while they're down. */
-  /** Sits the app's name in the top-right corner, just left of the compass. */
+  /** Names the page after the app, and shows or hides its name and the help line as the settings say. */
+  private applyPageSettings(): void {
+    const { app, hud } = config();
+    document.title = app.name;
+    const brand = document.getElementById('brand');
+    if (brand) {
+      brand.hidden = !hud.brand;
+      const name = brand.querySelector('span');
+      if (name) name.textContent = app.name;
+      brand.querySelector('img')?.setAttribute('src', app.logo);
+    }
+    const help = document.getElementById('help');
+    if (help) help.hidden = !hud.help;
+  }
+
+  /** Sits the app's name in the top-right corner, just left of the compass, or in its place. */
   private placeBrand(): void {
     const brand = document.getElementById('brand');
     if (!brand) return;
     const { halfW, halfH } = viewExtents(this.camera.aspect, this.camera.fov);
     const { compass } = hudLayout(halfW, halfH);
-    const fromRight = ((halfW - (compass.x - compass.radius)) / (halfW * 2)) * window.innerWidth;
+    const edge = this.hud.hasCompass ? compass.x - compass.radius : compass.x + compass.radius;
+    const fromRight = ((halfW - edge) / (halfW * 2)) * window.innerWidth;
     brand.style.right = `${Math.round(fromRight + BRAND_GAP_PX)}px`;
   }
 
@@ -983,12 +1023,22 @@ export class App {
       this.placeBrand();
     });
     window.addEventListener('keydown', (event) => {
+      // Nothing behind the welcome moves while it's up.
+      if (this.splash.isOpen) {
+        if (event.key === 'Escape') this.splash.close();
+        return;
+      }
       // While the panel or the search box is open, the keyboard is for typing.
       if (this.panel.isOpen) {
         if (event.code === 'Escape') this.panel.close();
         return;
       }
       if (this.typingSearch) return;
+      if (event.key === '?' && !this.renderer.xr.isPresenting) {
+        this.keys.clear();
+        this.splash.open();
+        return;
+      }
       // Browser shortcuts such as Cmd+N are not for us, and repeats of a released key are ignored.
       if (!this.keys.down(event)) return;
       if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
@@ -1133,6 +1183,8 @@ export class App {
       this.xrControllers.push(controller);
     }
     this.renderer.xr.addEventListener('sessionstart', () => {
+      // It's on the page, which can't be seen from inside the headset.
+      this.splash.close();
       this.hud.setImmersive();
       this.hud.reticle.visible = false;
       this.camera.rotation.set(0, 0, 0);
@@ -1161,7 +1213,7 @@ export class App {
       const stick = thumbstick(pad.axes);
       if (source.handedness === 'left') {
         // The direction of movement follows the head, not the rig.
-        const { dx, dz } = stickToMovement(stick.x, stick.y, this.headYaw(), WALK_SPEED * this.speed, dt);
+        const { dx, dz } = stickToMovement(stick.x, stick.y, this.headYaw(), config().movement.walkSpeed * this.speed, dt);
         if (dx || dz) this.moveBy(dx, dz);
       } else if (source.handedness === 'right') {
         const turn = this.snapTurn.update(stick.x);
@@ -1362,7 +1414,7 @@ export class App {
     this.updateHud();
     this.updateHover();
     this.hud.update(performance.now());
-    if (this.world.group.visible) this.world.tick(now / 1000, this.shootingStars);
+    if (this.world.group.visible) this.world.tick(now / 1000, { shootingStars: this.shootingStars, skyTurns: this.skyTurns });
     if (now - this.lastSessionSave > SESSION_SAVE_MS) {
       this.lastSessionSave = now;
       this.saveSession();
@@ -1374,7 +1426,12 @@ export class App {
 
   debugApi() {
     this.shootingStars = false;
+    this.skyTurns = false;
     return {
+      /** Lets the stars and moon move, as they do outside tests. */
+      setSkyTurning: (on: boolean) => {
+        this.skyTurns = on;
+      },
       /** Sends a shooting star across the sky now. */
       fireShootingStar: () => this.world.shootingStar.fire(this.lastTime / 1000),
       state: () => ({
@@ -1384,6 +1441,7 @@ export class App {
         message: this.hud.currentMessage,
         previewsDone: this.previewsDone,
         panelOpen: this.panel.isOpen,
+        splashOpen: this.splash.isOpen,
         occluders: this.occluders.length,
         speed: this.speed,
         sky: {
@@ -1391,6 +1449,7 @@ export class App {
           moon: this.world.group.getObjectByName('moon')?.getWorldPosition(new THREE.Vector3()).toArray(),
         },
         cabinStyles: this.world.huts.map((hut) => hut.group.userData.cabinStyle),
+        trees: this.world.trees,
         crumbs: this.hud.crumbLabels,
         heldKeys: [...this.keys.held],
         search: {
@@ -1419,6 +1478,7 @@ export class App {
         })),
         pathCount: this.world.village.paths.length,
         linkDoors: this.room?.linkDoors.map((door) => ({ href: door.href, title: door.title })) ?? [],
+        decor: this.room?.decor ?? [],
         room: this.roomPlan && {
           index: this.roomPlan.index,
           width: this.roomPlan.width,

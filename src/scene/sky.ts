@@ -45,6 +45,101 @@ function paintMoon(ctx: CanvasRenderingContext2D, rng: Rng): void {
   ctx.restore();
 }
 
+/**
+ * The pole the stars turn about: up toward the north, as seen from middle latitudes. North is the
+ * way you face on arrival, -z.
+ */
+export const SKY_POLE = new THREE.Vector3(0, Math.sin(0.9), -Math.cos(0.9)).normalize();
+/** The moon crosses the sky this much faster than the stars turn. */
+export const MOON_SPEEDUP = 1.25;
+/** Fully below the horizon, glow and all, once its middle is this low. */
+const MOON_SET_Y = -0.1;
+/** It comes up from just below the horizon, so it rises rather than appearing. */
+const MOON_RISE_Y = -0.09;
+/** How finely its setting is looked for, in seconds of sky time. */
+const SET_STEP_S = 1;
+const UP = new THREE.Vector3(0, 1, 0);
+
+/**
+ * The moon's way across the sky: along a great circle of its own, not the stars' circles about the
+ * pole. When it has set, it rises again from somewhere else on the horizon, on a new circle. Given
+ * the same rng it takes the same crossings, so the sky can be picked up where it was.
+ */
+export class MoonCourse {
+  private start = MOON_DIRECTION.clone();
+  private axis = new THREE.Vector3();
+  private startedAt = 0;
+  /** When this crossing ends, worked out as it begins: a circle comes round again, so where the moon is later says nothing of whether it set. */
+  private setsAt = 0;
+  private riseAzimuth: number;
+
+  /** `speed` is in radians of its circle a second. */
+  constructor(private readonly rng: Rng, private readonly speed: number) {
+    // The first crossing passes through where it's first seen, climbing.
+    const across = new THREE.Vector3().crossVectors(MOON_DIRECTION, UP).normalize();
+    const upward = new THREE.Vector3().crossVectors(across, MOON_DIRECTION);
+    this.axis.copy(across).multiplyScalar(Math.cos(1)).addScaledVector(upward, Math.sin(1)).normalize();
+    if (this.motion(MOON_DIRECTION).y < 0) this.axis.negate();
+    this.riseAzimuth = Math.atan2(MOON_DIRECTION.z, MOON_DIRECTION.x);
+    this.setsAt = this.findSetting();
+  }
+
+  /** The first moment, in steps from the start of the crossing, that the moon is fully below the horizon. */
+  private findSetting(): number {
+    // A moon that doesn't move never sets.
+    if (this.speed <= 0) return Infinity;
+    const fullTurn = (Math.PI * 2) / this.speed;
+    let elapsed = SET_STEP_S;
+    while (this.along(elapsed).y >= MOON_SET_Y) {
+      elapsed += SET_STEP_S;
+      // Every crossing dips below in less than a turn; this only guards against a circle that wouldn't.
+      if (elapsed > fullTurn) return Infinity;
+    }
+    return this.startedAt + elapsed;
+  }
+
+  private motion(at: THREE.Vector3): THREE.Vector3 {
+    return new THREE.Vector3().crossVectors(this.axis, at);
+  }
+
+  private along(elapsed: number): THREE.Vector3 {
+    return this.start.clone().applyAxisAngle(this.axis, elapsed * this.speed);
+  }
+
+  /** Starts a new crossing, rising from another part of the horizon. */
+  private rise(at: number): void {
+    // At least a sixth of the way round from where it last came up.
+    this.riseAzimuth += Math.PI / 3 + this.rng() * ((Math.PI * 4) / 3);
+    const level = Math.sqrt(1 - MOON_RISE_Y * MOON_RISE_Y);
+    this.start.set(Math.cos(this.riseAzimuth) * level, MOON_RISE_Y, Math.sin(this.riseAzimuth) * level);
+    // Tilted from upright: the more upright the circle, the higher the moon climbs.
+    const tilt = 0.35 + this.rng() * 0.6;
+    const side = new THREE.Vector3().crossVectors(UP, this.start).normalize();
+    this.axis.copy(side).multiplyScalar(Math.cos(tilt)).addScaledVector(UP, Math.sin(tilt));
+    this.axis.addScaledVector(this.start, -this.axis.dot(this.start)).normalize();
+    if (this.motion(this.start).y < 0) {
+      side.negate();
+      this.axis.copy(side).multiplyScalar(Math.cos(tilt)).addScaledVector(UP, Math.sin(tilt));
+      this.axis.addScaledVector(this.start, -this.axis.dot(this.start)).normalize();
+    }
+    this.startedAt = at;
+    this.setsAt = this.findSetting();
+  }
+
+  /** The direction of the moon at this sky time, which only goes forward. */
+  directionAt(seconds: number): THREE.Vector3 {
+    // Rising again from the moment it set, as many times over as it has.
+    while (seconds >= this.setsAt) this.rise(this.setsAt);
+    return this.along(seconds - this.startedAt);
+  }
+}
+
+/** Sets the moon in a direction, facing the middle of the world. */
+export function placeMoon(moon: THREE.Object3D, direction: THREE.Vector3, skyRadius: number): void {
+  moon.position.copy(direction).multiplyScalar(skyRadius * 0.97);
+  moon.lookAt(0, 0, 0);
+}
+
 export function createMoon(skyRadius: number): THREE.Mesh {
   const canvas = createCanvas(MOON_PX, MOON_PX);
   paintMoon(context2d(canvas), mulberry32(29));
@@ -56,8 +151,7 @@ export function createMoon(skyRadius: number): THREE.Mesh {
   );
   moon.name = 'moon';
   moon.renderOrder = -1;
-  moon.position.copy(MOON_DIRECTION).multiplyScalar(skyRadius * 0.97);
-  moon.lookAt(0, 0, 0);
+  placeMoon(moon, MOON_DIRECTION, skyRadius);
   return moon;
 }
 

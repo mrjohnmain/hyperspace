@@ -18,6 +18,9 @@ export interface BookmarkPanelCallbacks {
   addIgnoreRule(fragment: string, site: string): string | null;
   removeIgnoreRule(rule: IgnoreRule): void;
   closed(): void;
+  /** Who's signed in, when the list is kept with their account. */
+  account?: { name: string; email: string };
+  signOut?(): void;
 }
 
 export class BookmarkPanel {
@@ -118,7 +121,17 @@ export class BookmarkPanel {
     this.manageOnly = [fields, hint, ignoreSection, tools];
 
     this.root.tabIndex = -1;
-    this.root.append(head, fields, this.error, hint, this.list, ignoreSection, tools);
+    const parts: HTMLElement[] = [head];
+    const { account, signOut } = this.callbacks;
+    if (account && signOut) {
+      const who = this.el('p');
+      who.className = 'account';
+      const name = this.el('span', `Signed in as ${account.name}`);
+      name.title = account.email;
+      who.append(name, this.button('Sign out', () => signOut(), 'sign-out'));
+      parts.push(who);
+    }
+    this.root.append(...parts, fields, this.error, hint, this.list, ignoreSection, tools);
     this.root.addEventListener('submit', (event) => {
       event.preventDefault();
       this.submit();

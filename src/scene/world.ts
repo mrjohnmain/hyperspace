@@ -2,31 +2,24 @@
 import * as THREE from 'three';
 import type { Collider } from '../app/collision';
 import { HUT_DEPTH, HUT_WIDTH, layoutVillage, PODIUM, SEARCH_CABIN, SEARCH_PATH, terrainHeight, worldDimensions, type HutPlacement, type VillagePlan, type WorldDimensions } from '../layout/village';
-import { blend } from '../site/color';
 import { mulberry32 } from '../util/random';
+import { buildHut, type Hut } from './cabins/build';
+import { createCabinParts } from './cabins/parts';
+import { defaultCabinRegistry, type CabinRegistry } from './cabins/registry';
 import { canvasTexture, context2d, createCanvas } from './canvas';
-import { createDoor, type DoorHandle, type DoorStyle } from './door';
+import type { DoorStyle } from './door';
+import { assembleTree, createTreeMaterials } from './trees/parts';
+import { defaultTreeRegistry, type TreeRegistry } from './trees/registry';
+import { placeTrees, type TreeSpot } from '../layout/trees';
+import { config } from '../config';
 import { buildGroundGeometry, buildMountainGeometry, buildRibbon, buildSky, skyRadius } from './landscape';
 import { createPodium, type Podium } from './podium';
-import { createMoon, ShootingStar } from './sky';
+import { createMoon, MOON_SPEEDUP, MoonCourse, placeMoon, ShootingStar, SKY_POLE } from './sky';
 import { paintDirt, paintGrass, paintPlanks } from './textures';
 
-const WALL_HEIGHT = 3;
-const ROOF_RISE = 1.8;
-const ROOF_OVERHANG = 0.45;
 const PATH_WIDTH = 1.5;
-const DEFAULT_TIMBER = '#7a5a3c';
 
-export interface Hut {
-  placement: HutPlacement;
-  group: THREE.Group;
-  door: DoorHandle;
-  /** The torches' flames, which flicker. */
-  flames: THREE.Object3D[];
-  /** The walls and roof, which hide doors behind them. */
-  solid: THREE.Object3D[];
-  setPalette(accent: string, background: string): void;
-}
+export type { Hut } from './cabins/build';
 
 export interface World {
   group: THREE.Group;
@@ -35,9 +28,16 @@ export interface World {
   dims: WorldDimensions;
   village: VillagePlan;
   podium: Podium;
+  /** Where each tree stands, and in what style. */
+  trees: TreeSpot[];
   shootingStar: ShootingStar;
-  /** Moves what moves by itself, given the time in seconds. */
-  tick(seconds: number, shootingStars?: boolean): void;
+  /**
+   * Moves what moves by itself, given the time in seconds. Tests that compare pictures keep the
+   * sky still and the shooting stars away.
+   */
+  tick(seconds: number, options?: { shootingStars?: boolean; skyTurns?: boolean }): void;
+  /** How long the sky has been turning, to pick it up where it was in a rebuilt world. */
+  readonly skyTime: number;
   /** Puts up the cabin holding search results, the first time it's needed. */
   searchCabin(style: DoorStyle): Hut;
   existingSearchCabin(): Hut | null;
@@ -50,331 +50,6 @@ function repeatingTexture(size: number, paint: (ctx: CanvasRenderingContext2D) =
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(repeat, repeat);
   return texture;
-}
-
-/** A gable roof prism spanning the hut's width, ridge along x. */
-export function buildRoofGeometry(width: number, depth: number, rise: number): THREE.BufferGeometry {
-  const w = width / 2;
-  const d = depth / 2;
-  const v = [
-    [-w, 0, d], [w, 0, d], [w, rise, 0], [-w, rise, 0], // front slope
-    [w, 0, -d], [-w, 0, -d], [-w, rise, 0], [w, rise, 0], // back slope
-    [-w, 0, -d], [-w, 0, d], [-w, rise, 0], // left gable
-    [w, 0, d], [w, 0, -d], [w, rise, 0], // right gable
-  ];
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(v.flat(), 3));
-  geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-/** A hipped roof: slopes on all four sides, up to a short ridge. */
-export function buildHipRoofGeometry(width: number, depth: number, rise: number): THREE.BufferGeometry {
-  const w = width / 2;
-  const d = depth / 2;
-  const ridge = Math.max(0, w - d);
-  const v = [
-    [-w, 0, d], [w, 0, d], [ridge, rise, 0], [-ridge, rise, 0], // front
-    [w, 0, -d], [-w, 0, -d], [-ridge, rise, 0], [ridge, rise, 0], // back
-    [-w, 0, -d], [-w, 0, d], [-ridge, rise, 0], // left
-    [w, 0, d], [w, 0, -d], [ridge, rise, 0], // right
-  ];
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(v.flat(), 3));
-  geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 11, 12, 13]);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-/** A single slope, rising from the front of the cabin to the back. */
-export function buildLeanToRoofGeometry(width: number, depth: number, rise: number): THREE.BufferGeometry {
-  const w = width / 2;
-  const d = depth / 2;
-  const v = [
-    [-w, 0, d], [w, 0, d], [w, rise, -d], [-w, rise, -d], // the slope
-    [-w, 0, d], [-w, rise, -d], [-w, 0, -d], // left end
-    [w, 0, d], [w, 0, -d], [w, rise, -d], // right end
-    [-w, 0, -d], [-w, rise, -d], [w, rise, -d], [w, 0, -d], // back
-  ];
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(v.flat(), 3));
-  geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 10, 12, 13]);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-export type CabinStyle = 'gable' | 'dormer' | 'hipped' | 'leanTo' | 'beach' | 'alpine';
-export const CABIN_STYLES: CabinStyle[] = ['gable', 'dormer', 'hipped', 'leanTo', 'beach', 'alpine'];
-
-/** Goes with a cabin's plot. Each style comes up once in every few, in no set order. */
-export function cabinStyleFor(placementIndex: number): CabinStyle {
-  if (placementIndex < 0) return 'gable';
-  const round = Math.floor(placementIndex / CABIN_STYLES.length);
-  const rng = mulberry32(round + 101);
-  const shuffled = [...CABIN_STYLES];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled[placementIndex % CABIN_STYLES.length];
-}
-
-/** Things all the cabins share, made once. */
-export interface CabinParts {
-  planks: THREE.Texture;
-  stripes: THREE.Texture;
-  glow: THREE.Texture;
-  flameOuter: THREE.BufferGeometry;
-  flameInner: THREE.BufferGeometry;
-  flameOuterMaterial: THREE.Material;
-  flameInnerMaterial: THREE.Material;
-  handle: THREE.BufferGeometry;
-  handleMaterial: THREE.Material;
-}
-
-function createCabinParts(planks: THREE.Texture): CabinParts {
-  const stripesCanvas = createCanvas(128, 64);
-  const stripesCtx = context2d(stripesCanvas);
-  stripesCtx.fillStyle = '#ffffff';
-  stripesCtx.fillRect(0, 0, 128, 64);
-  stripesCtx.fillStyle = '#8f8f8f';
-  for (let x = 0; x < 128; x += 32) stripesCtx.fillRect(x, 0, 16, 64);
-  const stripes = canvasTexture(stripesCanvas, 4);
-  stripes.wrapS = stripes.wrapT = THREE.RepeatWrapping;
-  stripes.repeat.set(3, 1);
-
-  const glowCanvas = createCanvas(64, 64);
-  const glowCtx = context2d(glowCanvas);
-  const glowFill = glowCtx.createRadialGradient(32, 32, 2, 32, 32, 32);
-  glowFill.addColorStop(0, 'rgba(255, 170, 70, 0.75)');
-  glowFill.addColorStop(1, 'rgba(255, 110, 20, 0)');
-  glowCtx.fillStyle = glowFill;
-  glowCtx.fillRect(0, 0, 64, 64);
-
-  return {
-    planks,
-    stripes,
-    glow: canvasTexture(glowCanvas, 1),
-    flameOuter: new THREE.ConeGeometry(0.1, 0.36, 10),
-    flameInner: new THREE.ConeGeometry(0.055, 0.22, 8),
-    flameOuterMaterial: new THREE.MeshBasicMaterial({ color: 0xff7a1a, fog: false, toneMapped: false }),
-    flameInnerMaterial: new THREE.MeshBasicMaterial({ color: 0xffe08a, fog: false, toneMapped: false }),
-    handle: new THREE.CylinderGeometry(0.03, 0.022, 0.62, 8),
-    handleMaterial: new THREE.MeshLambertMaterial({ color: 0x3b2a1a }),
-  };
-}
-
-const TORCH_X = 1.03;
-const TORCH_Y = 1.72;
-
-/** A flaming torch on the wall beside a door. Returns what flickers. */
-function addTorch(group: THREE.Group, side: -1 | 1, parts: CabinParts): THREE.Object3D {
-  const torch = new THREE.Group();
-  torch.name = 'torch';
-  torch.position.set(side * TORCH_X, TORCH_Y, HUT_DEPTH / 2 + 0.1);
-  torch.rotation.z = side * -0.12;
-  torch.rotation.x = 0.12;
-  const handle = new THREE.Mesh(parts.handle, parts.handleMaterial);
-  torch.add(handle);
-  const flame = new THREE.Group();
-  flame.name = 'torch-flame';
-  flame.position.y = 0.46;
-  flame.add(new THREE.Mesh(parts.flameOuter, parts.flameOuterMaterial));
-  const inner = new THREE.Mesh(parts.flameInner, parts.flameInnerMaterial);
-  inner.position.y = -0.05;
-  flame.add(inner);
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: parts.glow, transparent: true, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }));
-  glow.scale.setScalar(1.15);
-  flame.add(glow);
-  torch.add(flame);
-  group.add(torch);
-  return flame;
-}
-
-/** A small roofed window standing out of the front slope. */
-function addDormer(group: THREE.Group, x: number, wall: THREE.Material, roof: THREE.Material, pane: THREE.Material, bars: THREE.Material): void {
-  const dormer = new THREE.Group();
-  dormer.name = 'dormer';
-  dormer.position.set(x, WALL_HEIGHT + 0.72, 1.1);
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1, 0.8, 1.3), wall);
-  dormer.add(body);
-  const cap = new THREE.Mesh(buildRoofGeometry(1.2, 1.45, 0.42), roof);
-  cap.rotation.y = Math.PI / 2;
-  cap.position.y = 0.4;
-  dormer.add(cap);
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.5), pane);
-  glass.position.z = 0.655;
-  dormer.add(glass);
-  for (const [w, h] of [[0.05, 0.5], [0.62, 0.05]]) {
-    const bar = new THREE.Mesh(new THREE.PlaneGeometry(w, h), bars);
-    bar.position.z = 0.66;
-    dormer.add(bar);
-  }
-  group.add(dormer);
-}
-
-/** Palm fronds hanging all round the eaves, and a tuft on top. */
-function addPalmThatch(group: THREE.Group, width: number, depth: number, rise: number): void {
-  const frond = new THREE.PlaneGeometry(0.26, 1.15);
-  frond.translate(0, -0.575, 0);
-  const material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
-  const spots: { x: number; z: number; yaw: number }[] = [];
-  const step = 0.2;
-  for (let x = -width / 2; x <= width / 2; x += step) {
-    spots.push({ x, z: depth / 2, yaw: 0 }, { x, z: -depth / 2, yaw: Math.PI });
-  }
-  for (let z = -depth / 2; z <= depth / 2; z += step) {
-    spots.push({ x: width / 2, z, yaw: Math.PI / 2 }, { x: -width / 2, z, yaw: -Math.PI / 2 });
-  }
-  const fringe = new THREE.InstancedMesh(frond, material, spots.length);
-  fringe.name = 'palm-fringe';
-  const rng = mulberry32(group.id + 11);
-  const matrix = new THREE.Matrix4();
-  const color = new THREE.Color();
-  spots.forEach((spot, i) => {
-    const tilt = new THREE.Euler(-0.45 - rng() * 0.2, spot.yaw + (rng() - 0.5) * 0.25, 0, 'YXZ');
-    const length = 0.72 + rng() * 0.32;
-    matrix.compose(new THREE.Vector3(spot.x, WALL_HEIGHT + 0.14, spot.z), new THREE.Quaternion().setFromEuler(tilt), new THREE.Vector3(1, length, 1));
-    fringe.setMatrixAt(i, matrix);
-    fringe.setColorAt(i, color.set(i % 3 === 0 ? 0x8f7b3d : i % 3 === 1 ? 0xb49a52 : 0x6f7a36));
-  });
-  group.add(fringe);
-
-  const leaf = new THREE.PlaneGeometry(0.34, 1.5);
-  leaf.translate(0, 0.75, 0);
-  const tuft = new THREE.InstancedMesh(leaf, material, 10);
-  tuft.name = 'palm-tuft';
-  for (let i = 0; i < 10; i++) {
-    const tilt = new THREE.Euler(1.05 + rng() * 0.3, (i / 10) * Math.PI * 2, 0, 'YXZ');
-    matrix.compose(new THREE.Vector3(0, WALL_HEIGHT + rise - 0.05, 0), new THREE.Quaternion().setFromEuler(tilt), new THREE.Vector3(1, 1, 1));
-    tuft.setMatrixAt(i, matrix);
-    tuft.setColorAt(i, color.set(i % 2 ? 0x55732f : 0x6f8f3a));
-  }
-  group.add(tuft);
-}
-
-function addChimney(group: THREE.Group, x: number, z: number, height: number): void {
-  const stone = new THREE.MeshLambertMaterial({ color: 0x6f6a66 });
-  const cap = new THREE.MeshLambertMaterial({ color: 0x3f3b38 });
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.72, height, 0.72), stone);
-  chimney.position.set(x, WALL_HEIGHT + height / 2 - 0.3, z);
-  chimney.name = 'chimney';
-  group.add(chimney);
-  const top = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.14, 0.88), cap);
-  top.position.set(x, WALL_HEIGHT + height - 0.23, z);
-  group.add(top);
-}
-
-export function buildHut(placement: HutPlacement, style: DoorStyle, parts: CabinParts): Hut {
-  const group = new THREE.Group();
-  group.position.set(placement.x, 0, placement.z);
-  group.rotation.y = placement.rotationY;
-  group.name = `hut-${placement.index}`;
-
-  const cabinStyle = cabinStyleFor(placement.index);
-  group.userData.cabinStyle = cabinStyle;
-  const isBeach = cabinStyle === 'beach';
-
-  const wallMaterial = new THREE.MeshLambertMaterial({ map: isBeach ? parts.stripes : parts.planks, color: isBeach ? '#e6d6b4' : DEFAULT_TIMBER });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(HUT_WIDTH, WALL_HEIGHT, HUT_DEPTH), wallMaterial);
-  body.position.y = WALL_HEIGHT / 2;
-  group.add(body);
-
-  // Palm thatch is what it is, whatever the site's colours.
-  const roofMaterial = new THREE.MeshLambertMaterial({ color: isBeach ? '#a88f4e' : blend(DEFAULT_TIMBER, '#000000', 0.6), side: THREE.DoubleSide });
-  const [roofW, roofD] = [HUT_WIDTH + ROOF_OVERHANG * 2, HUT_DEPTH + ROOF_OVERHANG * 2];
-  const geometries: Record<CabinStyle, () => THREE.BufferGeometry> = {
-    gable: () => buildRoofGeometry(roofW, roofD, ROOF_RISE),
-    dormer: () => buildRoofGeometry(roofW, roofD, ROOF_RISE * 1.25),
-    hipped: () => buildHipRoofGeometry(roofW, roofD, ROOF_RISE * 0.85),
-    leanTo: () => buildLeanToRoofGeometry(roofW, roofD, ROOF_RISE * 0.7),
-    beach: () => buildHipRoofGeometry(roofW, roofD, ROOF_RISE * 1.3),
-    alpine: () => buildRoofGeometry(roofW, roofD, ROOF_RISE * 1.75),
-  };
-  const roof = new THREE.Mesh(geometries[cabinStyle](), roofMaterial);
-  roof.position.y = WALL_HEIGHT;
-  roof.name = `roof-${cabinStyle}`;
-  group.add(roof);
-
-  // Windows either side of the door, softly lit from within, in a shape to suit the cabin.
-  const windowMaterial = new THREE.MeshBasicMaterial({ color: 0xffc66e });
-  const barMaterial = new THREE.MeshLambertMaterial({ color: 0x2a1c12 });
-  const windowSizes: Record<CabinStyle, [number, number]> = {
-    gable: [0.9, 0.9],
-    dormer: [0.8, 0.8],
-    hipped: [0.7, 1.25],
-    leanTo: [1.2, 0.7],
-    beach: [0.8, 0.6],
-    alpine: [0.62, 1.1],
-  };
-  const [paneW, paneH] = windowSizes[cabinStyle];
-  for (const side of [-1, 1]) {
-    const pane = new THREE.Mesh(new THREE.PlaneGeometry(paneW, paneH), windowMaterial);
-    pane.position.set(side * 2.05, 1.7, HUT_DEPTH / 2 + 0.01);
-    group.add(pane);
-    for (const [w, h] of [[0.07, paneH], [paneW, 0.07]]) {
-      const bar = new THREE.Mesh(new THREE.PlaneGeometry(w, h), barMaterial);
-      bar.position.set(side * 2.05, 1.7, HUT_DEPTH / 2 + 0.02);
-      group.add(bar);
-    }
-  }
-
-  // What sets each style apart, beyond its roof.
-  const trim = new THREE.MeshLambertMaterial({ color: blend(DEFAULT_TIMBER, '#000000', 0.45) });
-  if (cabinStyle === 'gable') {
-    const board = new THREE.Mesh(new THREE.BoxGeometry(HUT_WIDTH * 0.72, 0.12, 0.08), trim);
-    board.position.set(0, WALL_HEIGHT - 0.08, HUT_DEPTH / 2 + 0.05);
-    group.add(board);
-  } else if (cabinStyle === 'dormer') {
-    for (const x of [-1.5, 1.5]) addDormer(group, x, wallMaterial, roofMaterial, windowMaterial, barMaterial);
-  } else if (cabinStyle === 'hipped') {
-    addChimney(group, 1.7, -0.9, 2.3);
-  } else if (cabinStyle === 'leanTo') {
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.09, 1), trim);
-    awning.position.set(0, 2.72, HUT_DEPTH / 2 + 0.5);
-    awning.rotation.x = 0.24;
-    awning.name = 'awning';
-    group.add(awning);
-    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 1.5, 10), new THREE.MeshLambertMaterial({ color: 0x33363b }));
-    pipe.position.set(-1.9, WALL_HEIGHT + 1.3, -1.5);
-    pipe.name = 'stovepipe';
-    group.add(pipe);
-  } else if (cabinStyle === 'alpine') {
-    addChimney(group, -1.8, 0, 3.6);
-    // Cross-beams on the front.
-    for (const y of [0.1, 3.0]) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(HUT_WIDTH, 0.14, 0.08), trim);
-      beam.position.set(0, y, HUT_DEPTH / 2 + 0.05);
-      group.add(beam);
-    }
-  } else {
-    addPalmThatch(group, roofW, roofD, ROOF_RISE * 1.3);
-    const sand = new THREE.Mesh(new THREE.CircleGeometry(5.4, 28), new THREE.MeshLambertMaterial({ color: 0xcdbb8e, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
-    sand.rotation.x = -Math.PI / 2;
-    sand.position.y = 0.012;
-    sand.name = 'sand';
-    group.add(sand);
-  }
-
-  const flames = [addTorch(group, -1, parts), addTorch(group, 1, parts)];
-
-  const door = createDoor(style);
-  door.group.position.set(0, 0, HUT_DEPTH / 2);
-  group.add(door.group);
-
-  return {
-    placement,
-    group,
-    door,
-    flames,
-    solid: [body, roof],
-    setPalette(accent, background) {
-      // Lifted a little, because the accent has to read under moonlight.
-      wallMaterial.color.set(blend(blend(accent, background, 0.2), '#ffffff', isBeach ? 0.55 : 0.3));
-      if (!isBeach) roofMaterial.color.set(blend(accent, '#000000', 0.35));
-    },
-  };
 }
 
 /** A flame's size from moment to moment: restless, without any two being in step. */
@@ -410,11 +85,25 @@ export function disposeWorld(world: World): void {
   });
 }
 
+export interface WorldOptions {
+  /** The cabin styles to build in. */
+  cabins?: CabinRegistry;
+  /** The tree styles to plant. How many trees, and where, come from the settings. */
+  trees?: TreeRegistry;
+  /** Where the sky has turned to, from a world this one replaces. */
+  skyTime?: number;
+}
+
+/** However long between frames, the sky only moves on this far, so a hidden tab doesn't jump it. */
+const MAX_SKY_STEP_S = 0.5;
+
 /**
  * Builds everything outdoors. `styles` gives each cabin's initial door, before its site loads.
  * `skySeed` keeps the same stars when the world is rebuilt during a visit.
  */
-export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random() * 2 ** 32)): World {
+export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random() * 2 ** 32), options: WorldOptions = {}): World {
+  const cabins = options.cabins ?? defaultCabinRegistry;
+  const treeStyles = options.trees ?? defaultTreeRegistry;
   const village = layoutVillage(styles.length);
   const dims = worldDimensions(village.radius);
   const group = new THREE.Group();
@@ -429,9 +118,23 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
   mountains.name = 'mountains';
   group.add(mountains);
 
-  group.add(buildSky(dims, undefined, mulberry32(skySeed)));
+  const sky = buildSky(dims, undefined, mulberry32(skySeed));
+  group.add(sky);
+  const starfield = sky.getObjectByName('starfield') as THREE.Group;
   const radius = skyRadius(dims);
-  group.add(createMoon(radius));
+  const moon = createMoon(radius);
+  group.add(moon);
+  const turnMinutes = config().world.skyTurnMinutes;
+  const starSpeed = turnMinutes > 0 ? (Math.PI * 2) / (turnMinutes * 60) : 0;
+  const moonCourse = new MoonCourse(mulberry32(skySeed + 2), starSpeed * MOON_SPEEDUP);
+  let skyTime = options.skyTime ?? 0;
+  let lastSeconds: number | null = null;
+  const placeSky = () => {
+    // Negative, so that seen from the ground they wheel anticlockwise round the pole, rising in the east.
+    starfield.quaternion.setFromAxisAngle(SKY_POLE, -starSpeed * skyTime);
+    placeMoon(moon, moonCourse.directionAt(skyTime), radius);
+  };
+  placeSky();
   const shootingStar = new ShootingStar(radius, mulberry32(skySeed + 1));
   group.add(shootingStar.mesh);
 
@@ -451,20 +154,41 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
 
   const planks = repeatingTexture(512, (ctx) => paintPlanks(ctx, 512), 1);
   const parts = createCabinParts(planks);
-  const huts = village.huts.map((placement) => buildHut(placement, styles[placement.index], parts));
+  const huts = village.huts.map((placement) => buildHut(placement, styles[placement.index], parts, cabins.cabinFor(placement.index)));
   huts.forEach((hut) => group.add(hut.group));
+
+  const { trees: treeCount, treeSeed } = config().world;
+  const trees = placeTrees(treeCount, treeSeed, village, dims, treeStyles.styles);
+  const treeMaterials = createTreeMaterials();
+  const grove = new THREE.Group();
+  grove.name = 'trees';
+  const treeColliders: Collider[] = [];
+  for (const spot of trees) {
+    const adapter = treeStyles.byStyle(spot.style)!;
+    const tree = assembleTree((builder) => adapter.build(builder), spot.seed, treeMaterials);
+    tree.name = `tree-${spot.style}`;
+    tree.userData.treeStyle = spot.style;
+    tree.position.set(spot.x, heightAt(spot.x, spot.z), spot.z);
+    tree.rotation.y = spot.rotationY;
+    tree.scale.setScalar(spot.scale);
+    grove.add(tree);
+    const trunk = adapter.trunkRadius * spot.scale;
+    treeColliders.push({ x: spot.x, z: spot.z, halfWidth: trunk, halfDepth: trunk, rotationY: spot.rotationY });
+  }
+  group.add(grove);
 
   // Moonlight, with enough sky fill that a night scene stays readable in a headset.
   group.add(new THREE.HemisphereLight(0x9db4ff, 0x38502c, 2.1));
-  const moon = new THREE.DirectionalLight(0xcdd9ff, 1.5);
-  moon.position.set(-60, 120, 40);
-  group.add(moon);
+  // Fixed, rather than following the moon, so the village isn't plunged into darkness when it sets.
+  const moonlight = new THREE.DirectionalLight(0xcdd9ff, 1.5);
+  moonlight.position.set(-60, 120, 40);
+  group.add(moonlight);
 
   const podium = createPodium();
   podium.group.position.set(PODIUM.x, 0, PODIUM.z);
   group.add(podium.group);
   // Set at an angle, so that walking straight into it slides you around it.
-  const colliders: Collider[] = [...village.huts.map(hutCollider), { x: PODIUM.x, z: PODIUM.z, halfWidth: PODIUM.half, halfDepth: PODIUM.half, rotationY: Math.PI / 4 }];
+  const colliders: Collider[] = [...village.huts.map(hutCollider), ...treeColliders, { x: PODIUM.x, z: PODIUM.z, halfWidth: PODIUM.half, halfDepth: PODIUM.half, rotationY: Math.PI / 4 }];
 
   let search: Hut | null = null;
   return {
@@ -474,9 +198,19 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
     dims,
     village,
     podium,
+    trees,
     shootingStar,
-    tick(seconds, shootingStars = true) {
+    get skyTime() {
+      return skyTime;
+    },
+    tick(seconds, { shootingStars = true, skyTurns = true } = {}) {
       shootingStar.update(seconds, shootingStars);
+      const step = lastSeconds === null ? 0 : Math.min(MAX_SKY_STEP_S, Math.max(0, seconds - lastSeconds));
+      lastSeconds = seconds;
+      if (skyTurns && step > 0 && starSpeed > 0) {
+        skyTime += step;
+        placeSky();
+      }
       const cabins = search ? [...huts, search] : huts;
       cabins.forEach((hut, h) => {
         hut.flames.forEach((flame, f) => {
@@ -494,7 +228,7 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
       const path = new THREE.Mesh(buildRibbon(SEARCH_PATH, PATH_WIDTH, heightAt), pathMaterial);
       path.name = 'path';
       group.add(path);
-      search = buildHut(SEARCH_CABIN, style, parts);
+      search = buildHut(SEARCH_CABIN, style, parts, cabins.cabinFor(SEARCH_CABIN.index));
       group.add(search.group);
       colliders.push(hutCollider(SEARCH_CABIN));
       return search;

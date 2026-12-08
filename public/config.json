@@ -1,0 +1,63 @@
+{
+  "app": {
+    "name": "Log Inn",
+    "logo": "/logo.svg",
+    "splash": true
+  },
+  "movement": {
+    "walkSpeed": 6.4,
+    "runSpeed": 13,
+    "lookSpeed": 1.7,
+    "defaultSpeed": 1
+  },
+  "hud": {
+    "compass": true,
+    "breadcrumbs": true,
+    "speedSlider": true,
+    "brand": true,
+    "help": true,
+    "buttons": {
+      "back": true,
+      "open": true,
+      "home": true,
+      "turnLeft": true,
+      "forward": true,
+      "turnRight": true,
+      "strafeLeft": true,
+      "backward": true,
+      "strafeRight": true,
+      "lookUp": true,
+      "origin": true,
+      "lookDown": true,
+      "bookmarks": true
+    }
+  },
+  "bookmarks": {
+    "newAccount": [
+      {
+        "url": "https://www.nasa.gov/",
+        "title": "NASA"
+      },
+      {
+        "url": "https://www.bbc.co.uk/news",
+        "title": "BBC News"
+      },
+      {
+        "url": "https://www.bbc.co.uk/weather",
+        "title": "BBC Weather"
+      },
+      {
+        "url": "https://xkcd.com/",
+        "title": "xkcd"
+      }
+    ]
+  },
+  "rooms": {
+    "decorations": 6
+  },
+  "world": {
+    "trees": 40,
+    "treeSeed": 7,
+    "skyTurnMinutes": 30
+  }
+}

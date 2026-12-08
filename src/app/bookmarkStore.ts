@@ -30,14 +30,27 @@ export function mergeBookmarks(base: readonly Bookmark[], added: readonly Bookma
   return [...base, ...added.filter((b) => !seen.has(b.url))];
 }
 
+/** Where a signed-in person's list lives instead of this browser: their account on the server. */
+export interface AccountBookmarks {
+  /** The list as the account has it. */
+  initial: readonly Bookmark[];
+  /** Keeps a changed list. Saving is the account's business, and is taken to succeed. */
+  save(list: readonly Bookmark[]): void;
+}
+
 export class BookmarkStore {
   private items: Bookmark[];
 
+  /**
+   * With `account`, the list is the account's, and this browser's own list is left as it was, for
+   * whenever no one is signed in.
+   */
   constructor(
     private readonly storage: KeyValueStore | null,
     private readonly fileBookmarks: readonly Bookmark[] = [],
+    private readonly account?: AccountBookmarks,
   ) {
-    this.items = this.read();
+    this.items = account ? [...account.initial] : this.read();
   }
 
   private parsed(key: string): Bookmark[] | null {
@@ -55,6 +68,10 @@ export class BookmarkStore {
   }
 
   private write(): boolean {
+    if (this.account) {
+      this.account.save(this.items);
+      return true;
+    }
     try {
       this.storage?.setItem(LIST_KEY, JSON.stringify(this.items));
       return !!this.storage;
@@ -101,6 +118,11 @@ export class BookmarkStore {
 
   /** Forgets every edit, going back to the bookmarks file. */
   reset(): void {
+    if (this.account) {
+      this.items = [...this.fileBookmarks];
+      this.account.save(this.items);
+      return;
+    }
     try {
       this.storage?.removeItem(LIST_KEY);
       this.storage?.removeItem(LEGACY_ADDED_KEY);

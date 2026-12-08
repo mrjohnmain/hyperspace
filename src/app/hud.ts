@@ -3,6 +3,7 @@
  * the 3D scene, attached to the camera, so it works identically on a monitor and in a headset.
  */
 import * as THREE from 'three';
+import { config } from '../config';
 import { canvasTexture, context2d, createCanvas } from '../scene/canvas';
 
 const HUD_PX_W = 1024;
@@ -69,6 +70,12 @@ export const HUD_BUTTONS: HudButtonDef[] = [
   { id: 'bookmarks', label: 'Bookmarks (N)', hold: false, col: 0, row: 4, text: 'Bookmarks' },
 ];
 
+/** The buttons the settings ask for. */
+export function shownButtons(): HudButtonDef[] {
+  const wanted = config().hud.buttons;
+  return HUD_BUTTONS.filter((def) => wanted[def.id] !== false);
+}
+
 export const MIN_SPEED = 0.25;
 export const MAX_SPEED = 4;
 /** Each end is the same number of doublings from normal, which is the slider's middle. */
@@ -121,7 +128,8 @@ export function hudLayout(halfW: number, halfH: number, scale = 1): HudLayout {
       width: def.text ? gridW : size,
     };
   }
-  const rows = Math.max(...HUD_BUTTONS.map((def) => def.row)) + 1;
+  // The slider sits under the last row there is, so that leaving out the bottom row closes the gap.
+  const rows = Math.max(-1, ...shownButtons().map((def) => def.row)) + 1;
   const sliderHeight = size * 0.8;
   const slider = { x: left + gridW / 2, y: gridTop - rows * (size + gap) - gap - sliderHeight / 2, width: gridW, height: sliderHeight };
   const crumbsLeft = -halfW + margin;
@@ -514,6 +522,7 @@ export class Hud {
     this.card.name = 'compass-card';
     this.card.renderOrder = 1001;
     camera.add(this.card);
+    const { hud } = config();
 
     const markerCanvas = createCanvas(COMPASS_PX, COMPASS_PX);
     paintCompassMarker(context2d(markerCanvas), COMPASS_PX);
@@ -527,8 +536,9 @@ export class Hud {
     this.readout = new THREE.Mesh(square(), hudMaterial(this.readoutTexture));
     this.readout.renderOrder = 1003;
     camera.add(this.readout);
+    for (const part of [this.card, this.marker, this.readout]) part.visible = hud.compass;
 
-    for (const def of HUD_BUTTONS) {
+    for (const def of shownButtons()) {
       const buttonCanvas = createCanvas(def.text ? BUTTON_PX * 3 : BUTTON_PX, BUTTON_PX);
       if (def.text) paintWordButton(context2d(buttonCanvas), BUTTON_PX * 3, BUTTON_PX, def.text);
       else paintButton(context2d(buttonCanvas), BUTTON_PX, def.id);
@@ -548,6 +558,7 @@ export class Hud {
     this.slider = new THREE.Mesh(square(), sliderMaterial);
     this.slider.name = 'hud-speed';
     this.slider.renderOrder = 1001;
+    this.slider.visible = hud.speedSlider;
     camera.add(this.slider);
     const crumbCanvas = createCanvas(CRUMB_PX_W, CRUMB_PX_H);
     this.crumbsCtx = context2d(crumbCanvas);
@@ -617,6 +628,10 @@ export class Hud {
     return this.readoutText;
   }
 
+  get hasCompass(): boolean {
+    return this.card.visible;
+  }
+
   /** The HUD button this ray is on, disabled or not (a disabled one still absorbs the click). */
   buttonAt(raycaster: THREE.Raycaster): HudButtonId | null {
     const hit = raycaster.intersectObjects([...this.buttons.values()], false)[0];
@@ -630,7 +645,7 @@ export class Hud {
     const key = labels.join('\n');
     if (key === this.crumbKey) return;
     this.crumbKey = key;
-    this.crumbs.visible = labels.length > 1;
+    this.crumbs.visible = labels.length > 1 && config().hud.breadcrumbs;
     this.crumbsCtx.font = CRUMB_FONT;
     this.crumbRegions = layoutCrumbs(labels, CRUMB_PX_W, (text) => this.crumbsCtx.measureText(text).width);
     paintCrumbs(this.crumbsCtx, this.crumbRegions);
@@ -668,7 +683,8 @@ export class Hud {
   }
 
   isOnSlider(raycaster: THREE.Raycaster): boolean {
-    return raycaster.intersectObject(this.slider, false).length > 0;
+    // A ray finds a mesh whether it's shown or not.
+    return this.slider.visible && raycaster.intersectObject(this.slider, false).length > 0;
   }
 
   /** Where a ray points along the slider, from 0 to 1, even off its ends: it's being dragged. */
@@ -690,11 +706,18 @@ export class Hud {
 
   /** Everything the mouse can see of the HUD, for checking how it fits the window. */
   get controls(): THREE.Mesh[] {
-    return [this.card, ...this.buttons.values(), this.slider];
+    return [this.card, ...this.buttons.values(), this.slider].filter((mesh) => mesh.visible);
+  }
+
+  /** Whether the settings put this button on the HUD. */
+  hasButton(id: HudButtonId): boolean {
+    return this.buttons.has(id);
   }
 
   buttonMesh(id: HudButtonId): THREE.Mesh {
-    return this.buttons.get(id) as THREE.Mesh;
+    const mesh = this.buttons.get(id);
+    if (!mesh) throw new Error(`The ${id} button is turned off in the settings`);
+    return mesh;
   }
 
   isEnabled(id: HudButtonId): boolean {
@@ -723,7 +746,9 @@ export class Hud {
   }
 
   private refreshButton(id: HudButtonId): void {
-    const material = this.buttonMesh(id).material as THREE.MeshBasicMaterial;
+    const mesh = this.buttons.get(id);
+    if (!mesh) return;
+    const material = mesh.material as THREE.MeshBasicMaterial;
     if (this.disabled.has(id)) {
       material.opacity = 0.28;
       material.color.setHex(0xffffff);

@@ -3,7 +3,7 @@
  * so structure and behaviour can be checked here. Pixels are covered by the e2e suite.
  */
 import * as THREE from 'three';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordingContext, model, measure, palette, run, siteStyle } from './helpers';
 
 const contexts: ReturnType<typeof recordingContext>[] = [];
@@ -24,16 +24,26 @@ vi.mock('../../src/scene/canvas', () => {
 
 const { buildRoom, clampDetail, doorActionFor, posterHit, roomColors } = await import('../../src/scene/interior');
 const { createDoor } = await import('../../src/scene/door');
-const { CABIN_STYLES, buildRoofGeometry, buildWorld, disposeWorld, hutCollider } = await import('../../src/scene/world');
+const { buildWorld, disposeWorld, hutCollider } = await import('../../src/scene/world');
+const { buildRoofGeometry } = await import('../../src/scene/cabins/parts');
+const { CABIN_ADAPTERS, createCabinRegistry, defaultCabinRegistry } = await import('../../src/scene/cabins/registry');
+const CABIN_STYLES = defaultCabinRegistry.styles.map((cabin) => cabin.style);
+const { createTreeRegistry, TREE_ADAPTERS } = await import('../../src/scene/trees/registry');
+const { createDecorRegistry, DECOR_ADAPTERS } = await import('../../src/scene/decor/registry');
+const { DEFAULT_CONFIG, parseConfig, setConfig } = await import('../../src/config');
+const withSettings = (settings: unknown) => setConfig(parseConfig(settings).config);
 const { detailLayout, doorTextBox, paintDoor, paintPoster, measureWith, posterImageSources } = await import('../../src/scene/painter');
 const { planBuilding } = await import('../../src/layout/rooms');
-const { pushOutOfBox } = await import('../../src/app/collision');
+const { collideAll, pushOutOfBox } = await import('../../src/app/collision');
+const { terrainHeight } = await import('../../src/layout/village');
 const { Hud, HUD_BUTTONS } = await import('../../src/app/hud');
 const { paintWall, paintWallBump, paintFloor, paintFloorBump, paintCarpet, paintSoftShadow, paintTiledSurface, floorPlanks, wallPatternFor, WALL_TILE_PX, FLOOR_TILE_PX } = await import('../../src/scene/roomTextures');
 const { coverFit, canvasGradient, paintSurface } = await import('../../src/scene/painter');
 
 const flush = () => new Promise((resolve) => setTimeout(resolve));
 const style = { title: 'Door', background: '#112233', font: 'serif' };
+
+afterEach(() => setConfig(DEFAULT_CONFIG));
 
 beforeEach(() => {
   contexts.length = 0;
@@ -332,6 +342,57 @@ describe('buildRoom', () => {
   const plan = planBuilding(site, measure);
   const context = { palette, style: siteStyle, exitLabel: '←', seed: 'https://site.test' };
 
+  describe('decorations', () => {
+    const decorOf = (room: ReturnType<typeof buildRoom>) => (room.group.getObjectByName('decor') as THREE.Group).children;
+
+    it('stands some round the edges, each a few merged meshes, solid to walk into', () => {
+      const room = buildRoom(plan.rooms[0], context);
+      const models = decorOf(room);
+      expect(models.length).toBeGreaterThan(0);
+      expect(models).toHaveLength(room.decor.length);
+      expect(room.colliders).toHaveLength(room.decor.length);
+      for (const decoration of models) {
+        expect(decoration.children.length).toBeGreaterThan(0);
+        expect(decoration.children.length).toBeLessThanOrEqual(4);
+        expect(decoration.position.y).toBe(0);
+      }
+      room.dispose();
+    });
+    it('are the same for a room each time it is built', () => {
+      expect(buildRoom(plan.rooms[0], context).decor).toEqual(buildRoom(plan.rooms[0], context).decor);
+    });
+    it('glaze ornaments in the site\'s accent colour', () => {
+      const glazed: THREE.Material[] = [];
+      const room = buildRoom(plan.rooms[0], { ...context, decor: createDecorRegistry(DECOR_ADAPTERS.filter((a) => a.style === 'vase')) });
+      room.group.traverse((o) => {
+        if (o instanceof THREE.Mesh && o.name === 'decor-glaze') glazed.push(o.material as THREE.Material);
+      });
+      expect(glazed.length).toBeGreaterThan(0);
+      const accent = new THREE.Color(palette.accent);
+      const colour = (glazed[0] as THREE.MeshPhongMaterial).color;
+      expect(Math.abs(colour.r - accent.r * 0.85) + Math.abs(colour.g - accent.g * 0.85) + Math.abs(colour.b - accent.b * 0.85)).toBeLessThan(0.1);
+    });
+    it('go when the settings ask for none, and leave out an inhibited style', () => {
+      withSettings({ rooms: { decorations: 0 } });
+      expect(buildRoom(plan.rooms[0], context).decor).toEqual([]);
+      setConfig(DEFAULT_CONFIG);
+      const noPlants = createDecorRegistry(DECOR_ADAPTERS.map((a) => (a.style === 'pottedPlant' ? { ...a, display: false } : a)));
+      for (let i = 0; i < 10; i++) {
+        const room = buildRoom(plan.rooms[0], { ...context, seed: `https://s${i}.test`, decor: noPlants });
+        expect(room.decor.some((d) => d.style === 'pottedPlant')).toBe(false);
+      }
+    });
+    it('come in every style, across rooms', () => {
+      const seen = new Set<string>();
+      for (let i = 0; i < 40; i++) buildRoom(plan.rooms[0], { ...context, seed: `https://s${i}.test` }).decor.forEach((d) => seen.add(d.style));
+      expect(seen).toEqual(new Set(DECOR_ADAPTERS.map((a) => a.style)));
+    });
+    it('are held to the contract', () => {
+      expect(() => createDecorRegistry([{ style: 'rug', display: true, weight: 1, radius: 1, sizes: [1, 1], places: ['floor'] } as never])).toThrow(/places: 'corner' and\/or 'wall', a build function/);
+      expect(() => createDecorRegistry([...DECOR_ADAPTERS, DECOR_ADAPTERS[0]])).toThrow(/Two decoration styles/);
+    });
+  });
+
   it('encloses the room, in the site\'s colours', () => {
     const { group } = buildRoom(plan.rooms[0], context);
     const named = (name: string) => {
@@ -529,8 +590,101 @@ describe('buildWorld', () => {
       expect(world.group.getObjectByName(name), name).toBeDefined();
     }
     expect(world.huts).toHaveLength(3);
-    // A cabin each, and the podium.
-    expect(world.colliders).toHaveLength(4);
+    // A cabin each, a tree each, and the podium.
+    expect(world.trees.length).toBeGreaterThan(0);
+    expect(world.colliders).toHaveLength(3 + world.trees.length + 1);
+  });
+
+  describe('night sky', () => {
+    const skyOf = (world: ReturnType<typeof buildWorld>) => ({
+      stars: (world.group.getObjectByName('starfield') as THREE.Group).quaternion.clone(),
+      moon: (world.group.getObjectByName('moon') as THREE.Mesh).position.clone(),
+    });
+    /** Runs the frame loop for a while, a tenth of a second a frame. */
+    const run = (world: ReturnType<typeof buildWorld>, seconds: number, options?: Parameters<ReturnType<typeof buildWorld>['tick']>[1]) => {
+      for (let t = 0; t <= seconds; t += 0.1) world.tick(100 + t, options);
+    };
+
+    it('turns slowly, the moon going its own way a little faster', () => {
+      const world = buildWorld(styles, 1);
+      const before = skyOf(world);
+      run(world, 20);
+      const after = skyOf(world);
+      const starTurn = before.stars.angleTo(after.stars);
+      // A turn in 30 minutes: 20 seconds is 4 degrees.
+      expect(starTurn).toBeCloseTo((Math.PI * 2 * 20) / (30 * 60), 2);
+      expect(before.moon.angleTo(after.moon)).toBeCloseTo(starTurn * 1.25, 2);
+      // Still facing the middle, so it isn't seen edge-on.
+      const facing = new THREE.Vector3(0, 0, 1).applyQuaternion((world.group.getObjectByName('moon') as THREE.Mesh).quaternion);
+      expect(facing.dot(after.moon.clone().normalize())).toBeCloseTo(-1);
+    });
+    it('holds still when asked, as tests that compare pictures do, or when the settings say', () => {
+      const world = buildWorld(styles, 1);
+      const before = skyOf(world);
+      run(world, 20, { skyTurns: false });
+      expect(skyOf(world)).toEqual(before);
+      withSettings({ world: { skyTurnMinutes: 0 } });
+      const still = buildWorld(styles, 1);
+      run(still, 20);
+      expect(skyOf(still)).toEqual(before);
+    });
+    it('doesn\'t leap ahead after a long pause between frames, as when the tab was hidden', () => {
+      const world = buildWorld(styles, 1);
+      world.tick(100);
+      world.tick(700);
+      expect(world.skyTime).toBeCloseTo(0.5);
+    });
+    it('carries on where it was in a rebuilt world', () => {
+      const world = buildWorld(styles, 1);
+      run(world, 30);
+      const rebuilt = buildWorld([...styles, style], 1, { skyTime: world.skyTime });
+      expect(skyOf(rebuilt).stars.angleTo(skyOf(world).stars)).toBeCloseTo(0);
+      expect(skyOf(rebuilt).moon.distanceTo(skyOf(world).moon) / skyOf(world).moon.length()).toBeLessThan(0.01);
+    });
+  });
+
+  describe('trees', () => {
+    const treesOf = (world: ReturnType<typeof buildWorld>) => (world.group.getObjectByName('trees') as THREE.Group).children;
+
+    it('plants as many as the settings say', () => {
+      withSettings({ world: { trees: 12 } });
+      expect(treesOf(buildWorld(styles))).toHaveLength(12);
+      withSettings({ world: { trees: 0 } });
+      expect(treesOf(buildWorld(styles))).toHaveLength(0);
+    });
+    it('comes in every style, each a few merged meshes rather than many', () => {
+      withSettings({ world: { trees: 80 } });
+      const trees = treesOf(buildWorld(styles));
+      expect(new Set(trees.map((t) => t.userData.treeStyle))).toEqual(new Set(TREE_ADAPTERS.map((a) => a.style)));
+      for (const tree of trees) {
+        expect(tree.children.length).toBeGreaterThan(0);
+        expect(tree.children.length).toBeLessThanOrEqual(3);
+      }
+    });
+    it('stand on the ground and are in the same places every time', () => {
+      const world = buildWorld(styles);
+      expect(buildWorld(styles).trees).toEqual(world.trees);
+      for (const tree of treesOf(world)) expect(tree.position.y).toBeCloseTo(terrainHeight(tree.position.x, tree.position.z, world.dims));
+    });
+    it('have trunks you cannot walk through', () => {
+      const world = buildWorld(styles);
+      const [first] = world.trees;
+      const pushed = collideAll({ x: first.x + 0.1, z: first.z }, 0.4, world.colliders);
+      expect(Math.hypot(pushed.x - first.x, pushed.z - first.z)).toBeGreaterThan(0.4);
+    });
+    it('leave out a style whose display is inhibited, and plant a new one as soon as it is added', () => {
+      withSettings({ world: { trees: 60 } });
+      const noPalms = createTreeRegistry(TREE_ADAPTERS.map((a) => (a.style === 'palm' ? { ...a, display: false } : a)));
+      expect(buildWorld(styles, 1, { trees: noPalms }).trees.some((t) => t.style === 'palm')).toBe(false);
+      const fir = TREE_ADAPTERS.find((a) => a.style === 'fir')!;
+      const willow = { ...fir, style: 'willow', weight: 50 };
+      expect(buildWorld(styles, 1, { trees: createTreeRegistry([...TREE_ADAPTERS, willow]) }).trees.some((t) => t.style === 'willow')).toBe(true);
+      expect(buildWorld(styles, 1, { trees: createTreeRegistry(TREE_ADAPTERS.map((a) => ({ ...a, display: false }))) }).trees).toEqual([]);
+    });
+    it('are held to the contract', () => {
+      expect(() => createTreeRegistry([{ style: 'shrub', display: true, weight: 0 } as never])).toThrow(/weight above 0, a spread and trunk radius above 0, sizes from smallest to largest, a build function/);
+      expect(() => createTreeRegistry([...TREE_ADAPTERS, TREE_ADAPTERS[0]])).toThrow(/Two tree styles/);
+    });
   });
 
   it('lights the scene for night, with something to see by', () => {
@@ -616,6 +770,66 @@ describe('buildWorld', () => {
     it('keep their doors in the same place', () => {
       for (const hut of buildWorld(many).huts) expect(hut.door.group.position.z).toBeCloseTo(2.5);
     });
+    it('leave out a style whose display is inhibited', () => {
+      const cabins = createCabinRegistry(CABIN_ADAPTERS.map((c) => (c.style === 'beach' ? { ...c, display: false } : c)));
+      const built = new Set(buildWorld(many, 1, { cabins }).huts.map((hut) => hut.group.userData.cabinStyle));
+      expect(built.has('beach')).toBe(false);
+      expect(built.size).toBe(CABIN_STYLES.length - 1);
+    });
+    it('build in a new style as soon as one is added', () => {
+      const gable = CABIN_ADAPTERS.find((c) => c.style === 'gable')!;
+      const tower = { ...gable, style: 'tower', windows: { width: 0.4, height: 1.6 }, decorate: undefined };
+      const huts = buildWorld(many, 1, { cabins: createCabinRegistry([...CABIN_ADAPTERS, tower]) }).huts;
+      const built = huts.filter((hut) => hut.group.userData.cabinStyle === 'tower');
+      expect(built.length).toBeGreaterThan(0);
+      expect(built[0].group.getObjectByName('roof-tower')).toBeDefined();
+    });
+    it('put the search cabin in another style if its own is inhibited', () => {
+      const cabins = createCabinRegistry(CABIN_ADAPTERS.map((c) => (c.style === 'gable' ? { ...c, display: false } : c)));
+      expect(cabins.cabinFor(-1).style).not.toBe('gable');
+      expect(defaultCabinRegistry.cabinFor(-1).style).toBe('gable');
+    });
+    it('are held to the contract', () => {
+      expect(() => createCabinRegistry([{ style: 'shed', display: true } as never])).toThrow(/walls, a roof, windows/);
+      expect(() => createCabinRegistry([...CABIN_ADAPTERS, CABIN_ADAPTERS[0]])).toThrow(/Two cabin styles/);
+      expect(() => createCabinRegistry(CABIN_ADAPTERS.map((c) => ({ ...c, display: false })))).toThrow(/Every cabin style is inhibited/);
+    });
+    it('have roofs closed underneath, so the overhang is solid from below', () => {
+      for (const hut of buildWorld(many).huts) {
+        const roof = hut.group.children.find((child) => child.name.startsWith('roof-')) as THREE.Mesh;
+        const position = roof.geometry.getAttribute('position');
+        const index = roof.geometry.getIndex()!;
+        let downward = 0;
+        const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+        for (let i = 0; i < index.count; i += 3) {
+          a.fromBufferAttribute(position, index.getX(i));
+          b.fromBufferAttribute(position, index.getX(i + 1));
+          c.fromBufferAttribute(position, index.getX(i + 2));
+          const normal = new THREE.Triangle(a, b, c).getNormal(new THREE.Vector3());
+          if (normal.y < -0.99) downward += new THREE.Triangle(a, b, c).getArea();
+        }
+        // The whole footprint, eaves and all.
+        expect(downward).toBeCloseTo((6 + 0.9) * (5 + 0.9));
+      }
+    });
+    it('show the whole of each dormer window above the roof', () => {
+      const hut = buildWorld(many).huts.find((h) => h.group.userData.cabinStyle === 'dormer')!;
+      const roof = hut.group.children.find((child) => child.name === 'roof-dormer') as THREE.Mesh;
+      roof.geometry.computeBoundingBox();
+      const [rise, half] = [roof.geometry.boundingBox!.max.y, roof.geometry.boundingBox!.max.z];
+      hut.group.updateMatrixWorld(true);
+      const toHut = new THREE.Matrix4().copy(hut.group.matrixWorld).invert();
+      const windows = hut.group.children.filter((c) => c.name === 'dormer').map((d) => d.getObjectByName('dormer-window') as THREE.Mesh);
+      expect(windows).toHaveLength(2);
+      for (const glass of windows) {
+        glass.geometry.computeBoundingBox();
+        const lowest = glass.geometry.boundingBox!.min.clone().applyMatrix4(glass.matrixWorld).applyMatrix4(toHut);
+        const roofThere = 3 + rise * (1 - lowest.z / half);
+        expect(lowest.y).toBeGreaterThan(roofThere);
+        // On the slope, not hanging out past the front wall.
+        expect(lowest.z).toBeLessThan(2.5);
+      }
+    });
     it('have roofs that stay within the same footprint', () => {
       for (const hut of buildWorld(many).huts) {
         const roof = hut.group.children.find((child) => child.name.startsWith('roof-')) as THREE.Mesh;
@@ -689,6 +903,42 @@ describe('buildRoofGeometry', () => {
     expect(box.min.y).toBe(0);
     expect(box.max.x).toBe(3);
     expect(box.max.z).toBe(2);
+  });
+});
+
+describe('Hud settings', () => {
+  const setup = () => new Hud(new THREE.PerspectiveCamera());
+
+  it('leaves off the compass, breadcrumbs and speed slider when the settings say', () => {
+    withSettings({ hud: { compass: false, breadcrumbs: false, speedSlider: false } });
+    const hud = setup();
+    expect(hud.hasCompass).toBe(false);
+    hud.setCrumbs(['Valley', 'Alpha', 'About']);
+    expect(hud.crumbLabels).toEqual([]);
+    expect(hud.controls).not.toContain(hud.sliderMesh);
+    // A ray straight at it finds nothing.
+    const raycaster = new THREE.Raycaster();
+    hud.sliderMesh.updateWorldMatrix(true, false);
+    const at = new THREE.Vector3().setFromMatrixPosition(hud.sliderMesh.matrixWorld);
+    raycaster.set(new THREE.Vector3(at.x, at.y, 0), new THREE.Vector3(0, 0, -1));
+    expect(hud.isOnSlider(raycaster)).toBe(false);
+  });
+  it('shows them all by default', () => {
+    const hud = setup();
+    expect(hud.hasCompass).toBe(true);
+    hud.setCrumbs(['Valley', 'Alpha']);
+    expect(hud.crumbLabels).toEqual(['Valley', 'Alpha']);
+    expect(hud.controls).toContain(hud.sliderMesh);
+  });
+  it('has only the buttons the settings ask for', () => {
+    withSettings({ hud: { buttons: { bookmarks: false, lookUp: false } } });
+    const hud = setup();
+    expect(hud.hasButton('bookmarks')).toBe(false);
+    expect(hud.hasButton('lookUp')).toBe(false);
+    expect(hud.hasButton('back')).toBe(true);
+    expect(() => hud.buttonMesh('bookmarks')).toThrow(/turned off/);
+    // Enabling and disabling a missing button is harmless, as the app does each frame.
+    expect(() => hud.setEnabled('bookmarks', false)).not.toThrow();
   });
 });
 

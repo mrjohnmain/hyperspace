@@ -2,6 +2,9 @@
  * Reads a laid-out document into a SiteModel. Computed styles carry the real cascade, so
  * colours, fonts and sizes come from what the site actually renders. Layout-less
  * environments still work: sizes fall back to attributes.
+ *
+ * What is particular to each tag lives in its adapter, under ./tags/adapters. This file walks the
+ * page, hands each element to its adapter, and offers adapters what they need along the way.
  */
 import { blend, composite, contrast, ensureContrast, parseColor, readableOn, toHex, type RGBA } from './color';
 import { parseBackgroundLayer, parseBackgroundSize, parseShadow } from './cssValues';
@@ -16,7 +19,6 @@ import type {
   LinkRole,
   LinkTarget,
   ListBlock,
-  ListItem,
   LogoRef,
   NavStyle,
   Palette,
@@ -24,23 +26,18 @@ import type {
   SiteModel,
   SiteStyle,
   Surface,
-  TableCellStyle,
   TextStyle,
 } from './model';
-import { isAdElement, isAdLabel, looksLikeBannerAd } from './adFilter';
+import { isAdElement, isAdLabel } from './adFilter';
 import { isNonContentLink } from './linkFilter';
 import type { PageMeta } from './sanitize';
 import { pageKey } from './proxyUrl';
+import type { BlockFormatting, ExtractionContext, InheritedProperty, WalkContext } from './tags/contract';
+import { defaultTagRegistry, type TagRegistry } from './tags/registry';
 
-const SKIP = new Set([
-  'SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'HEAD', 'META', 'LINK', 'TITLE',
-  'INPUT', 'SELECT', 'TEXTAREA', 'BUTTON', 'OPTION', 'DATALIST', 'CANVAS', 'MAP', 'AREA', 'DIALOG',
-]);
+export type { WalkContext } from './tags/contract';
+
 const HEADING_SIZES: Record<string, number> = { H1: 32, H2: 24, H3: 18.72, H4: 16, H5: 13.28, H6: 10.72 };
-/** Below this an image is a spacer or tracking pixel rather than content. */
-const MIN_IMAGE_PX = 8;
-/** Inline SVGs below this are UI icons. */
-const MIN_SVG_PX = 48;
 const MIN_BACKGROUND_IMAGE_PX = 200;
 const MIN_ACCENT_CONTRAST = 1.5;
 const BROWSER_BUTTON_GREY = '#efefef';
@@ -48,7 +45,6 @@ const WIDE_FRACTION = 0.9;
 const MAX_SWATCH_ELEMENTS = 2000;
 const MAIN_NAV_HINT = /\b(main|primary|global|site|top|header)\b|main[-_]?(nav|menu)|primary[-_]?(nav|menu)/i;
 const OTHER_NAV_HINT = /breadcrumb|pagination|pager|footer|sidebar|side[-_]?nav|\btoc\b|contents|language|lang-|skip|secondary|social|utility|legal|on.this.page|related|tabs/i;
-const BOX_MARGIN_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'BLOCKQUOTE', 'PRE', 'TABLE']);
 const WHITE: RGBA = { r: 255, g: 255, b: 255, a: 1 };
 const SVG_PAINT = ['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-opacity', 'stroke-width', 'opacity', 'display', 'visibility'];
 const SVG_UNPAINTED = new Set(['defs', 'title', 'desc', 'style', 'metadata', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'filter']);
@@ -68,15 +64,7 @@ export function findMainContent(doc: Document): Element | null {
 
 const ROLE_RANK: Record<LinkRole, number> = { inline: 0, standalone: 1, nav: 2 };
 
-interface WalkContext {
-  href?: string;
-  /** Inside <nav>: links become doors and produce no text blocks. */
-  inNav: boolean;
-  /** Inside the page <header>: paragraphs made only of links are navigation. */
-  inHeader: boolean;
-}
-
-class Extractor {
+class Extractor implements ExtractionContext {
   private readonly content: Block[] = [];
   /** Menus other than the main one, which follow the page's real content. */
   private readonly deferred: Block[] = [];
@@ -87,12 +75,12 @@ class Extractor {
   private readonly boxes = new WeakMap<Element, BoxStyle | null>();
   private nextBoxId = 1;
   private mainNav: Element | null = null;
-  private headerIsNav = false;
+  private headerIsNavValue = false;
   /** The line of links standing in for a main menu, on pages without one. */
   private adoptedNav: ParagraphBlock | null = null;
   private readonly links = new Map<string, LinkTarget>();
   private readonly view: Window;
-  private readonly hasLayout: boolean;
+  readonly hasLayout: boolean;
   private readonly pageKeyValue: string;
   private readonly styles = new WeakMap<Element, CSSStyleDeclaration>();
   private readonly backgrounds = new WeakMap<Element, RGBA>();
@@ -101,22 +89,45 @@ class Extractor {
 
   constructor(
     private readonly doc: Document,
-    private readonly pageUrl: string,
+    readonly pageUrl: string,
     private readonly faces: FontFaceDef[],
-    private readonly logo: Element | null,
+    readonly logo: Element | null,
+    private readonly tags: TagRegistry,
   ) {
     this.view = doc.defaultView as Window;
     this.pageKeyValue = pageKey(pageUrl);
     this.hasLayout = (doc.body?.getBoundingClientRect().width ?? 0) > 0;
     this.pageBackground = this.computePageBackground();
     this.mainNav = this.findMainNav();
-    this.headerIsNav = this.mainNav?.tagName === 'HEADER';
+    this.headerIsNavValue = this.mainNav?.tagName === 'HEADER';
     this.mainContent = findMainContent(doc);
     if (this.mainContent) this.sink = this.surroundings;
   }
 
   get blocks(): Block[] {
     return [...this.content, ...this.surroundings, ...this.deferred];
+  }
+
+  get headerIsNav(): boolean {
+    return this.headerIsNavValue;
+  }
+
+  isMainNav(el: Element): boolean {
+    return el === this.mainNav;
+  }
+
+  emit(block: Block): void {
+    this.sink.push(block);
+  }
+
+  afterContent(read: () => void): void {
+    const previous = this.sink;
+    this.sink = this.deferred;
+    try {
+      read();
+    } finally {
+      this.sink = previous;
+    }
   }
 
   /** The page's principal menu: scored, since many pages have several <nav> elements. */
@@ -152,7 +163,7 @@ class Extractor {
     return header && header.querySelectorAll('a[href]').length >= 2 ? header : null;
   }
 
-  private css(el: Element): CSSStyleDeclaration {
+  css(el: Element): CSSStyleDeclaration {
     let style = this.styles.get(el);
     if (!style) {
       style = this.view.getComputedStyle(el);
@@ -162,7 +173,7 @@ class Extractor {
   }
 
   /** A computed value, walking up the tree where the environment doesn't resolve inheritance. */
-  private inherited(el: Element, prop: 'color' | 'fontFamily' | 'fontSize' | 'fontWeight' | 'fontStyle' | 'textAlign' | 'textTransform'): string {
+  inherited(el: Element, prop: InheritedProperty): string {
     for (let node: Element | null = el; node; node = node.parentElement) {
       const value = this.css(node)[prop];
       if (value) return value;
@@ -180,7 +191,7 @@ class Extractor {
   }
 
   /** The opaque colour behind an element. */
-  private backgroundOf(el: Element): RGBA {
+  backgroundOf(el: Element): RGBA {
     const known = this.backgrounds.get(el);
     if (known) return known;
     const own = parseColor(this.css(el).backgroundColor);
@@ -195,17 +206,18 @@ class Extractor {
     return bg === toHex(this.pageBackground) ? undefined : bg;
   }
 
-  private rect(el: Element): { width: number; height: number } | null {
+  rect(el: Element): { width: number; height: number } | null {
     if (!this.hasLayout) return null;
     const r = el.getBoundingClientRect();
     return { width: r.width, height: r.height };
   }
 
   isHidden(el: Element): boolean {
+    const adapter = this.tags.adapterFor(el);
+    if (!adapter.display || adapter.omit?.(el, this)) return true;
     if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return true;
-    if (this.isIgnoredForm(el) || isAdElement(el)) return true;
-    // Skip links are keyboard shortcuts, shown only on focus however they're hidden.
-    if (el.tagName === 'A' && el.getAttribute('href')?.includes('#') && /^\s*skip\b/i.test(el.textContent ?? '')) return true;
+    // Search boxes are forms, whatever element holds them.
+    if (el.getAttribute('role') === 'search' || isAdElement(el)) return true;
     const style = this.css(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
     if (style.opacity === '0') return true;
@@ -214,24 +226,14 @@ class Extractor {
     return !!r && r.width <= 1 && r.height <= 1 && style.position === 'absolute';
   }
 
-  /**
-   * Forms aren't supported, so they're left out along with anything in them. Some frameworks
-   * wrap a whole page in one <form>, though, and those have to be read through.
-   */
-  private isIgnoredForm(el: Element): boolean {
-    if (el.getAttribute('role') === 'search') return true;
-    return el.tagName === 'FORM' && !el.querySelector('main, article, nav, h1');
-  }
-
   private isInlineElement(el: Element): boolean {
-    if (['IMG', 'PICTURE', 'SVG', 'TABLE', 'UL', 'OL', 'PRE', 'BLOCKQUOTE', 'HR', 'FIGURE'].includes(el.tagName.toUpperCase())) return false;
-    if (/^H[1-6]$/.test(el.tagName)) return false;
+    if (this.tags.breaksText(el)) return false;
     const display = this.css(el).display;
     if (display && !display.startsWith('inline') && display !== 'contents') return false;
-    return !el.querySelector('img, picture, svg, table, ul, ol, pre, blockquote, hr, figure, h1, h2, h3, h4, h5, h6, p, div, section, article');
+    return !el.querySelector(this.tags.blockSelector);
   }
 
-  private textStyle(el: Element): TextStyle {
+  textStyle(el: Element): TextStyle {
     const tag = el.tagName;
     const size = parseFloat(this.inherited(el, 'fontSize')) || HEADING_SIZES[tag] || this.closestHeadingSize(el) || 16;
     const rawWeight = this.inherited(el, 'fontWeight');
@@ -301,7 +303,7 @@ class Extractor {
     return surface;
   }
 
-  private edgeOf(el: Element, side: 'Top' | 'Right' | 'Bottom' | 'Left'): Edge | undefined {
+  edgeOf(el: Element, side: 'Top' | 'Right' | 'Bottom' | 'Left'): Edge | undefined {
     const css = this.css(el);
     const width = parseFloat(css[`border${side}Width`]);
     const line = css[`border${side}Style`];
@@ -356,12 +358,13 @@ class Extractor {
   }
 
   /** The formatting every kind of block shares. */
-  private formatting(el: Element) {
+  formatting(el: Element): BlockFormatting {
     const background = this.blockBackground(el);
     const box = this.boxFor(el);
     const css = this.css(el);
-    const top = BOX_MARGIN_TAGS.has(el.tagName) ? parseFloat(css.marginTop) : NaN;
-    const bottom = BOX_MARGIN_TAGS.has(el.tagName) ? parseFloat(css.marginBottom) : NaN;
+    const margins = this.tags.usesMargins(el);
+    const top = margins ? parseFloat(css.marginTop) : NaN;
+    const bottom = margins ? parseFloat(css.marginBottom) : NaN;
     return {
       background,
       ...(box ? { box } : {}),
@@ -375,7 +378,7 @@ class Extractor {
     return heading ? HEADING_SIZES[heading.tagName] : undefined;
   }
 
-  private align(el: Element): Align {
+  align(el: Element): Align {
     const value = this.inherited(el, 'textAlign');
     if (value === 'center' || value === '-webkit-center') return 'center';
     if (value === 'right' || value === '-webkit-right') return 'right';
@@ -397,7 +400,7 @@ class Extractor {
   }
 
   /** The href to follow, or undefined for non-web schemes and links to this same page. */
-  private linkHref(a: Element): string | undefined {
+  linkHref(a: Element): string | undefined {
     const raw = a.getAttribute('href');
     if (!raw) return undefined;
     let url: URL;
@@ -451,7 +454,7 @@ class Extractor {
     }
   }
 
-  private registerLink(href: string, label: string, role: LinkRole, imageSrc?: string): void {
+  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string): void {
     const key = pageKey(href);
     const existing = this.links.get(key);
     if (!existing) {
@@ -465,7 +468,7 @@ class Extractor {
 
   // --- Inline content -------------------------------------------------------------------
 
-  private collectRuns(node: Node, href: string | undefined, out: InlineRun[]): void {
+  collectRuns(node: Node, href: string | undefined, out: InlineRun[], intercept?: (el: Element) => boolean): void {
     node.childNodes.forEach((child) => {
       if (child.nodeType === 3) {
         const parent = child.parentElement as Element;
@@ -475,18 +478,23 @@ class Extractor {
       }
       if (child.nodeType !== 1) return;
       const el = child as Element;
-      if (el.tagName === 'BR') {
-        out.push({ text: '\n', style: this.textStyle(el.parentElement as Element), ...(href ? { href } : {}) });
-        return;
-      }
-      if (SKIP.has(el.tagName) || this.isHidden(el)) return;
-      const nextHref = el.tagName === 'A' ? this.linkHref(el) : href;
-      this.collectRuns(el, nextHref, out);
+      if (this.isHidden(el) || intercept?.(el)) return;
+      this.readInline(el, href, out, intercept);
     });
   }
 
+  /** Reads an element as part of a line of text, as its adapter says. */
+  private readInline(el: Element, href: string | undefined, out: InlineRun[], intercept?: (el: Element) => boolean): void {
+    const adapter = this.tags.adapterFor(el);
+    if (adapter.inlineRuns) {
+      out.push(...adapter.inlineRuns(el, href, this));
+      return;
+    }
+    this.collectRuns(el, adapter.linkFor ? adapter.linkFor(el, href, this) : href, out, intercept);
+  }
+
   /** Merges adjacent same-styled runs and collapses whitespace across run boundaries. */
-  private tidyRuns(runs: InlineRun[]): InlineRun[] {
+  tidyRuns(runs: InlineRun[]): InlineRun[] {
     const out: InlineRun[] = [];
     let atBreak = true;
     for (const run of runs) {
@@ -509,7 +517,7 @@ class Extractor {
   }
 
   /** Classifies links in a finished block; returns whether the block is nothing but links. */
-  private classifyLinks(runs: InlineRun[], ctx: WalkContext): boolean {
+  classifyLinks(runs: InlineRun[], ctx: WalkContext): boolean {
     const text = runs.filter((r) => r.text.trim() && r.text !== '\n');
     if (!text.length) return false;
     const allLinks = text.every((r) => r.href);
@@ -524,7 +532,7 @@ class Extractor {
     return allLinks;
   }
 
-  private flushRuns(raw: InlineRun[], el: Element, ctx: WalkContext): void {
+  flushRuns(raw: InlineRun[], el: Element, ctx: WalkContext): void {
     const runs = this.tidyRuns(raw);
     raw.length = 0;
     if (!runs.length) return;
@@ -543,7 +551,7 @@ class Extractor {
 
   // --- Block content --------------------------------------------------------------------
 
-  private walkContainer(el: Element, ctx: WalkContext): void {
+  walkChildren(el: Element, ctx: WalkContext): void {
     const pending: InlineRun[] = [];
     el.childNodes.forEach((child) => {
       if (child.nodeType === 3) {
@@ -553,74 +561,27 @@ class Extractor {
       }
       if (child.nodeType !== 1) return;
       const node = child as Element;
-      if (SKIP.has(node.tagName) || this.isHidden(node)) return;
-      if (node.tagName === 'BR') {
-        pending.push({ text: '\n', style: this.textStyle(el), ...(ctx.href ? { href: ctx.href } : {}) });
-        return;
-      }
-      if (this.isInlineElement(node)) {
-        const href = node.tagName === 'A' ? this.linkHref(node) : ctx.href;
-        const wrapper = node.tagName === 'A' || ctx.href ? href : undefined;
-        this.collectRuns(node, wrapper, pending);
+      if (this.isHidden(node)) return;
+      if (this.tags.adapterFor(node).inlineRuns || this.isInlineElement(node)) {
+        this.readInline(node, ctx.href, pending);
         return;
       }
       this.flushRuns(pending, el, ctx);
-      this.walkElement(node, ctx);
+      this.walk(node, ctx);
     });
     this.flushRuns(pending, el, ctx);
   }
 
-  walkElement(el: Element, ctx: WalkContext): void {
-    const tag = el.tagName.toUpperCase();
-    if (SKIP.has(tag) || this.isHidden(el)) return;
+  walk(el: Element, ctx: WalkContext): void {
+    if (this.isHidden(el)) return;
     if (el === this.mainContent && this.sink !== this.content) {
       const previous = this.sink;
       this.sink = this.content;
-      this.walkElement(el, ctx);
+      this.walk(el, ctx);
       this.sink = previous;
       return;
     }
-
-    switch (tag) {
-      case 'NAV':
-        return this.walkNav(el, ctx);
-      case 'HEADER':
-        return this.walkContainer(el, { ...ctx, inHeader: !el.closest('article, section, main, aside') });
-      case 'A':
-        return this.walkContainer(el, { ...ctx, href: this.linkHref(el) });
-      case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6':
-        return this.heading(el, ctx);
-      case 'UL': case 'OL':
-        return this.listOrContainer(el, ctx);
-      case 'BLOCKQUOTE':
-        return this.quote(el, ctx);
-      case 'PRE':
-        return this.code(el);
-      case 'TABLE':
-        return this.table(el, ctx);
-      case 'IMG':
-        return this.image(el as HTMLImageElement, ctx);
-      case 'SVG':
-        return this.inlineSvg(el, ctx);
-      case 'HR': {
-        const c = parseColor(this.css(el).borderTopColor) ?? parseColor(this.inherited(el, 'color'));
-        this.sink.push({ kind: 'rule', color: toHex(composite(c ?? { r: 128, g: 128, b: 128, a: 1 }, this.backgroundOf(el))) });
-        return;
-      }
-      default:
-        if (el.getAttribute('role') === 'navigation') return this.walkNav(el, ctx);
-        this.backgroundImage(el, ctx);
-        return this.walkContainer(el, ctx);
-    }
-  }
-
-  /** The main menu becomes doors. Any other menu is ordinary content, after the page itself. */
-  private walkNav(el: Element, ctx: WalkContext): void {
-    if (ctx.inNav || el === this.mainNav) return this.walkContainer(el, { ...ctx, inNav: true });
-    const previous = this.sink;
-    this.sink = this.deferred;
-    this.walkContainer(el, ctx);
-    this.sink = previous;
+    this.tags.adapterFor(el).extract(el, ctx, this);
   }
 
   /**
@@ -644,243 +605,13 @@ class Extractor {
     }
   }
 
-  private heading(el: Element, ctx: WalkContext): void {
-    const raw: InlineRun[] = [];
-    const inner = el.querySelector('a[href]');
-    this.collectRuns(el, ctx.href, raw);
-    const runs = this.tidyRuns(raw);
-    // A heading that is only a logo image (<h1><a><img></a></h1>) is handled as an image.
-    el.querySelectorAll('img, svg').forEach((media) => this.walkElement(media, { ...ctx, href: inner ? this.linkHref(inner) : ctx.href }));
-    if (!runs.length) return;
-    if (ctx.inNav) {
-      this.classifyLinks(runs, ctx);
-      return;
-    }
-    this.classifyLinks(runs, ctx);
-    this.sink.push({
-      kind: 'heading',
-      level: Number(el.tagName[1]) as 1 | 2 | 3 | 4 | 5 | 6,
-      runs,
-      align: this.align(el),
-      ...this.formatting(el),
-    });
-  }
-
-  private listOrContainer(el: Element, ctx: WalkContext): void {
-    if (ctx.inNav) return this.navList(el, ctx);
-    // Card grids use <ul> for layout; their contents are richer than list text.
-    if (el.querySelector(':scope > li img, :scope > li h1, :scope > li h2, :scope > li h3, :scope > li h4, :scope > li table, :scope > li pre')) {
-      el.querySelectorAll(':scope > li').forEach((li) => {
-        if (!this.isHidden(li)) this.walkContainer(li, ctx);
-      });
-      return;
-    }
-    const list = this.list(el, ctx);
-    if (list.items.length) this.sink.push(list);
-  }
-
-  private navList(el: Element, ctx: WalkContext): void {
-    el.querySelectorAll('a[href]').forEach((a) => {
-      if (this.isHiddenChain(a, el)) return;
-      const href = this.linkHref(a);
-      if (!href) return;
-      const raw: InlineRun[] = [];
-      this.collectRuns(a, href, raw);
-      const label = this.tidyRuns(raw).map((r) => r.text).join('') || a.getAttribute('aria-label') || a.querySelector('img')?.getAttribute('alt') || '';
-      const img = a.querySelector('img');
-      this.registerLink(href, label, ctx.inNav ? 'nav' : 'standalone', img ? this.imageSource(img as HTMLImageElement) ?? undefined : undefined);
-    });
-  }
-
   /** Whether el or any ancestor below `stop` is hidden. */
-  private isHiddenChain(el: Element, stop: Element): boolean {
+  isHiddenChain(el: Element, stop: Element): boolean {
     for (let n: Element | null = el; n && n !== stop; n = n.parentElement) if (this.isHidden(n)) return true;
     return false;
   }
-
-  private list(el: Element, ctx: WalkContext): ListBlock {
-    const items: ListItem[] = [];
-    el.querySelectorAll(':scope > li').forEach((li) => {
-      if (this.isHidden(li)) return;
-      const raw: InlineRun[] = [];
-      const children: ListBlock[] = [];
-      const visit = (node: Node, href: string | undefined) => {
-        node.childNodes.forEach((child) => {
-          if (child.nodeType === 3) {
-            const text = (child.textContent ?? '').replace(/\s+/g, ' ');
-            const parent = child.parentElement as Element;
-            if (text) raw.push({ text: this.transform(text, parent), style: this.textStyle(parent), ...(href ? { href } : {}) });
-            return;
-          }
-          if (child.nodeType !== 1) return;
-          const e = child as Element;
-          if (SKIP.has(e.tagName) || this.isHidden(e)) return;
-          if (e.tagName === 'UL' || e.tagName === 'OL') {
-            const nested = this.list(e, ctx);
-            if (nested.items.length) children.push(nested);
-            return;
-          }
-          if (e.tagName === 'BR') {
-            raw.push({ text: '\n', style: this.textStyle(e.parentElement as Element), ...(href ? { href } : {}) });
-            return;
-          }
-          visit(e, e.tagName === 'A' ? this.linkHref(e) : href);
-        });
-      };
-      visit(li, ctx.href);
-      const runs = this.tidyRuns(raw);
-      this.classifyLinks(runs, ctx);
-      if (runs.length || children.length) items.push({ runs, children });
-    });
-    const listStyle = this.css(el).listStyleType;
-    const firstLi = el.querySelector(':scope > li');
-    const itemStyle = firstLi ? this.css(firstLi).listStyleType : '';
-    return {
-      kind: 'list',
-      ordered: el.tagName.toUpperCase() === 'OL',
-      markers: listStyle !== 'none' && itemStyle !== 'none',
-      ...(itemStyle || listStyle ? { markerType: itemStyle || listStyle } : {}),
-      start: parseInt(el.getAttribute('start') ?? '1', 10) || 1,
-      items,
-      ...this.formatting(el),
-    };
-  }
-
-  private quote(el: Element, ctx: WalkContext): void {
-    const raw: InlineRun[] = [];
-    const parts = el.querySelectorAll(':scope > p, :scope > div, :scope > footer');
-    if (parts.length) {
-      parts.forEach((part, i) => {
-        if (i > 0) raw.push({ text: '\n', style: this.textStyle(el) });
-        this.collectRuns(part, ctx.href, raw);
-      });
-    } else {
-      this.collectRuns(el, ctx.href, raw);
-    }
-    const runs = this.tidyRuns(raw);
-    if (!runs.length) return;
-    this.classifyLinks(runs, ctx);
-    this.sink.push({ kind: 'quote', runs, align: this.align(el), ...this.formatting(el) });
-  }
-
-  private code(el: Element): void {
-    const text = (el.textContent ?? '').replace(/\n+$/, '').replace(/^\n/, '');
-    if (!text.trim()) return;
-    const inner = el.querySelector('code') ?? el;
-    this.sink.push({ kind: 'code', text, style: this.textStyle(inner), ...this.formatting(el) });
-  }
-
-  private isLayoutTable(el: Element): boolean {
-    const role = el.getAttribute('role');
-    if (role === 'presentation' || role === 'none') return true;
-    // Tables nesting in either direction are the old way of laying out a page.
-    if (el.querySelector('table') || el.parentElement?.closest('table')) return true;
-    if (el.querySelector('th, caption, thead')) return false;
-    // Tables of plain data have a consistent grid of short cells; layout tables don't.
-    const rows = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > tr'));
-    if (rows.length === 0) return true;
-    const widths = new Set(rows.map((r) => r.children.length));
-    return widths.size > 2 || el.querySelector('td div, td p, td ul, td img') !== null || rows.every((r) => r.children.length === 1);
-  }
-
-  private table(el: Element, ctx: WalkContext): void {
-    const rows = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > thead > tr, :scope > tfoot > tr, :scope > tr')).filter((r) => !this.isHidden(r));
-    if (this.isLayoutTable(el)) {
-      for (const row of rows) this.layoutRow(row, ctx);
-      return;
-    }
-    const caption = el.querySelector(':scope > caption');
-    if (caption) this.walkContainer(caption, ctx);
-    const out: { header: boolean; cells: InlineRun[][]; cellStyles: TableCellStyle[] }[] = [];
-    let ruleColor: string | undefined;
-    const tableBackdrop = toHex(this.backgroundOf(el));
-    for (const row of rows) {
-      const cells: InlineRun[][] = [];
-      const cellStyles: TableCellStyle[] = [];
-      let header = row.parentElement?.tagName === 'THEAD';
-      Array.from(row.children).forEach((cell) => {
-        if (this.isHidden(cell)) return;
-        if (cell.tagName === 'TH') header = header || row.querySelectorAll('td').length === 0;
-        const raw: InlineRun[] = [];
-        this.collectRuns(cell, ctx.href, raw);
-        const runs = this.tidyRuns(raw);
-        this.classifyLinks(runs, ctx);
-        cells.push(runs);
-        const fill = toHex(this.backgroundOf(cell));
-        const align = this.align(cell);
-        cellStyles.push({ ...(fill !== tableBackdrop ? { background: fill } : {}), ...(align !== 'left' ? { align } : {}) });
-        ruleColor ??= (this.edgeOf(cell, 'Bottom') ?? this.edgeOf(row, 'Bottom') ?? this.edgeOf(cell, 'Top'))?.color;
-      });
-      if (cells.some((c) => c.length)) out.push({ header, cells, cellStyles });
-    }
-    if (out.length) this.sink.push({ kind: 'table', rows: out, ...(ruleColor ? { ruleColor } : {}), ...this.formatting(el) });
-  }
-
-  /** Reads a row of a layout table as one line where possible, as it visually appears. */
-  private layoutRow(row: Element, ctx: WalkContext): void {
-    const cells = Array.from(row.children).filter((c) => !this.isHidden(c));
-    // Empty divs are only decoration, such as a vote arrow drawn by CSS.
-    const hasRealBlock = (cell: Element) =>
-      !!cell.querySelector('table, img, ul, ol, pre, h1, h2, h3, h4, h5, h6') ||
-      Array.from(cell.querySelectorAll('p, div')).some((block) => block.textContent?.trim());
-    const simple = !cells.some(hasRealBlock);
-    if (!simple) {
-      for (const cell of cells) this.walkContainer(cell, ctx);
-      return;
-    }
-    const raw: InlineRun[] = [];
-    cells.forEach((cell) => {
-      const before = raw.length;
-      this.collectRuns(cell, ctx.href, raw);
-      if (raw.length > before) raw.push({ text: ' ', style: this.textStyle(cell) });
-    });
-    this.flushRuns(raw, row, ctx);
-  }
-
   imageSource(img: HTMLImageElement): string | null {
     return img.currentSrc || img.getAttribute('src');
-  }
-
-  private image(img: HTMLImageElement, ctx: WalkContext): void {
-    if (img === this.logo) return;
-    const src = this.imageSource(img);
-    if (!src) return;
-    const r = this.rect(img);
-    const natural = { width: img.naturalWidth || 0, height: img.naturalHeight || 0 };
-    const attr = { width: parseInt(img.getAttribute('width') ?? '', 10) || 0, height: parseInt(img.getAttribute('height') ?? '', 10) || 0 };
-    // Laid out at zero size despite having loaded: hidden by the page.
-    if (r && r.width === 0 && natural.width > 0) return;
-    const widthPx = r?.width || natural.width || attr.width;
-    const css = this.css(img);
-    // A page can squash a picture. Its own shape is what fits it into a frame.
-    const heightPx = css.objectFit !== 'cover' && natural.width && natural.height && widthPx ? (widthPx * natural.height) / natural.width : r?.height || natural.height || attr.height;
-    if ((widthPx && widthPx < MIN_IMAGE_PX) || (heightPx && heightPx < MIN_IMAGE_PX)) return;
-    const href = ctx.href;
-    // By its size on the page, as adverts are sold, whatever shape the image itself is.
-    if (looksLikeBannerAd(widthPx, r?.height || attr.height || heightPx, href, this.pageUrl)) return;
-    if (href) this.registerLink(href, img.getAttribute('alt') ?? '', ctx.inNav || (ctx.inHeader && this.headerIsNav) ? 'nav' : 'standalone', src);
-    if (ctx.inNav) return;
-    const radiusPx = parseFloat(css.borderTopLeftRadius);
-    this.sink.push({
-      kind: 'image',
-      src,
-      alt: img.getAttribute('alt') ?? '',
-      widthPx,
-      heightPx,
-      ...(natural.width ? { naturalWidthPx: natural.width, naturalHeightPx: natural.height } : {}),
-      ...(href ? { href } : {}),
-      ...(radiusPx ? { radiusPx } : {}),
-      ...(css.objectFit === 'cover' ? { cover: true } : {}),
-    });
-  }
-
-  private inlineSvg(el: Element, ctx: WalkContext): void {
-    if (el === this.logo || ctx.inNav) return;
-    const r = this.rect(el);
-    const widthPx = r?.width ?? (parseInt(el.getAttribute('width') ?? '', 10) || 0);
-    const heightPx = r?.height ?? (parseInt(el.getAttribute('height') ?? '', 10) || 0);
-    if (widthPx < MIN_SVG_PX || heightPx < MIN_SVG_PX) return;
-    this.sink.push({ kind: 'image', src: this.svgSource(el), alt: el.getAttribute('aria-label') ?? '', widthPx, heightPx, ...(ctx.href ? { href: ctx.href } : {}) });
   }
 
   /** A copy with each part's computed paint written in, since page CSS won't reach it elsewhere. */
@@ -932,7 +663,7 @@ class Extractor {
     return toHex(this.backgroundOf(el));
   }
 
-  private backgroundImage(el: Element, ctx: WalkContext): void {
+  backgroundImage(el: Element, ctx: WalkContext): void {
     // With text over it, the image is the backdrop of that text's box instead.
     if (el === this.doc.body || ctx.inNav || el.textContent?.trim()) return;
     const value = this.css(el).backgroundImage;
@@ -1174,10 +905,10 @@ function chooseLogo(el: Element | null, meta: PageMeta, extractor: Extractor): L
 }
 
 /** Builds the SiteModel for a document that has been styled and, in browsers, laid out. */
-export function extractSite(doc: Document, pageUrl: string, meta: PageMeta, faces: FontFaceDef[]): SiteModel {
+export function extractSite(doc: Document, pageUrl: string, meta: PageMeta, faces: FontFaceDef[], tags: TagRegistry = defaultTagRegistry): SiteModel {
   const logoEl = findLogoElement(doc);
-  const extractor = new Extractor(doc, pageUrl, faces, logoEl);
-  if (doc.body) extractor.walkElement(doc.body, { inNav: false, inHeader: false });
+  const extractor = new Extractor(doc, pageUrl, faces, logoEl, tags);
+  if (doc.body) extractor.walk(doc.body, { inNav: false, inHeader: false });
   extractor.adoptLinkClusterAsNav();
   extractor.finishLinks();
   let host = pageUrl;

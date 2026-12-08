@@ -1,8 +1,10 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { extractSite, findMainContent, findLogoElement } from '../../src/site/extract';
-import type { Block, HeadingBlock, ImageBlock, ListBlock, ParagraphBlock, SiteModel, TableBlock } from '../../src/site/model';
+import type { Block, HeadingBlock, ImageBlock, InlineRun, ListBlock, ParagraphBlock, SiteModel, TableBlock } from '../../src/site/model';
 import type { PageMeta } from '../../src/site/sanitize';
+import { defineTag, type ExtractionContext, type TagAdapter, type WalkContext } from '../../src/site/tags/contract';
+import { createTagRegistry, TAG_ADAPTERS } from '../../src/site/tags/registry';
 
 const URL_ = 'https://site.test/page';
 const baseMeta: PageMeta = { title: 'Site Title', icons: [] };
@@ -779,5 +781,77 @@ describe('adverts', () => {
   });
   it('keeps an ordinary picture', () => {
     expect(words('<img src="https://example.com/ad.png" width="600" height="400" alt="Boots">')).toContain('Boots');
+  });
+});
+
+describe('tag adapters', () => {
+  const withTags = (html: string, adapters: readonly TagAdapter[]) =>
+    extractSite(new JSDOM(html, { url: URL_ }).window.document, URL_, baseMeta, [], createTagRegistry(adapters));
+  const inhibit = (...tags: string[]) => TAG_ADAPTERS.map((a) => (tags.includes(a.tag) ? { ...a, display: false } : a));
+
+  it('finds an adapter for each tag it reads', () => {
+    const tags = TAG_ADAPTERS.map((a) => a.tag);
+    for (const tag of ['A', 'BR', 'H1', 'H6', 'UL', 'OL', 'BLOCKQUOTE', 'PRE', 'TABLE', 'IMG', 'SVG', 'HR', 'NAV', 'HEADER', 'SCRIPT']) expect(tags).toContain(tag);
+  });
+
+  it('leaves out an inhibited tag, with everything inside it', () => {
+    const html = body('<h1>Kept</h1><h2>Gone <em>entirely</em></h2><p>Also kept</p><img src="/a.png" width="200" height="200">');
+    const m = withTags(html, inhibit('H2', 'IMG'));
+    expect(of(m, 'heading').map(text)).toEqual(['Kept']);
+    expect(of(m, 'paragraph').map(text)).toEqual(['Also kept']);
+    expect(of(m, 'image')).toEqual([]);
+    expect(of(withTags(html, TAG_ADAPTERS), 'heading')).toHaveLength(2);
+  });
+
+  it('leaves out an inhibited tag within a line of text, and its links', () => {
+    const m = withTags(body('<p>Read <a href="/next">this link</a> now</p>'), inhibit('A'));
+    expect(of(m, 'paragraph').map(text)).toEqual(['Read now']);
+    expect(m.links).toEqual([]);
+  });
+
+  it('can show a tag that is otherwise hidden', () => {
+    const shown = TAG_ADAPTERS.map((a) => (a.tag === 'BUTTON' ? { ...a, display: true, extract: (el: Element, ctx: WalkContext, page: ExtractionContext) => page.walkChildren(el, ctx) } : a));
+    expect(of(withTags(body('<div><button>Press me</button></div>'), shown), 'paragraph').map(text)).toEqual(['Press me']);
+    expect(of(withTags(body('<div><button>Press me</button></div>'), TAG_ADAPTERS), 'paragraph')).toEqual([]);
+  });
+
+  it('reads a tag as soon as an adapter for it is added', () => {
+    const html = body('<p>Before</p><aside-note>A note from the editor</aside-note>');
+    const note = defineTag({
+      tag: 'aside-note',
+      display: true,
+      breaksText: true,
+      extract(el, ctx, page) {
+        const raw: InlineRun[] = [];
+        page.collectRuns(el, ctx.href, raw);
+        page.emit({ kind: 'quote', runs: page.tidyRuns(raw), align: page.align(el) });
+      },
+    });
+    expect(of(withTags(html, TAG_ADAPTERS), 'quote')).toEqual([]);
+    expect(of(withTags(html, [...TAG_ADAPTERS, note]), 'quote').map(text)).toEqual(['A note from the editor']);
+  });
+
+  it('lets an adapter say what it contributes to a line of text', () => {
+    const kbd = defineTag({
+      tag: 'KBD',
+      display: true,
+      extract: () => {},
+      inlineRuns: (el, href, page) => [{ text: `[${el.textContent}]`, style: page.textStyle(el), ...(href ? { href } : {}) }],
+    });
+    expect(of(withTags(body('<p>Press <kbd>Esc</kbd> to leave</p>'), [...TAG_ADAPTERS, kbd]), 'paragraph').map(text)).toEqual(['Press [Esc] to leave']);
+  });
+
+  it('reads an element by the role it is given, when its own tag has no adapter', () => {
+    const html = body('<div role="navigation"><a href="/one">One</a><a href="/two">Two</a></div><p>Content enough to be a page.</p>');
+    expect(withTags(html, TAG_ADAPTERS).links.map((l) => l.role)).toEqual(['nav', 'nav']);
+    // So inhibiting <nav> takes role="navigation" with it.
+    expect(withTags(html, inhibit('NAV')).links).toEqual([]);
+  });
+
+  it('holds adapters to the contract', () => {
+    expect(() => createTagRegistry([{ tag: 'IMG' } as unknown as TagAdapter])).toThrow(/display setting, an extract function/);
+    expect(() => createTagRegistry([{ tag: '', display: true, extract: () => {} }])).toThrow(/tag name/);
+    const img = TAG_ADAPTERS.find((a) => a.tag === 'IMG')!;
+    expect(() => createTagRegistry([...TAG_ADAPTERS, { ...img, tag: 'img' }])).toThrow(/Two tag adapters are registered for <img>/);
   });
 });

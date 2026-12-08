@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_CONFIG, parseConfig, setConfig } from '../../src/config';
 import { cardinal, headingFromDirection, HUD_BUTTONS, hudLayout, layoutCrumbs, MAX_SPEED, MIN_SPEED, sliderPosition, speedAt, viewExtents } from '../../src/app/hud';
 import { readMotion } from '../../src/app/motion';
 
@@ -251,5 +252,17 @@ describe('layoutCrumbs', () => {
     for (const region of layoutCrumbs(labels, 800, measure)) {
       if (region.index !== null) expect(region.label).toBe(labels[region.index]);
     }
+  });
+});
+
+describe('hudLayout with buttons left out', () => {
+  afterEach(() => setConfig(DEFAULT_CONFIG));
+
+  it('moves the slider up into the room the bottom row leaves', () => {
+    const full = hudLayout(1.24, 0.7);
+    setConfig(parseConfig({ hud: { buttons: { bookmarks: false } } }).config);
+    const fewer = hudLayout(1.24, 0.7);
+    expect(fewer.slider.y).toBeGreaterThan(full.slider.y);
+    expect(fewer.buttons.back).toEqual(full.buttons.back);
   });
 });

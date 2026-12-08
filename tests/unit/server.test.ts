@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApi } from '../../server/api';
 import { createAppHandler } from '../../server/app';
 
 function listen(handler: RequestListener): Promise<{ server: Server; url: string; port: number }> {
@@ -43,7 +44,7 @@ describe('the packaged server', () => {
     writeFileSync(join(root, 'with space.json'), '{}');
     writeFileSync(join(dir, 'secret.txt'), 'secret');
     symlinkSync(join(dir, 'secret.txt'), join(root, 'link.txt'));
-    app = await listen(createAppHandler(root, { allowPrivate: true }));
+    app = await listen(createAppHandler(root, createApi({ proxy: { allowPrivate: true } })));
     upstream = await listen((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html' }).end('<p>from elsewhere</p>');
     });

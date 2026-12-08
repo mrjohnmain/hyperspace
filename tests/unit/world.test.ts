@@ -301,20 +301,22 @@ describe('mountains', () => {
 });
 
 describe('stars', () => {
-  it('sit on the sky sphere, above the horizon', () => {
+  it('sit on the sky sphere, all the way round, since the sky turns', () => {
     const { positions } = generateStars(500, 100, mulberry32(1));
+    let below = 0;
     for (let i = 0; i < 500; i++) {
       const [x, y, z] = [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
       expect(Math.hypot(x, y, z)).toBeCloseTo(100, 3);
-      expect(y).toBeGreaterThan(-3);
+      if (y < -50) below++;
     }
+    expect(below).toBeGreaterThan(50);
   });
 
   it('are randomly positioned: each generation differs', () => {
     expect(generateStars(50, 100)).not.toEqual(generateStars(50, 100));
   });
 
-  it('cover the dome evenly', () => {
+  it('cover the sky evenly', () => {
     const { positions } = generateStars(4000, 100, mulberry32(2));
     const quadrants = [0, 0, 0, 0];
     let high = 0;
@@ -323,8 +325,9 @@ describe('stars', () => {
       if (positions[i * 3 + 1] > 50) high++;
     }
     for (const q of quadrants) expect(q).toBeGreaterThan(800);
-    expect(high).toBeGreaterThan(1600);
-    expect(high).toBeLessThan(2400);
+    // A quarter of the sphere is above y = 50.
+    expect(high).toBeGreaterThan(800);
+    expect(high).toBeLessThan(1200);
   });
 
   it('vary in brightness', () => {
@@ -351,7 +354,7 @@ describe('sky', () => {
     expect(skyRadius(dims)).toBeGreaterThan(dims.mountainOuter);
   });
   it('holds the requested stars', () => {
-    const stars = sky.children.filter((c) => c.name === 'stars') as THREE.Points[];
+    const stars = sky.getObjectByName('starfield')!.children.filter((c) => c.name === 'stars') as THREE.Points[];
     expect(stars.reduce((sum, s) => sum + s.geometry.attributes.position.count, 0)).toBe(100);
   });
 });

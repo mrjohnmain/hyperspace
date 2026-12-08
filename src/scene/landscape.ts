@@ -80,14 +80,14 @@ export interface StarField {
   colors: Float32Array;
 }
 
-/** Randomly positioned stars, uniform over the dome above the horizon. */
+/** Randomly positioned stars, uniform over the whole sky sphere. */
 export function generateStars(count: number, radius: number, rng: Rng = Math.random): StarField {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
-    // Uniform in y gives uniform area on a sphere; the band starts just under the
-    // horizon so that no gap shows above low passes between the mountains.
-    const y = -0.02 + rng() * 1.02;
+    // Uniform in y gives uniform area on a sphere. All the way round, since the sky turns and
+    // brings what was below the horizon up into view.
+    const y = -1 + rng() * 2;
     const ring = Math.sqrt(Math.max(0, 1 - y * y));
     const theta = rng() * Math.PI * 2;
     positions.set([Math.cos(theta) * ring * radius, y * radius, Math.sin(theta) * ring * radius], i * 3);
@@ -102,7 +102,8 @@ export function skyRadius(dims: WorldDimensions): number {
   return dims.mountainOuter * SKY_RADIUS_FACTOR;
 }
 
-export function buildSky(dims: WorldDimensions, starCount = 3200, rng: Rng = Math.random): THREE.Group {
+/** Half of them are below the horizon at any moment. */
+export function buildSky(dims: WorldDimensions, starCount = 6400, rng: Rng = Math.random): THREE.Group {
   const radius = skyRadius(dims);
   const group = new THREE.Group();
   group.name = 'sky';
@@ -123,6 +124,10 @@ export function buildSky(dims: WorldDimensions, starCount = 3200, rng: Rng = Mat
   sky.renderOrder = -2;
   group.add(sky);
 
+  // Turned as one, about the sky's pole.
+  const starfield = new THREE.Group();
+  starfield.name = 'starfield';
+  group.add(starfield);
   // Two layers give a spread of star sizes without a custom shader.
   const layers = [
     { share: 0.82, size: 1.6 },
@@ -139,7 +144,7 @@ export function buildSky(dims: WorldDimensions, starCount = 3200, rng: Rng = Mat
     );
     points.name = 'stars';
     points.renderOrder = -1;
-    group.add(points);
+    starfield.add(points);
   }
   return group;
 }

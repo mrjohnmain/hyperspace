@@ -1,16 +1,21 @@
+import type { Connect } from 'vite';
 import { defineConfig, type Plugin } from 'vitest/config';
 import basicSsl from '@vitejs/plugin-basic-ssl';
-import { createProxyMiddleware } from './server/proxy.ts';
+import { apiOptionsFromEnv, createApi } from './server/api.ts';
 
-/** Mounts the site proxy on both the dev and preview servers. */
+/** Mounts the server's own routes (the proxy, sign-in, bookmarks) on both the dev and preview servers. */
 function siteProxy(): Plugin {
-  const middleware = createProxyMiddleware({
-    allowPrivate: process.env.VRB_ALLOW_PRIVATE === '1',
-  });
+  // Made when a server starts, not when the config is read, so that a build opens no database.
+  const mount = (middlewares: Connect.Server) => {
+    const api = createApi(apiOptionsFromEnv(process.env));
+    middlewares.use((req, res, next) => {
+      if (!api.handle(req, res)) next();
+    });
+  };
   return {
     name: 'vrb-site-proxy',
-    configureServer: (server) => void server.middlewares.use('/api/fetch', middleware),
-    configurePreviewServer: (server) => void server.middlewares.use('/api/fetch', middleware),
+    configureServer: (server) => mount(server.middlewares),
+    configurePreviewServer: (server) => mount(server.middlewares),
     // Defence in depth for built pages. Dev is skipped because Vite's HMR needs inline scripts.
     transformIndexHtml: {
       order: 'pre',
@@ -27,6 +32,8 @@ function siteProxy(): Plugin {
 
 export default defineConfig(({ mode, isSsrBuild }) => ({
   plugins: [siteProxy(), ...(mode === 'https' ? [basicSsl()] : [])],
+  // The site's static files belong with the site, not beside the server as well.
+  publicDir: isSsrBuild ? false : 'public',
   // The site goes in dist/public, beside the server that serves it, so the server's own code isn't served.
   build: isSsrBuild
     ? { outDir: 'dist', emptyOutDir: false, rollupOptions: { output: { entryFileNames: 'server.js', banner: '#!/usr/bin/env node' } } }

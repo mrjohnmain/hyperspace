@@ -1,8 +1,8 @@
-/** The whole app as one request handler: the built site, and the proxy that feeds it. */
+/** The whole app as one request handler: the built site, and the server's own routes, the proxy among them. */
 import { createReadStream, promises as fs } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
-import { createProxyMiddleware, type ProxyOptions } from './proxy';
+import { createApi, type Api } from './api';
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -15,7 +15,8 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.map': 'application/json; charset=utf-8',
 };
-const PROXY_PATH = '/api/fetch';
+/** On everything: kept out of search engines, unframeable by other sites, and not telling them where people came from. */
+const COMMON_HEADERS = { 'X-Robots-Tag': 'noindex, nofollow', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'same-origin' };
 
 function reply(res: ServerResponse, status: number, message: string): void {
   res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
@@ -69,12 +70,11 @@ async function serveStatic(root: string, req: IncomingMessage, res: ServerRespon
   createReadStream(file.path).on('error', () => res.destroy()).pipe(res);
 }
 
-export function createAppHandler(root: string, proxy: ProxyOptions = {}) {
+export function createAppHandler(root: string, api: Api = createApi()) {
   const site = resolve(root);
-  const proxyHandler = createProxyMiddleware(proxy);
   return (req: IncomingMessage, res: ServerResponse): void => {
-    const { pathname } = new URL(req.url ?? '/', 'http://local.invalid');
-    if (pathname === PROXY_PATH) return proxyHandler(req, res);
+    for (const [name, value] of Object.entries(COMMON_HEADERS)) res.setHeader(name, value);
+    if (api.handle(req, res)) return;
     serveStatic(site, req, res).catch(() => {
       if (res.headersSent) res.destroy();
       else reply(res, 500, 'Server error');

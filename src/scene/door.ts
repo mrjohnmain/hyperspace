@@ -1,4 +1,5 @@
 /** Hinged doors with a painted face, and the open doorway back out to the landscape. */
+import { config } from '../config';
 import * as THREE from 'three';
 import { blend, readableOn } from '../site/color';
 import { canvasTexture, context2d, createCanvas, loadImage } from './canvas';
@@ -20,7 +21,8 @@ export interface DoorStyle {
 }
 
 /** The last resort, which ships with the app and so is always there. */
-export const APP_LOGO = '/logo.svg';
+/** The app's own logo, which a door falls back to. */
+export const appLogo = (): string => config().app.logo;
 
 export const DOOR_DEFAULTS = { width: 1.2, height: 2.3 };
 
@@ -102,7 +104,7 @@ export function createDoor(initial: DoorStyle, width = DOOR_DEFAULTS.width, heig
     const candidates = [
       ...(style.logoSrc ? [{ src: style.logoSrc, plaque: style.logoBackground }] : []),
       ...(style.fallbackLogoSrc ? [{ src: style.fallbackLogoSrc, plaque: style.fallbackLogoBackground }] : []),
-      { src: APP_LOGO, plaque: undefined },
+      { src: appLogo(), plaque: undefined },
     ];
     const tryFrom = (index: number) => {
       const candidate = candidates[index];

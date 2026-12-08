@@ -11,6 +11,7 @@ export interface Debug {
   hudPoint(id: string): { x: number; y: number };
   aimAtPodium(fx: number, fy: number): void;
   fireShootingStar(): void;
+  setSkyTurning(on: boolean): void;
   crumbPoint(index: number): { x: number; y: number } | null;
   doorPictures(): { title: string; hasPicture: boolean }[];
   sliderPoint(fraction: number): { x: number; y: number };

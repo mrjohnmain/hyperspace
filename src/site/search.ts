@@ -3,6 +3,7 @@
  * site, then turned into a site of their own: the top results are its doors, and all of them
  * are posters. Wikipedia answers instead if the search engine won't.
  */
+import { config } from '../config';
 import { isAdHost } from './adFilter';
 import { fetchPage, SiteLoadError } from './loader';
 import type { Block, InlineRun, LinkTarget, SiteModel, TextStyle } from './model';
@@ -135,7 +136,7 @@ export function searchCabinLook(query: string, detail?: string) {
       color: NAV.color,
       font: NAV.fontFamily,
       fontWeight: NAV.fontWeight,
-      logoSrc: '/logo.svg',
+      logoSrc: config().app.logo,
       logoBackground: '#ffffff',
     },
     accent: PALETTE.accent,
@@ -168,7 +169,7 @@ export function searchModel(query: string, { source, results }: SearchResults, u
     url,
     title,
     description: `${results.length} results from ${source}`,
-    logo: { src: '/logo.svg', alt: 'Log Inn', background: '#ffffff' },
+    logo: { src: config().app.logo, alt: config().app.name, background: '#ffffff' },
     palette: PALETTE,
     style: {
       wall: { color: PALETTE.background },

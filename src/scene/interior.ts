@@ -1,11 +1,18 @@
 /** Turns a RoomPlan into meshes: a finished room in the site's styling, with posters and doors. */
 import * as THREE from 'three';
+import type { Collider } from '../app/collision';
+import { config } from '../config';
+import { placeDecor, type DecorSpot } from '../layout/decor';
+import { hashString } from '../util/random';
+import { createDecorMaterials } from './decor/parts';
+import { defaultDecorRegistry, type DecorRegistry } from './decor/registry';
+import { assembleModel } from './lowPoly';
 import { hitTestPage, type PosterPage } from '../layout/poster';
 import type { PlacedDoor, RoomPlan } from '../layout/rooms';
 import { blend } from '../site/color';
 import type { NavStyle, Palette, SiteStyle } from '../site/model';
 import { canvasTexture, context2d, createCanvas, loadImage } from './canvas';
-import { APP_LOGO, createDoor, type DoorHandle } from './door';
+import { appLogo, createDoor, type DoorHandle } from './door';
 import { paintPoster, posterImageSources } from './painter';
 import {
   FLOOR_TILE_M,
@@ -50,6 +57,9 @@ export interface BuiltRoom {
   linkDoors: LinkDoor[];
   /** Solid things that doors can be hidden behind. */
   occluders: THREE.Object3D[];
+  /** Pot plants and ornaments around the edges, which can't be walked through. */
+  decor: DecorSpot[];
+  colliders: Collider[];
   dispose(): void;
 }
 
@@ -61,6 +71,39 @@ export interface RoomContext {
   seed: string;
   /** Shown on any door without a picture of its own. */
   logo?: { src: string; background?: string };
+  /** The decoration styles to furnish it with. */
+  decor?: DecorRegistry;
+}
+
+/**
+ * Stands decorations round the room's edges, in the site's colours where they're glazed. Their
+ * look depends on the room, so each room keeps its own on every visit.
+ */
+function furnish(plan: RoomPlan, context: RoomContext, res: Resources): { group: THREE.Group; spots: DecorSpot[]; colliders: Collider[] } {
+  const registry = context.decor ?? defaultDecorRegistry;
+  const seed = hashString(`${context.seed}|${plan.index}|${plan.posters.length}|${plan.doors.length}`);
+  const spots = placeDecor(plan, registry.styles, config().rooms.decorations, seed);
+  const group = new THREE.Group();
+  group.name = 'decor';
+  const colliders: Collider[] = [];
+  if (!spots.length) return { group, spots, colliders };
+  const materials = createDecorMaterials(context.palette.accent);
+  Object.values(materials).forEach((material) => res.track(material));
+  for (const spot of spots) {
+    const adapter = registry.byStyle(spot.style)!;
+    const model = assembleModel((builder) => adapter.build(builder), spot.seed, materials, 'decor');
+    model.name = `decor-${spot.style}`;
+    model.userData.decorStyle = spot.style;
+    model.position.set(spot.x, 0, spot.z);
+    model.rotation.y = spot.rotationY;
+    model.scale.setScalar(spot.scale);
+    model.traverse((child) => {
+      if (child instanceof THREE.Mesh) res.track(child.geometry);
+    });
+    group.add(model);
+    colliders.push({ x: spot.x, z: spot.z, halfWidth: spot.radius, halfDepth: spot.radius, rotationY: 0 });
+  }
+  return { group, spots, colliders };
 }
 
 const MAX_LAMPS = 3;
@@ -378,6 +421,8 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
   const { palette, style } = context;
   const colors = roomColors(palette, style);
   group.add(buildShell(plan, context, res, isLive));
+  const furnishings = furnish(plan, context, res);
+  group.add(furnishings.group);
 
   const interactables: Interactable[] = [];
   const linkDoors: LinkDoor[] = [];
@@ -419,7 +464,7 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
     };
     const handle =
       door.kind === 'home'
-        ? createDoor({ title: HOME_LABEL, ...doorStyleFor(door.kind, style.nav, palette), logoSrc: APP_LOGO })
+        ? createDoor({ title: HOME_LABEL, ...doorStyleFor(door.kind, style.nav, palette), logoSrc: appLogo() })
         : createDoor(baseStyle);
     handle.group.position.set(door.x, 0, door.z);
     handle.group.rotation.y = door.rotationY;
@@ -459,6 +504,8 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
     interactables,
     linkDoors,
     occluders: podium.solid,
+    decor: furnishings.spots,
+    colliders: furnishings.colliders,
     dispose: () => {
       live = false;
       doorDisposers.forEach((dispose) => dispose());
