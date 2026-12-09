@@ -1,12 +1,11 @@
 {
   "app": {
-    "name": "Log Inn",
+    "name": "HyperSpace",
     "logo": "/logo.svg",
     "splash": true
   },
   "movement": {
     "walkSpeed": 6.4,
-    "runSpeed": 13,
     "lookSpeed": 1.7,
     "defaultSpeed": 1
   },
@@ -29,7 +28,11 @@
       "lookUp": true,
       "origin": true,
       "lookDown": true,
-      "bookmarks": true
+      "bookmarks": true,
+      "places": true,
+      "settings": true,
+      "hide": true,
+      "restore": true
     }
   },
   "bookmarks": {
@@ -58,6 +61,8 @@
   "world": {
     "trees": 40,
     "treeSeed": 7,
-    "skyTurnMinutes": 30
+    "wildlife": 12,
+    "skyTurnMinutes": 30,
+    "environment": "mountains"
   }
 }

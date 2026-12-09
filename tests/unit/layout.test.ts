@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hitTestPage, listMarker, paginate, pictureOf, signPage, type BoxItem, type DrawItem, type ImageItem, type PosterPage, type RectItem } from '../../src/layout/poster';
-import { DOOR_WIDTH, interleave, MAX_DOORS_PER_ROOM, MAX_POSTERS_PER_ROOM, MIN_ROOM_LENGTH, planBuilding, ROOM_WIDTH, splitWalls } from '../../src/layout/rooms';
+import { arrangeWalls, DOOR_WIDTH, MAX_DOORS_PER_ROOM, MAX_POSTERS_PER_ROOM, MIN_ROOM_LENGTH, planBuilding, ROOM_WIDTH, splitWalls } from '../../src/layout/rooms';
 import { BODY_TEXT_PX, containFit, flowImageSizePx, fontPx, pictureSizeM, POSTER_MAX_H_M, POSTER_W_M, PX_PER_M } from '../../src/layout/scale';
 import { fontCss, layoutPreformatted, layoutRuns } from '../../src/layout/text';
 import { contrast } from '../../src/site/color';
@@ -461,31 +461,55 @@ const manyParas = (n: number) => {
   return Array.from({ length: n }, () => para(words));
 };
 
-describe('interleave and wall split', () => {
-  const fakePages = (n: number) => Array.from({ length: n }, () => ({ widthM: 1.8 }) as PosterPage);
+describe('arranging the walls', () => {
+  const fakePages = (n: number, opensAt: number[] = []) => Array.from({ length: n }, (_, i) => ({ widthM: 1.8, ...(opensAt.includes(i) ? { opensSection: true } : {}) }) as PosterPage);
+  const pagesOf = (items: { kind: string }[]) => items.flatMap((i) => (i.kind === 'poster' ? [(i as unknown as { page: PosterPage }).page] : []));
 
-  it('spreads doors among posters, keeping poster order', () => {
+  it('keeps the menu doors together, by the entrance, half to each side', () => {
     const pages_ = fakePages(4);
-    const items = interleave(pages_, links(1));
-    expect(items.filter((i) => i.kind === 'poster').map((i) => (i as { page: PosterPage }).page)).toEqual(pages_);
-    const firstDoor = items.findIndex((i) => i.kind === 'door');
-    expect(firstDoor).toBeGreaterThan(0);
-    expect(firstDoor).toBeLessThan(4);
+    const { left, right } = arrangeWalls(pages_, links(3), null);
+    expect(left.map((i) => i.kind)).toEqual(['door', 'door', 'poster', 'poster']);
+    expect(right.map((i) => i.kind)).toEqual(['poster', 'poster', 'door']);
+    expect([...pagesOf(left), ...pagesOf(right)]).toEqual(pages_);
   });
   it('handles doors only and posters only', () => {
-    expect(interleave([], links(2)).map((i) => i.kind)).toEqual(['door', 'door']);
-    expect(interleave(fakePages(2), []).map((i) => i.kind)).toEqual(['poster', 'poster']);
+    expect(arrangeWalls([], links(2), null).left.map((i) => i.kind)).toEqual(['door']);
+    expect(arrangeWalls([], links(2), null).right.map((i) => i.kind)).toEqual(['door']);
+    // Two pages of one section stay together, on one wall.
+    expect(arrangeWalls(fakePages(2), [], null).run).toBeCloseTo(1.8 * 2 + 0.6);
+    expect(arrangeWalls(fakePages(2, [1]), [], null).run).toBeCloseTo(1.8);
   });
   it('balances the walls, without reordering', () => {
-    const items = interleave(fakePages(6), []);
-    const { left, right, run: length } = splitWalls(items);
+    const pages_ = fakePages(6);
+    const { left, right, run: length } = splitWalls(pages_.map((page) => ({ kind: 'poster', page, width: 1.8 })));
     expect(left.length).toBe(3);
     expect(right.length).toBe(3);
     expect(length).toBeCloseTo(1.8 * 3 + 0.6 * 2);
-    expect([...left, ...right]).toEqual(items);
+    expect(pagesOf([...left, ...right])).toEqual(pages_);
+  });
+  it('parts the walls between sections rather than within one', () => {
+    // Sections of 2 and 4: balanced would be 3 and 3, through the middle of the second.
+    const pages_ = fakePages(6, [2]);
+    const { left, right } = arrangeWalls(pages_, [], null);
+    expect(pagesOf(left)).toEqual(pages_.slice(0, 2));
+    expect(pagesOf(right)).toEqual(pages_.slice(2));
+  });
+  it('still parts a section when keeping it whole would make the room far longer', () => {
+    const pages_ = fakePages(8);
+    const { left, right } = arrangeWalls(pages_, [], null);
+    expect(left.length).toBe(4);
+    expect(right.length).toBe(4);
+  });
+  it('hangs the middle of the reading across a free far wall, in order', () => {
+    const pages_ = fakePages(6, [2, 4]);
+    const { left, far, right } = arrangeWalls(pages_, [], 8.5);
+    expect(far.length).toBeGreaterThan(0);
+    expect([...pagesOf(left), ...far, ...pagesOf(right)]).toEqual(pages_);
+    expect(far.reduce((sum, page) => sum + page.widthM, 0) + (far.length - 1) * 0.6).toBeLessThanOrEqual(8.5);
   });
   it('handles an empty room', () => {
     expect(splitWalls([]).run).toBe(0);
+    expect(arrangeWalls([], [], 8).run).toBe(0);
   });
 });
 
@@ -551,16 +575,18 @@ describe('planBuilding', () => {
     expect(plan.rooms[0].doors.filter((d) => d.kind === 'link')).toHaveLength(MAX_DOORS_PER_ROOM);
   });
 
-  it('never loses a nav link: overflow is listed, clickable, on a poster', () => {
+  it('never loses a nav link: overflow is on a board of hatches', () => {
     const nav = links(30, 'nav');
     const plan = planBuilding(model({ links: nav }), measure);
     const reachable = new Set(
       plan.rooms.flatMap((room) => [
         ...room.doors.flatMap((d) => (d.href ? [d.href] : [])),
         ...room.posters.flatMap((p) => p.page.hotspots.map((h) => h.href)),
+        ...room.posters.flatMap((p) => (p.page.hatches ?? []).map((h) => h.href)),
       ]),
     );
     for (const link of nav) expect(reachable, link.href).toContain(link.href);
+    expect(plan.rooms.flatMap((room) => room.posters).some((p) => p.page.hatches?.length)).toBe(true);
   });
 
   it('puts the navigation doors in the first room', () => {

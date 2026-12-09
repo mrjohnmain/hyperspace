@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compactBlocks, isIndexList } from '../../src/layout/compact';
-import { columnWidths, paginate } from '../../src/layout/poster';
+import { numericColumns, paginate, tableLayout } from '../../src/layout/poster';
 import type { Block, ListBlock, ListItem, ParagraphBlock } from '../../src/site/model';
 import { measure, palette, run, style } from './helpers';
 
@@ -128,21 +128,36 @@ describe('on a poster', () => {
 });
 
 describe('table columns', () => {
-  const table = (rows: string[][]): Extract<Block, { kind: 'table' }> => ({ kind: 'table', rows: rows.map((cells) => ({ header: false, cells: cells.map((text) => [run(text)]) })) });
+  const table = (rows: string[][], header = false): Extract<Block, { kind: 'table' }> => ({ kind: 'table', rows: rows.map((cells, i) => ({ header: header && i === 0, cells: cells.map((text) => [run(text)]) })) });
+  // Every character 10px wide, so that widths are easy to reason about.
+  const measure = (text: string) => text.length * 10;
+  const sizeFor = () => 16;
+
   it('gives a long column more than a label column', () => {
-    const [label, value] = columnWidths(table([['Born', 'A much longer value that goes on and on in this column of the table']]), 1000, 16);
+    const { widths: [label, value] } = tableLayout(table([['Born', 'A much longer value that goes on and on in this column of the table']]), measure, sizeFor, 600, true);
     expect(value).toBeGreaterThan(label * 3);
   });
-  it('shares evenly between equal columns', () => {
-    const [a, b] = columnWidths(table([['Same', 'Same']]), 1000, 16);
-    expect(a).toBeCloseTo(b);
+  it('never makes a column narrower than its longest word, so no word is broken', () => {
+    const { widths, scale } = tableLayout(table([['Region', 'Q1', 'Q2'], ['Northumberland', '1', '2']]), measure, sizeFor, 400, true);
+    expect(scale).toBe(1);
+    expect(widths[0]).toBeGreaterThanOrEqual('Northumberland'.length * 10);
   });
-  it('fills the width exactly, allowing for gaps', () => {
-    const widths = columnWidths(table([['a', 'bb', 'a very long cell indeed that keeps on going'], ['c']]), 1000, 16);
-    expect(widths.reduce((sum, w) => sum + w, 0) + 32).toBeCloseTo(1000);
+  it('asks for only as much room as it needs, up to the most there is', () => {
+    expect(tableLayout(table([['a', 'b']]), measure, sizeFor, 2000).inner).toBeLessThan(100);
+    expect(tableLayout(table([['x'.repeat(300), 'y'.repeat(300)]]), measure, sizeFor, 2000).inner).toBe(2000);
   });
-  it('leaves even an empty column some room', () => {
-    const [empty] = columnWidths(table([['', 'x'.repeat(500)]]), 1000, 16);
-    expect(empty).toBeGreaterThan(100);
+  it('fills the width exactly when asked, allowing for gaps', () => {
+    const { widths } = tableLayout(table([['a', 'bb', 'a very long cell indeed that keeps on going'], ['c']]), measure, sizeFor, 1000, true);
+    expect(widths.reduce((sum, w) => sum + w, 0) + 2 * 22).toBeCloseTo(1000);
+  });
+  it('shrinks the text a little rather than break words, and only breaks them past that', () => {
+    const words = Array.from({ length: 8 }, (_, i) => `Column${i}name`);
+    const tight = tableLayout(table([words]), measure, sizeFor, 1000, true);
+    expect(tight.scale).toBeLessThan(1);
+    expect(tight.scale).toBeGreaterThanOrEqual(0.75);
+  });
+  it('right-aligns columns of numbers, amounts and measures, and not words', () => {
+    const t = table([['Time', 'Journey', 'Status', 'Cost'], ['07:05', '12 min', 'On time', '£4.50'], ['07:35', '15 min', 'Delayed', '£5']], true);
+    expect(numericColumns(t)).toEqual([true, true, false, true]);
   });
 });

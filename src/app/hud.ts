@@ -12,8 +12,12 @@ const CRUMB_PX_W = 1536;
 const CRUMB_PX_H = 64;
 /** At the very top of the view. */
 const CRUMB_TOP_FRACTION = 0.04;
-/** Space kept beside the compass for the app's name, as a share of half the view's width. */
-const BRAND_ROOM = 0.28;
+/** Space kept above the compass for the app's name and logo, in CSS pixels, on a screen. */
+export const BRAND_ROOM_PX = 46;
+/** Smaller than this, in CSS pixels, a button is hard to hit with a finger or read on a small screen. */
+export const MIN_BUTTON_PX = 44;
+/** The control column, as a number of button heights: what has to fit down the view. */
+const COLUMN_IN_BUTTONS = 14.5;
 const CRUMB_MAX_CHARS = 30;
 const CRUMB_SEPARATOR = '  ›  ';
 const SLIDER_PX_W = 384;
@@ -21,6 +25,8 @@ const SLIDER_PX_H = 112;
 const COMPASS_PX = 256;
 const BUTTON_PX = 96;
 const DISTANCE = 1;
+/** How long the controls take to slide away or back, in seconds. */
+const SLIDE_S = 0.28;
 const STATUS_WIDTH = 0.8;
 /** Controls need to be bigger in a headset, to be easy to hit with a controller ray. */
 const IMMERSIVE_SCALE = 1.5;
@@ -41,7 +47,11 @@ export type HudButtonId =
   | 'lookUp'
   | 'bookmarks'
   | 'lookDown'
-  | 'origin';
+  | 'origin'
+  | 'places'
+  | 'settings'
+  | 'hide'
+  | 'restore';
 
 export interface HudButtonDef {
   id: HudButtonId;
@@ -52,22 +62,32 @@ export interface HudButtonDef {
   row: number;
   /** Words on a button the full width of the grid, in place of a symbol. */
   text?: string;
+  /**
+   * Where it goes: in the grid (by col and row, the default), the full width straight under the
+   * compass ('top'), the full width under the grid ('text', for any with words), or by itself at
+   * the bottom right, under the slider ('corner').
+   */
+  place?: 'grid' | 'top' | 'corner' | 'restore';
 }
 
 export const HUD_BUTTONS: HudButtonDef[] = [
   { id: 'back', label: 'Back (Backspace)', hold: false, col: 0, row: 0 },
   { id: 'open', label: 'Open what the ring is on (Space)', hold: false, col: 1, row: 0 },
-  { id: 'home', label: 'Back to the valley (H)', hold: false, col: 2, row: 0 },
+  { id: 'home', label: 'Back to the valley (V)', hold: false, col: 2, row: 0 },
   { id: 'turnLeft', label: 'Turn left (←)', hold: true, col: 0, row: 1 },
-  { id: 'forward', label: 'Walk forward (W)', hold: true, col: 1, row: 1 },
+  { id: 'forward', label: 'Walk forward (↑)', hold: true, col: 1, row: 1 },
   { id: 'turnRight', label: 'Turn right (→)', hold: true, col: 2, row: 1 },
   { id: 'strafeLeft', label: 'Step left (Shift + ←)', hold: true, col: 0, row: 2 },
-  { id: 'backward', label: 'Walk backward (S)', hold: true, col: 1, row: 2 },
+  { id: 'backward', label: 'Walk backward (↓)', hold: true, col: 1, row: 2 },
   { id: 'strafeRight', label: 'Step right (Shift + →)', hold: true, col: 2, row: 2 },
   { id: 'lookUp', label: 'Look up (Shift + ↑)', hold: true, col: 0, row: 3 },
-  { id: 'origin', label: 'Return to the start (O)', hold: false, col: 1, row: 3 },
   { id: 'lookDown', label: 'Look down (Shift + ↓)', hold: true, col: 2, row: 3 },
-  { id: 'bookmarks', label: 'Bookmarks (N)', hold: false, col: 0, row: 4, text: 'Bookmarks' },
+  { id: 'origin', label: 'Return to the home location (H)', hold: false, col: 0, row: 0, text: 'Home', place: 'top' },
+  { id: 'bookmarks', label: 'Bookmarks (B)', hold: false, col: 0, row: 4, text: 'Bookmarks' },
+  { id: 'places', label: 'Places: your feeds and friends (P)', hold: false, col: 0, row: 5, text: 'Places' },
+  { id: 'hide', label: 'Hide the controls (U)', hold: false, col: 0, row: 0, place: 'corner' },
+  { id: 'restore', label: 'Show the controls again (U)', hold: false, col: 0, row: 0, place: 'restore' },
+  { id: 'settings', label: 'Settings: landscape, friends and feeds (S)', hold: false, col: 2, row: 0, place: 'corner' },
 ];
 
 /** The buttons the settings ask for. */
@@ -109,35 +129,67 @@ export interface HudLayout {
   statusScale: number;
 }
 
-/** Anchors everything to the top-right of a view with these half-extents at the HUD's distance. */
-export function hudLayout(halfW: number, halfH: number, scale = 1): HudLayout {
-  const size = Math.min(halfH * 0.09, halfW * 0.07) * scale;
+/**
+ * Anchors everything to the top-right of a view with these half-extents at the HUD's distance:
+ * the compass, under it the way back to the start, then the grid of controls, the buttons with
+ * words, the speed slider, and the settings in the corner below. Buttons left out, by the settings
+ * or for now (`hidden`), close up the column.
+ */
+export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: ReadonlySet<HudButtonId> = new Set(), room: HudRoom = {}): HudLayout {
+  const brandRoom = room.brandRoom ?? 0;
+  // Never smaller than can be hit or read, unless the column then wouldn't fit down the view.
+  const fits = (halfH * 2 - brandRoom) / COLUMN_IN_BUTTONS;
+  const size = Math.max(Math.min(halfH * 0.09, halfW * 0.07) * scale, Math.min(room.minSize ?? 0, fits));
   const gap = size * 0.12;
   const margin = size * 0.35;
   const gridW = size * 3 + gap * 2;
   const radius = gridW / 2;
   const left = halfW - margin - gridW;
-  const compass = { x: left + radius, y: halfH - margin - radius, radius };
-  const gridTop = compass.y - radius - gap * 2;
+  // The app's name and logo sit above the compass, when there's a name to show.
+  const compass = { x: left + radius, y: halfH - margin - brandRoom - radius, radius };
   const buttons = {} as HudLayout['buttons'];
-  for (const def of HUD_BUTTONS) {
-    buttons[def.id] = {
-      x: def.text ? left + gridW / 2 : left + size / 2 + def.col * (size + gap),
-      y: gridTop - size / 2 - def.row * (size + gap),
-      size,
-      width: def.text ? gridW : size,
-    };
+  const shown = new Set(shownButtons().map((def) => def.id).filter((id) => !hidden.has(id)));
+  const placeOf = (def: HudButtonDef) => def.place ?? (def.text ? 'text' : 'grid');
+  const wide = (y: number) => ({ x: left + gridW / 2, y, size, width: gridW });
+  let cursor = compass.y - radius - gap * 2;
+  // A button left out still has a place, where it would go, so that it can be shown again.
+  for (const def of HUD_BUTTONS.filter((d) => placeOf(d) === 'top')) {
+    buttons[def.id] = wide(cursor - size / 2);
+    if (shown.has(def.id)) cursor -= size + gap * 2;
   }
-  // The slider sits under the last row there is, so that leaving out the bottom row closes the gap.
-  const rows = Math.max(-1, ...shownButtons().map((def) => def.row)) + 1;
+  const grid = HUD_BUTTONS.filter((d) => placeOf(d) === 'grid');
+  const gridTop = cursor;
+  for (const def of grid) buttons[def.id] = { x: left + size / 2 + def.col * (size + gap), y: gridTop - size / 2 - def.row * (size + gap), size, width: size };
+  // The rows of the grid there are, so that leaving out the bottom row closes the gap.
+  const rows = Math.max(-1, ...grid.filter((def) => shown.has(def.id)).map((def) => def.row)) + 1;
+  cursor = gridTop - rows * (size + gap);
+  for (const def of HUD_BUTTONS.filter((d) => placeOf(d) === 'text')) {
+    buttons[def.id] = wide(cursor - size / 2);
+    if (shown.has(def.id)) cursor -= size + gap;
+  }
   const sliderHeight = size * 0.8;
-  const slider = { x: left + gridW / 2, y: gridTop - rows * (size + gap) - gap - sliderHeight / 2, width: gridW, height: sliderHeight };
+  const slider = { x: left + gridW / 2, y: cursor - gap - sliderHeight / 2, width: gridW, height: sliderHeight };
+  cursor = slider.y - sliderHeight / 2 - gap * 2;
+  // Alone in the top-right corner, small, while everything else is hidden.
+  const small = size * 0.7;
+  for (const def of HUD_BUTTONS.filter((d) => placeOf(d) === 'restore')) {
+    buttons[def.id] = { x: halfW - margin - small / 2, y: halfH - margin - small / 2, size: small, width: small };
+  }
+  for (const def of HUD_BUTTONS.filter((d) => placeOf(d) === 'corner')) {
+    buttons[def.id] = { x: left + size / 2 + def.col * (size + gap), y: cursor - size / 2, size, width: size };
+  }
   const crumbsLeft = -halfW + margin;
-  const crumbsRoom = Math.max(size, left - margin - halfW * BRAND_ROOM - crumbsLeft);
+  const crumbsRoom = Math.max(size, left - margin * 2 - crumbsLeft);
   const crumbsHeight = Math.min(size * 0.6, (crumbsRoom * CRUMB_PX_H) / CRUMB_PX_W);
   const crumbsWidth = (crumbsHeight * CRUMB_PX_W) / CRUMB_PX_H;
   const crumbs = { x: crumbsLeft + crumbsWidth / 2, y: halfH * (1 - CRUMB_TOP_FRACTION) - crumbsHeight / 2, width: crumbsWidth, height: crumbsHeight };
   return { compass, buttons, slider, crumbs, statusY: -halfH * 0.6, statusScale: Math.min(1, (halfW * 1.8) / STATUS_WIDTH) };
+}
+
+/** What's to be kept clear, in the HUD's units: room above the compass for the name, and the least a button may be. */
+export interface HudRoom {
+  brandRoom?: number;
+  minSize?: number;
 }
 
 /** Half-extents of the view at the HUD's distance. */
@@ -312,6 +364,36 @@ export function paintButton(ctx: Ctx, size: number, id: HudButtonId): void {
       ctx.arc(c, c - unit * 0.35, unit * 0.26, 0, Math.PI * 2);
       ctx.fill();
       return;
+    case 'hide':
+    case 'restore': {
+      // A chevron: up to put the controls away, down to bring them back.
+      const dir = id === 'hide' ? -1 : 1;
+      ctx.beginPath();
+      ctx.moveTo(c - unit, c - dir * unit * 0.45);
+      ctx.lineTo(c, c + dir * unit * 0.55);
+      ctx.lineTo(c + unit, c - dir * unit * 0.45);
+      ctx.stroke();
+      return;
+    }
+    case 'settings': {
+      // A cog: eight teeth round a ring.
+      const teeth = 8;
+      ctx.beginPath();
+      for (let i = 0; i < teeth * 2; i++) {
+        const r = i % 2 ? unit * 0.78 : unit * 1.05;
+        const a0 = ((i - 0.5) * Math.PI) / teeth;
+        const a1 = ((i + 0.5) * Math.PI) / teeth;
+        ctx.lineTo(c + Math.cos(a0) * r, c + Math.sin(a0) * r);
+        ctx.lineTo(c + Math.cos(a1) * r, c + Math.sin(a1) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(8, 11, 24, 0.9)';
+      ctx.beginPath();
+      ctx.arc(c, c, unit * 0.36, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
     case 'open':
       ctx.beginPath();
       ctx.arc(c, c, unit * 0.8, 0, Math.PI * 2);
@@ -464,6 +546,13 @@ export class Hud {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
   private readonly panel: THREE.Mesh;
+  /** Everything that's put away when the controls are hidden. */
+  private readonly controlGroup = new THREE.Group();
+  private collapsedValue = false;
+  /** How far the controls have slid away: 0 in place, 1 out of sight. */
+  private slide = 0;
+  private lastUpdate: number | null = null;
+  private lastLayout: HudLayout | null = null;
   private readonly veil: THREE.Mesh;
   private readonly veilMaterial: THREE.MeshBasicMaterial;
   readonly reticle: THREE.Mesh;
@@ -481,6 +570,10 @@ export class Hud {
   private headingDegrees = 0;
   private readonly buttons = new Map<HudButtonId, THREE.Mesh>();
   private readonly disabled = new Set<HudButtonId>();
+  /** Left out for now, such as Places with nowhere else to go: out of sight, and the column closes up. */
+  private readonly hidden = new Set<HudButtonId>();
+  /** How the layout was last worked out, to work it out again when a button comes or goes. */
+  private layoutFor: (hidden: ReadonlySet<HudButtonId>) => HudLayout = (hidden) => hudLayout(1, 1, 1, hidden);
   private hovered: HudButtonId | null = null;
   private readonly pressed = new Set<HudButtonId>();
   private readonly slider: THREE.Mesh;
@@ -493,6 +586,8 @@ export class Hud {
   private crumbKey = '';
 
   constructor(camera: THREE.Camera) {
+    this.controlGroup.name = 'hud-controls';
+    camera.add(this.controlGroup);
     const canvas = createCanvas(HUD_PX_W, HUD_PX_H);
     this.ctx = context2d(canvas);
     this.texture = canvasTexture(canvas, 1);
@@ -521,21 +616,21 @@ export class Hud {
     this.card = new THREE.Mesh(square(), hudMaterial(canvasTexture(cardCanvas, 4)));
     this.card.name = 'compass-card';
     this.card.renderOrder = 1001;
-    camera.add(this.card);
+    this.controlGroup.add(this.card);
     const { hud } = config();
 
     const markerCanvas = createCanvas(COMPASS_PX, COMPASS_PX);
     paintCompassMarker(context2d(markerCanvas), COMPASS_PX);
     this.marker = new THREE.Mesh(square(), hudMaterial(canvasTexture(markerCanvas, 1)));
     this.marker.renderOrder = 1002;
-    camera.add(this.marker);
+    this.controlGroup.add(this.marker);
 
     const readoutCanvas = createCanvas(BUTTON_PX, BUTTON_PX);
     this.readoutCtx = context2d(readoutCanvas);
     this.readoutTexture = canvasTexture(readoutCanvas, 1);
     this.readout = new THREE.Mesh(square(), hudMaterial(this.readoutTexture));
     this.readout.renderOrder = 1003;
-    camera.add(this.readout);
+    this.controlGroup.add(this.readout);
     for (const part of [this.card, this.marker, this.readout]) part.visible = hud.compass;
 
     for (const def of shownButtons()) {
@@ -548,7 +643,11 @@ export class Hud {
       mesh.name = `hud-${def.id}`;
       mesh.renderOrder = 1001;
       this.buttons.set(def.id, mesh);
-      camera.add(mesh);
+      // The way back stays out while the rest is put away, and only then.
+      if (def.id === 'restore') {
+        mesh.visible = false;
+        camera.add(mesh);
+      } else this.controlGroup.add(mesh);
     }
     const sliderCanvas = createCanvas(SLIDER_PX_W, SLIDER_PX_H);
     this.sliderCtx = context2d(sliderCanvas);
@@ -559,7 +658,7 @@ export class Hud {
     this.slider.name = 'hud-speed';
     this.slider.renderOrder = 1001;
     this.slider.visible = hud.speedSlider;
-    camera.add(this.slider);
+    this.controlGroup.add(this.slider);
     const crumbCanvas = createCanvas(CRUMB_PX_W, CRUMB_PX_H);
     this.crumbsCtx = context2d(crumbCanvas);
     this.crumbsTexture = canvasTexture(crumbCanvas, 1);
@@ -567,24 +666,37 @@ export class Hud {
     this.crumbs.name = 'hud-breadcrumbs';
     this.crumbs.renderOrder = 1001;
     this.crumbs.visible = false;
-    camera.add(this.crumbs);
+    this.controlGroup.add(this.crumbs);
     this.setSpeed(1);
     this.setHeading(0);
     this.setViewport(16 / 9, 70);
   }
 
-  /** Re-anchors for a window of this shape. */
-  setViewport(aspect: number, fovDeg: number): void {
+  /**
+   * Re-anchors for a window of this shape, `heightPx` CSS pixels tall: buttons are kept large
+   * enough to hit on a small screen, and room is left above the compass for the app's name.
+   */
+  setViewport(aspect: number, fovDeg: number, heightPx = 0): void {
     const { halfW, halfH } = viewExtents(aspect, fovDeg);
-    this.applyLayout(hudLayout(halfW, halfH));
+    const perPx = heightPx > 0 ? (halfH * 2) / heightPx : 0;
+    const room: HudRoom = { minSize: MIN_BUTTON_PX * perPx, brandRoom: config().hud.brand ? BRAND_ROOM_PX * perPx : 0 };
+    this.layoutFor = (hidden) => hudLayout(halfW, halfH, 1, hidden, room);
+    this.applyLayout(this.layoutFor(this.hidden));
+  }
+
+  /** Where everything is, as last laid out. */
+  get layout(): HudLayout {
+    return this.layoutFor(this.hidden);
   }
 
   /** Re-anchors for a headset, whose edges aren't comfortable to look at. */
   setImmersive(): void {
-    this.applyLayout(hudLayout(IMMERSIVE_HALF_W, IMMERSIVE_HALF_H, IMMERSIVE_SCALE));
+    this.layoutFor = (hidden) => hudLayout(IMMERSIVE_HALF_W, IMMERSIVE_HALF_H, IMMERSIVE_SCALE, hidden);
+    this.applyLayout(this.layoutFor(this.hidden));
   }
 
   private applyLayout(layout: HudLayout): void {
+    this.lastLayout = layout;
     const { compass, buttons, statusY, statusScale } = layout;
     const diameter = compass.radius * 2;
     for (const [mesh, scale] of [[this.card, diameter], [this.marker, diameter], [this.readout, diameter * 0.42]] as const) {
@@ -634,7 +746,9 @@ export class Hud {
 
   /** The HUD button this ray is on, disabled or not (a disabled one still absorbs the click). */
   buttonAt(raycaster: THREE.Raycaster): HudButtonId | null {
-    const hit = raycaster.intersectObjects([...this.buttons.values()], false)[0];
+    // While they slide away they can no longer be pressed; the arrow can as soon as it's there.
+    const shown = [...this.buttons.values()].filter((mesh) => mesh.visible && (mesh.parent !== this.controlGroup || !this.collapsedValue));
+    const hit = raycaster.intersectObjects(shown, false)[0];
     if (!hit) return null;
     for (const [id, mesh] of this.buttons) if (mesh === hit.object) return id;
     return null;
@@ -706,7 +820,7 @@ export class Hud {
 
   /** Everything the mouse can see of the HUD, for checking how it fits the window. */
   get controls(): THREE.Mesh[] {
-    return [this.card, ...this.buttons.values(), this.slider].filter((mesh) => mesh.visible);
+    return [this.card, ...this.buttons.values(), this.slider].filter((mesh) => mesh.visible && (mesh.parent !== this.controlGroup || !this.collapsedValue));
   }
 
   /** Whether the settings put this button on the HUD. */
@@ -718,6 +832,38 @@ export class Hud {
     const mesh = this.buttons.get(id);
     if (!mesh) throw new Error(`The ${id} button is turned off in the settings`);
     return mesh;
+  }
+
+  isShown(id: HudButtonId): boolean {
+    const mesh = this.buttons.get(id);
+    if (!mesh || this.hidden.has(id)) return false;
+    return id === 'restore' ? mesh.visible : !this.collapsedValue;
+  }
+
+  /** Whether the controls are put away, leaving only the small arrow to bring them back. */
+  get collapsed(): boolean {
+    return this.collapsedValue;
+  }
+
+  /** Puts the controls away, sliding them off to the right, or brings them back; the small arrow drops in while they're away. */
+  setCollapsed(collapsed: boolean): void {
+    this.collapsedValue = collapsed;
+    const restore = this.buttons.get('restore');
+    if (restore) restore.visible = collapsed;
+    if (collapsed) this.controlGroup.visible = true;
+    // A button hidden mid-press mustn't stay pressed.
+    this.pressed.clear();
+    for (const id of this.buttons.keys()) this.refreshButton(id);
+  }
+
+  /** Shows or leaves out a button for now, closing up the column round it. */
+  setShown(id: HudButtonId, shown: boolean): void {
+    if (shown === !this.hidden.has(id)) return;
+    if (shown) this.hidden.delete(id);
+    else this.hidden.add(id);
+    const mesh = this.buttons.get(id);
+    if (mesh) mesh.visible = shown;
+    this.applyLayout(this.layoutFor(this.hidden));
   }
 
   isEnabled(id: HudButtonId): boolean {
@@ -792,12 +938,35 @@ export class Hud {
     return this.shown;
   }
 
+  /** Moves the controls along their slide, eased, and the arrow that brings them back with them. */
+  private slideControls(seconds: number): void {
+    const target = this.collapsedValue ? 1 : 0;
+    if (this.slide === target && this.controlGroup.visible === !this.collapsedValue) return;
+    this.slide = target > this.slide ? Math.min(target, this.slide + seconds / SLIDE_S) : Math.max(target, this.slide - seconds / SLIDE_S);
+    const eased = this.slide * this.slide * (3 - 2 * this.slide);
+    const layout = this.lastLayout;
+    if (!layout) return;
+    // Far enough right to clear the view: from the column's left edge past the right-hand side.
+    const away = layout.compass.radius * 2 + (layout.compass.x - layout.compass.radius > 0 ? layout.compass.radius : 0) + 0.05;
+    this.controlGroup.position.x = eased * away;
+    this.controlGroup.visible = this.slide < 1;
+    const restore = this.buttons.get('restore');
+    if (restore) {
+      const place = layout.buttons.restore;
+      restore.position.y = place.y + (1 - eased) * place.size * 1.6;
+      (restore.material as THREE.MeshBasicMaterial).opacity = NORMAL_OPACITY * eased;
+    }
+  }
+
   setFade(opacity: number): void {
     this.veilMaterial.opacity = opacity;
     this.veil.visible = opacity > 0;
   }
 
   update(now: number): void {
+    const step = this.lastUpdate === null ? 0 : Math.min(0.1, (now - this.lastUpdate) / 1000);
+    this.lastUpdate = now;
+    this.slideControls(step);
     const wanted = now < this.transientUntil ? this.transient : this.text;
     if (wanted !== this.shown) {
       this.shown = wanted;

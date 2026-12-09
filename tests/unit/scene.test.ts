@@ -8,6 +8,8 @@ import { recordingContext, model, measure, palette, run, siteStyle } from './hel
 
 const contexts: ReturnType<typeof recordingContext>[] = [];
 const images = new Map<string, Promise<unknown>>();
+/** Every texture painted from a canvas, so that tests can check they're all freed. */
+const textures: unknown[] = [];
 
 vi.mock('../../src/scene/canvas', () => {
   return {
@@ -17,7 +19,11 @@ vi.mock('../../src/scene/canvas', () => {
       contexts.push(ctx);
       return ctx;
     },
-    canvasTexture: () => new (THREE as typeof import('three')).Texture(),
+    canvasTexture: () => {
+      const texture = new (THREE as typeof import('three')).Texture();
+      textures.push(texture);
+      return texture;
+    },
     loadImage: (src: string) => images.get(src) ?? Promise.reject(new Error('no image')),
   };
 });
@@ -27,9 +33,12 @@ const { createDoor } = await import('../../src/scene/door');
 const { buildWorld, disposeWorld, hutCollider } = await import('../../src/scene/world');
 const { buildRoofGeometry } = await import('../../src/scene/cabins/parts');
 const { CABIN_ADAPTERS, createCabinRegistry, defaultCabinRegistry } = await import('../../src/scene/cabins/registry');
+const { chooseLook } = await import('../../src/scene/cabins/finishes');
+const { createCabinParts } = await import('../../src/scene/cabins/parts');
 const CABIN_STYLES = defaultCabinRegistry.styles.map((cabin) => cabin.style);
 const { createTreeRegistry, TREE_ADAPTERS } = await import('../../src/scene/trees/registry');
 const { createDecorRegistry, DECOR_ADAPTERS } = await import('../../src/scene/decor/registry');
+const { wrapLines } = await import('../../src/scene/hatch');
 const { DEFAULT_CONFIG, parseConfig, setConfig } = await import('../../src/config');
 const withSettings = (settings: unknown) => setConfig(parseConfig(settings).config);
 const { detailLayout, doorTextBox, paintDoor, paintPoster, measureWith, posterImageSources } = await import('../../src/scene/painter');
@@ -342,6 +351,81 @@ describe('buildRoom', () => {
   const plan = planBuilding(site, measure);
   const context = { palette, style: siteStyle, exitLabel: '←', seed: 'https://site.test' };
 
+  describe('hatches', () => {
+    const menu = model({
+      blocks: [
+        { kind: 'paragraph', runs: [run('Some words to begin with, enough for a poster of their own.')], align: 'left' },
+        { kind: 'links', items: Array.from({ length: 6 }, (_, i) => ({ href: `https://h${i}.test/`, label: `Hatch ${i}` })) },
+      ],
+    });
+    const room = () => buildRoom(planBuilding(menu, measure).rooms[0], context);
+
+    it('builds one on its board for every entry, in front of the board, each leading where it says', () => {
+      const built = room();
+      expect(built.hatches.map((h) => h.href)).toEqual(Array.from({ length: 6 }, (_, i) => `https://h${i}.test/`));
+      const doors = built.interactables.filter((i) => built.hatches.some((h) => i.resolve(null)?.label.includes(h.href)));
+      expect(doors).toHaveLength(6);
+      const action = doors[0].resolve(null)!;
+      expect(action.action).toEqual({ type: 'open', url: 'https://h0.test/' });
+      expect(action.label).toBe('Hatch 0 — https://h0.test/');
+      built.dispose();
+    });
+
+    it('opens like a door, swinging on its hinge', () => {
+      const built = room();
+      const hatch = built.interactables.find((i) => i.resolve(null)?.label.startsWith('Hatch 0'))!;
+      expect(hatch.door).toBeDefined();
+      const leaf = hatch.door!.hitTarget;
+      const shut = leaf.getWorldPosition(new THREE.Vector3());
+      hatch.door!.setOpen(1);
+      built.group.updateMatrixWorld(true);
+      expect(leaf.getWorldPosition(new THREE.Vector3()).distanceTo(shut)).toBeGreaterThan(0.1);
+      built.dispose();
+    });
+
+    it('stands its hatches on the wall the board hangs on, within the board', () => {
+      const built = room();
+      const plan = planBuilding(menu, measure).rooms[0];
+      const board = plan.posters.find((p) => p.page.hatches)!;
+      for (const hatch of built.hatches) {
+        const along = Math.abs(Math.sin(board.rotationY)) > 0.5 ? Math.abs(hatch.z - board.z) : Math.abs(hatch.x - board.x);
+        expect(along).toBeLessThanOrEqual(board.page.widthM / 2);
+        expect(Math.abs(hatch.y - board.y)).toBeLessThanOrEqual(board.page.heightM / 2);
+      }
+      built.dispose();
+    });
+
+    it('grow with an enlarged board, spread across it as they were painted', () => {
+      const plan = planBuilding(menu, measure).rooms[0];
+      const board = plan.posters.find((p) => p.page.hatches)!;
+      // Hung larger than painted.
+      expect(board.page.widthM).toBeGreaterThan(board.page.pxWidth / 600);
+      const built = buildRoom(plan, context);
+      const along = built.hatches.map((hatch) => (Math.abs(Math.sin(board.rotationY)) > 0.5 ? hatch.z - board.z : hatch.x - board.x) * (Math.abs(Math.sin(board.rotationY)) > 0.5 ? -Math.sign(board.rotationY) : 1));
+      const painted = board.page.hatches!.map((h) => ((h.x + h.width / 2) / board.page.pxWidth - 0.5) * board.page.widthM);
+      along.forEach((at, i) => expect(Math.abs(at)).toBeCloseTo(Math.abs(painted[i]), 5));
+      built.dispose();
+    });
+  });
+
+  describe('hatch labels', () => {
+    const ctx = { measureText: (text: string) => ({ width: text.length * 10 }) as TextMetrics };
+    it('wrap to the lines they\'re allowed, and say when there was more', () => {
+      expect(wrapLines(ctx, 'Short', 100, 2)).toEqual(['Short']);
+      expect(wrapLines(ctx, 'one two three four', 90, 3)).toEqual(['one two', 'three', 'four']);
+      const cut = wrapLines(ctx, 'one two three four five six', 90, 2);
+      expect(cut).toHaveLength(2);
+      expect(cut[1].endsWith('…')).toBe(true);
+    });
+
+    it('cut short a word too long for any line, wherever it comes, rather than run off the hatch', () => {
+      const lines = wrapLines(ctx, 'Supercalifragilisticexpialidocious and more', 90, 3);
+      expect(lines[0].endsWith('…')).toBe(true);
+      for (const line of lines) expect(ctx.measureText(line).width).toBeLessThanOrEqual(90);
+      expect(lines.slice(1)).toEqual(['and more']);
+    });
+  });
+
   describe('decorations', () => {
     const decorOf = (room: ReturnType<typeof buildRoom>) => (room.group.getObjectByName('decor') as THREE.Group).children;
 
@@ -361,16 +445,53 @@ describe('buildRoom', () => {
     it('are the same for a room each time it is built', () => {
       expect(buildRoom(plan.rooms[0], context).decor).toEqual(buildRoom(plan.rooms[0], context).decor);
     });
-    it('glaze ornaments in the site\'s accent colour', () => {
-      const glazed: THREE.Material[] = [];
-      const room = buildRoom(plan.rooms[0], { ...context, decor: createDecorRegistry(DECOR_ADAPTERS.filter((a) => a.style === 'vase')) });
-      room.group.traverse((o) => {
-        if (o instanceof THREE.Mesh && o.name === 'decor-glaze') glazed.push(o.material as THREE.Material);
-      });
-      expect(glazed.length).toBeGreaterThan(0);
+    it('glaze some ornaments in the site\'s accent colour, and others not', () => {
+      const vases = createDecorRegistry(DECOR_ADAPTERS.filter((a) => a.style === 'vase'));
       const accent = new THREE.Color(palette.accent);
-      const colour = (glazed[0] as THREE.MeshPhongMaterial).color;
-      expect(Math.abs(colour.r - accent.r * 0.85) + Math.abs(colour.g - accent.g * 0.85) + Math.abs(colour.b - accent.b * 0.85)).toBeLessThan(0.1);
+      const isAccent = (c: THREE.Color) => Math.abs(c.r - accent.r * 0.85) + Math.abs(c.g - accent.g * 0.85) + Math.abs(c.b - accent.b * 0.85) < 0.1;
+      const glazed: THREE.Color[] = [];
+      for (let i = 0; i < 8; i++) {
+        const room = buildRoom(plan.rooms[0], { ...context, seed: `https://s${i}.test`, decor: vases });
+        room.group.traverse((o) => {
+          if (o instanceof THREE.Mesh && o.name === 'decor-glaze') glazed.push((o.material as THREE.MeshPhongMaterial).color);
+        });
+        room.dispose();
+      }
+      expect(glazed.some(isAccent)).toBe(true);
+      expect(glazed.some((c) => !isAccent(c))).toBe(true);
+    });
+    it('vary in height and colour within a room, sharing materials by colour', () => {
+      let tallAndShort = 0;
+      let manyColours = 0;
+      for (let i = 0; i < 10; i++) {
+        const room = buildRoom(plan.rooms[0], { ...context, seed: `https://s${i}.test` });
+        const models = decorOf(room);
+        room.group.updateMatrixWorld(true);
+        const heights = models.map((m) => new THREE.Box3().setFromObject(m).max.y);
+        for (const height of heights) expect(height).toBeLessThanOrEqual(2.2 + 1e-6);
+        if (Math.max(...heights) / Math.min(...heights) > 1.4) tallAndShort++;
+        // Upright only: the floor it takes is as placed.
+        models.forEach((m, j) => {
+          expect(m.scale.x).toBeCloseTo(room.decor[j].scale, 9);
+          expect(m.scale.y).toBeCloseTo(room.decor[j].scale * room.decor[j].stretch, 9);
+        });
+        const colours = new Set<number>();
+        const materials = new Set<THREE.Material>();
+        let meshes = 0;
+        for (const m of models) {
+          m.traverse((o) => {
+            if (!(o instanceof THREE.Mesh)) return;
+            meshes++;
+            materials.add(o.material as THREE.Material);
+            if (/decor-(pot|leaves|darkLeaves|cactus|stone|glaze)$/.test(o.name)) colours.add((o.material as THREE.MeshLambertMaterial).color.getHex());
+          });
+        }
+        if (colours.size >= Math.min(4, models.length + 1)) manyColours++;
+        if (models.length > 2) expect(materials.size).toBeLessThan(meshes);
+        room.dispose();
+      }
+      expect(tallAndShort).toBeGreaterThanOrEqual(6);
+      expect(manyColours).toBeGreaterThanOrEqual(8);
     });
     it('go when the settings ask for none, and leave out an inhibited style', () => {
       withSettings({ rooms: { decorations: 0 } });
@@ -556,6 +677,21 @@ describe('buildRoom', () => {
     room.dispose();
   });
 
+  it('frees every texture it painted on disposal, hatches and doors included', () => {
+    const menu = model({ blocks: [{ kind: 'links', items: Array.from({ length: 4 }, (_, i) => ({ href: `https://h${i}.test/`, label: `Hatch ${i}` })) }], links: [{ href: 'https://door.test/', label: 'Door', role: 'nav' }] });
+    const first = textures.length;
+    const room = buildRoom(planBuilding(menu, measure).rooms[0], context);
+    expect(room.hatches.length).toBe(4);
+    const made = textures.slice(first);
+    const freed = new Set<unknown>();
+    const spy = vi.spyOn(THREE.Texture.prototype, 'dispose').mockImplementation(function (this: THREE.Texture) {
+      freed.add(this);
+    });
+    room.dispose();
+    spy.mockRestore();
+    expect(made.filter((texture) => !freed.has(texture))).toEqual([]);
+  });
+
   it('frees GPU resources on disposal', () => {
     const room = buildRoom(plan.rooms[0], context);
     const geometries: THREE.BufferGeometry[] = [];
@@ -565,6 +701,20 @@ describe('buildRoom', () => {
     const spies = geometries.map((g) => vi.spyOn(g, 'dispose'));
     room.dispose();
     expect(spies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
+  });
+
+  it('frees every decoration\'s materials on disposal, whatever colours they came in', () => {
+    for (let i = 0; i < 4; i++) {
+      const room = buildRoom(plan.rooms[0], { ...context, seed: `https://s${i}.test` });
+      const materials = new Set<THREE.Material>();
+      room.group.getObjectByName('decor')!.traverse((o) => {
+        if (o instanceof THREE.Mesh) materials.add(o.material as THREE.Material);
+      });
+      expect(materials.size).toBeGreaterThan(0);
+      const spies = [...materials].map((m) => vi.spyOn(m, 'dispose'));
+      room.dispose();
+      expect(spies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
+    }
   });
 });
 
@@ -593,6 +743,39 @@ describe('buildWorld', () => {
     // A cabin each, a tree each, and the podium.
     expect(world.trees.length).toBeGreaterThan(0);
     expect(world.colliders).toHaveLength(3 + world.trees.length + 1);
+  });
+
+  describe('a cabin taken away, for a site that refuses us', () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ title: `S${i}`, background: '#334455', font: 'serif' }));
+
+    it('goes from sight, and leaves nothing to bump into, its plot empty', () => {
+      const world = buildWorld(many, 1, { trees: createTreeRegistry([]) });
+      const hut = world.huts[2];
+      const before = world.colliders.length;
+      world.hideHut(2);
+      expect(hut.group.visible).toBe(false);
+      expect(world.hiddenHuts.has(2)).toBe(true);
+      expect(world.colliders).toHaveLength(before - 1);
+      const pushed = collideAll({ x: hut.placement.x, z: hut.placement.z }, 0.4, world.colliders);
+      expect(pushed).toEqual({ x: hut.placement.x, z: hut.placement.z });
+      // No other cabin moves.
+      expect(world.huts[3].placement).toEqual(buildWorld(many, 1).huts[3].placement);
+      world.hideHut(2);
+      expect(world.colliders).toHaveLength(before - 1);
+    });
+
+    it('takes the path that only led to it, but not one that goes on to other cabins', () => {
+      const world = buildWorld(many, 1);
+      const paths = world.group.children.filter((c) => c.name === 'path');
+      const { paths: edges } = world.village;
+      const leaf = world.huts.findIndex((_, i) => !edges.some((e) => e.from === i));
+      const branch = world.huts.findIndex((_, i) => edges.some((e) => e.from === i));
+      world.hideHut(leaf);
+      world.hideHut(branch);
+      const pathTo = (i: number) => paths[edges.findIndex((e) => e.to === i)];
+      expect(pathTo(leaf).visible).toBe(false);
+      expect(pathTo(branch).visible).toBe(true);
+    });
   });
 
   describe('night sky', () => {
@@ -655,7 +838,8 @@ describe('buildWorld', () => {
     it('comes in every style, each a few merged meshes rather than many', () => {
       withSettings({ world: { trees: 80 } });
       const trees = treesOf(buildWorld(styles));
-      expect(new Set(trees.map((t) => t.userData.treeStyle))).toEqual(new Set(TREE_ADAPTERS.map((a) => a.style)));
+      // In the mountains, every style that doesn't belong somewhere else in particular.
+      expect(new Set(trees.map((t) => t.userData.treeStyle))).toEqual(new Set(TREE_ADAPTERS.filter((a) => !a.habitats).map((a) => a.style)));
       for (const tree of trees) {
         expect(tree.children.length).toBeGreaterThan(0);
         expect(tree.children.length).toBeLessThanOrEqual(3);
@@ -756,16 +940,35 @@ describe('buildWorld', () => {
       world.tick(1.13);
       expect(world.huts[0].flames[0].scale.y).not.toBe(first);
     });
-    it('a beach hut keeps its thatch whatever the site\'s colours, unlike the others', () => {
+    it('keep their wall and roof finishes whatever the site\'s colours, which go on their painted accents', () => {
       const world = buildWorld(many);
-      const roofColour = (hut: (typeof world.huts)[number]) => ((hut.group.children.find((c) => c.name.startsWith('roof-')) as THREE.Mesh).material as THREE.MeshLambertMaterial).color.getHex();
-      const beach = world.huts.find((h) => h.group.userData.cabinStyle === 'beach')!;
-      const other = world.huts.find((h) => h.group.userData.cabinStyle === 'gable')!;
-      const [beachBefore, otherBefore] = [roofColour(beach), roofColour(other)];
-      beach.setPalette('#ff0000', '#000000');
-      other.setPalette('#ff0000', '#000000');
-      expect(roofColour(beach)).toBe(beachBefore);
-      expect(roofColour(other)).not.toBe(otherBefore);
+      for (const hut of world.huts) {
+        const body = hut.group.getObjectByName('walls') as THREE.Mesh;
+        const roof = hut.group.children.find((c) => c.name.startsWith('roof-')) as THREE.Mesh;
+        const wall = body.material as THREE.MeshLambertMaterial;
+        const roofs = roof.material as THREE.MeshLambertMaterial[];
+        const before = { wall: wall.color.getHex(), wallMap: wall.map, roof: roofs.map((m) => m.color.getHex()), roofMap: roofs[0].map };
+        const doorColours = () => {
+          const colours: number[] = [];
+          hut.door.group.traverse((o) => {
+            if (o instanceof THREE.Mesh) colours.push(...([] as THREE.MeshBasicMaterial[]).concat(o.material).map((m) => m.color?.getHex()));
+          });
+          return colours;
+        };
+        const door = doorColours();
+        const accents = new Set<THREE.MeshLambertMaterial>();
+        hut.group.traverse((o) => {
+          if (o instanceof THREE.Mesh && ['window-accents', 'awning', 'fascia'].includes(o.name)) accents.add(o.material as THREE.MeshLambertMaterial);
+        });
+        hut.setPalette('#ff0000', '#ffffff');
+        expect(wall.color.getHex()).toBe(before.wall);
+        expect(wall.map).toBe(before.wallMap);
+        expect(roofs.map((m) => m.color.getHex())).toEqual(before.roof);
+        expect(roofs[0].map).toBe(before.roofMap);
+        // The door is the site's, painted by itself, and the palette leaves it be.
+        expect(doorColours()).toEqual(door);
+        for (const accent of accents) expect(accent.color.r).toBeGreaterThan(accent.color.g * 2);
+      }
     });
     it('keep their doors in the same place', () => {
       for (const hut of buildWorld(many).huts) expect(hut.door.group.position.z).toBeCloseTo(2.5);
@@ -852,13 +1055,18 @@ describe('buildWorld', () => {
     }
   });
 
-  it('tints a cabin from its site', () => {
+  it('paints a cabin\'s accents in its site\'s colours', () => {
     const world = buildWorld([style]);
     const [hut] = world.huts;
-    const body = hut.group.children[0] as THREE.Mesh;
-    const before = (body.material as THREE.MeshLambertMaterial).color.getHex();
+    const painted: THREE.MeshLambertMaterial[] = [];
+    hut.group.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshLambertMaterial && !painted.includes(o.material)) painted.push(o.material);
+    });
+    const before = painted.map((m) => m.color.getHex());
     hut.setPalette('#ff0000', '#ffffff');
-    expect((body.material as THREE.MeshLambertMaterial).color.getHex()).not.toBe(before);
+    const changed = painted.filter((m, i) => m.color.getHex() !== before[i]);
+    expect(changed).toHaveLength(1);
+    expect(changed[0].color.r).toBeGreaterThan(changed[0].color.g * 2);
   });
 
   it('collides around the cabin, but leaves the doorstep reachable', () => {
@@ -872,6 +1080,155 @@ describe('buildWorld', () => {
   });
 });
 
+describe('cabin finishes', () => {
+  const titles = (count: number) => Array.from({ length: count }, (_, i) => ({ title: `Site ${i}`, background: '#808080', font: 'serif' }));
+  const looks = (world: ReturnType<typeof buildWorld>) => world.huts.map((hut) => hut.group.userData.look as { wall: string; roof: string; windows: object });
+
+  it('are the same for the same cabin, every time, wherever it stands', () => {
+    expect(looks(buildWorld(titles(12)))).toEqual(looks(buildWorld(titles(12))));
+    // The same bookmark keeps its finishes when the cabins before it change, if its style hasn't.
+    const before = buildWorld(titles(12)).huts;
+    const after = buildWorld([{ ...style, title: 'Someone new' }, ...titles(12)]).huts.slice(1);
+    const kept = after.filter((hut, i) => hut.group.userData.cabinStyle === before[i].group.userData.cabinStyle);
+    expect(kept.length).toBeGreaterThan(0);
+    for (const hut of kept) {
+      const was = before[after.indexOf(hut)];
+      expect([hut.look.wall.name, hut.look.roof.name, hut.look.wallTint]).toEqual([was.look.wall.name, was.look.roof.name, was.look.wallTint]);
+    }
+  });
+
+  it('vary across a village: walls, roofs and windows', () => {
+    const world = buildWorld(titles(20));
+    const all = looks(world);
+    expect(new Set(all.map((l) => l.wall)).size).toBeGreaterThanOrEqual(4);
+    expect(new Set(all.map((l) => l.roof)).size).toBeGreaterThanOrEqual(4);
+    const windows = world.huts.map((hut) => hut.look.windows);
+    expect(windows.some((w) => w.shape === 'arched')).toBe(true);
+    expect(windows.some((w) => w.shape === 'square')).toBe(true);
+    expect(windows.some((w) => w.shutters)).toBe(true);
+    expect(windows.some((w) => w.flowerBox)).toBe(true);
+    expect(new Set(windows.map((w) => w.frame)).size).toBeGreaterThan(1);
+  });
+
+  it('suit their environment', () => {
+    const share = (environment: 'mountains' | 'island' | 'city' | 'moon' | 'wasteland', test: (look: ReturnType<typeof chooseLook>) => boolean) => {
+      let hits = 0;
+      for (let seed = 0; seed < 600; seed++) if (test(chooseLook(seed, { windows: { width: 0.9, height: 0.9 } }, environment))) hits++;
+      return hits / 600;
+    };
+    expect(share('moon', (l) => l.wall.family === 'metal')).toBeGreaterThan(share('mountains', (l) => l.wall.family === 'metal') + 0.2);
+    expect(share('mountains', (l) => l.wall.family === 'metal')).toBe(0);
+    expect(share('city', (l) => l.wall.family === 'brick')).toBeGreaterThan(share('island', (l) => l.wall.family === 'brick') * 2);
+    expect(share('island', (l) => l.roof.name === 'thatch')).toBeGreaterThan(share('city', (l) => l.roof.name === 'thatch') * 2);
+    expect(share('mountains', (l) => l.wall.family === 'timber')).toBeGreaterThan(0.3);
+    expect(share('wasteland', (l) => l.roof.name === 'tin')).toBeGreaterThan(share('mountains', (l) => l.roof.name === 'tin') * 2);
+  });
+
+  it('keep to what each style allows', () => {
+    const world = buildWorld(titles(30));
+    for (const hut of world.huts) {
+      const style = hut.group.userData.cabinStyle;
+      if (style === 'beach') {
+        expect([hut.look.wall.name, hut.look.roof.name]).toEqual(['beach stripes', 'palm']);
+      } else {
+        expect(hut.look.wall.name).not.toBe('beach stripes');
+        expect(hut.look.roof.name).not.toBe('palm');
+      }
+      if (style === 'dormer') expect(['turf', 'thatch']).not.toContain(hut.look.roof.name);
+    }
+    expect(() => createCabinRegistry([{ ...CABIN_ADAPTERS[0], style: 'odd', walls: { finishes: ['marzipan'] } }])).toThrow(/walls/);
+    expect(() => createCabinRegistry([{ ...CABIN_ADAPTERS[0], style: 'odd', roof: { ...CABIN_ADAPTERS[0].roof, finishes: ['marzipan'] } }])).toThrow(/a roof/);
+  });
+
+  it('give each roof its finish on the slopes, the walls\' on its gable ends and trim underneath', () => {
+    for (const hut of buildWorld(titles(12)).huts) {
+      const roof = hut.group.children.find((c) => c.name.startsWith('roof-')) as THREE.Mesh;
+      const [slopes, gables] = roof.material as THREE.MeshLambertMaterial[];
+      expect(slopes.map).toBeTruthy();
+      expect(gables).toBe((hut.group.getObjectByName('walls') as THREE.Mesh).material);
+      // Every triangle is in a group.
+      const covered = roof.geometry.groups.reduce((sum, g) => sum + g.count, 0);
+      expect(covered).toBe(roof.geometry.getIndex()!.count);
+      expect(roof.geometry.groups.some((g) => g.materialIndex === 0)).toBe(true);
+    }
+  });
+
+  it('are mapped in metres, so a finish\'s tile is the same size on every face', () => {
+    const [hut] = buildWorld([style]).huts;
+    const body = hut.group.getObjectByName('walls') as THREE.Mesh;
+    const uv = body.geometry.getAttribute('uv');
+    const normal = body.geometry.getAttribute('normal');
+    const span = (axis: 'x' | 'z') => {
+      const us: number[] = [];
+      for (let i = 0; i < uv.count; i++) if (Math.abs(axis === 'z' ? normal.getZ(i) : normal.getX(i)) > 0.9) us.push(uv.getX(i));
+      return Math.max(...us) - Math.min(...us);
+    };
+    expect(span('z')).toBeCloseTo(6);
+    expect(span('x')).toBeCloseTo(5);
+  });
+
+  it('share their tiles and glass between cabins', () => {
+    const world = buildWorld(titles(20));
+    const maps = new Set<THREE.Texture>();
+    const glass = new Set<THREE.Material>();
+    for (const hut of world.huts) {
+      maps.add(((hut.group.getObjectByName('walls') as THREE.Mesh).material as THREE.MeshLambertMaterial).map!);
+      glass.add((hut.group.getObjectByName('window-glass') as THREE.Mesh).material as THREE.Material);
+    }
+    expect(maps.size).toBe(new Set(world.huts.map((hut) => hut.look.wall.texture)).size);
+    expect(glass.size).toBeLessThanOrEqual(3);
+  });
+
+  it('frame their windows, with a sill and glazing bars, and keep shutters clear of the torches', () => {
+    for (const hut of buildWorld(titles(30)).huts) {
+      for (const name of ['window-glass', 'window-frames', 'window-sills']) expect(hut.group.getObjectByName(name), name).toBeDefined();
+      const shutters = hut.group.getObjectByName('window-accents') as THREE.Mesh | undefined;
+      if (!shutters || !hut.look.windows.shutters) continue;
+      shutters.geometry.computeBoundingBox();
+      const position = shutters.geometry.getAttribute('position');
+      let nearest = Infinity;
+      for (let i = 0; i < position.count; i++) nearest = Math.min(nearest, Math.abs(position.getX(i)));
+      expect(nearest).toBeGreaterThan(1.18);
+      expect(shutters.geometry.boundingBox!.max.x).toBeLessThan(3);
+    }
+  });
+
+  it('paints only the tiles that are wanted, once each, and frees them all', () => {
+    const first = textures.length;
+    const parts = createCabinParts();
+    const a = parts.wallTexture('brickRed');
+    expect(parts.wallTexture('brickRed')).toBe(a);
+    parts.roofTexture('thatch');
+    parts.glass('lamp');
+    const made = textures.slice(first) as THREE.Texture[];
+    // The torches' glow, the brick, the thatch and the lamp-lit glass.
+    expect(made).toHaveLength(4);
+    const freed = new Set<unknown>();
+    const spy = vi.spyOn(THREE.Texture.prototype, 'dispose').mockImplementation(function (this: THREE.Texture) {
+      freed.add(this);
+    });
+    parts.dispose();
+    spy.mockRestore();
+    expect(made.filter((texture) => !freed.has(texture))).toEqual([]);
+  });
+
+  it('frees every material the cabins were made of with the world', () => {
+    const world = buildWorld(titles(20));
+    world.searchCabin(style);
+    const materials = new Set<THREE.Material>();
+    world.group.traverse((o) => {
+      if (o instanceof THREE.Mesh) ([] as THREE.Material[]).concat(o.material).forEach((m) => materials.add(m));
+    });
+    const freed = new Set<unknown>();
+    const spy = vi.spyOn(THREE.Material.prototype, 'dispose').mockImplementation(function (this: THREE.Material) {
+      freed.add(this);
+    });
+    disposeWorld(world);
+    spy.mockRestore();
+    expect([...materials].filter((m) => !freed.has(m))).toEqual([]);
+  });
+});
+
 describe('rebuilding the world', () => {
   it('frees what the old one held', () => {
     const world = buildWorld([style, style]);
@@ -882,6 +1239,61 @@ describe('rebuilding the world', () => {
     const spies = geometries.map((g) => vi.spyOn(g, 'dispose'));
     disposeWorld(world);
     expect(spies.every((spy) => spy.mock.calls.length > 0)).toBe(true);
+  });
+
+  it.each([0, 3, 24])('frees every texture it painted, even those no cabin wears, with %i cabins', (count) => {
+    const first = textures.length;
+    const world = buildWorld(Array.from({ length: count }, (_, i) => ({ ...style, title: `Site ${i}` })));
+    world.searchCabin(style);
+    const made = textures.slice(first) as THREE.Texture[];
+    const freed = new Set<unknown>();
+    const spy = vi.spyOn(THREE.Texture.prototype, 'dispose').mockImplementation(function (this: THREE.Texture) {
+      freed.add(this);
+    });
+    disposeWorld(world);
+    spy.mockRestore();
+    expect(made.length).toBeGreaterThan(0);
+    expect(made.filter((texture) => !freed.has(texture))).toEqual([]);
+  });
+
+  describe('with other villages', () => {
+    const clusters = [
+      { key: 'home', kind: 'home' as const, title: 'Your cabins', count: 3 },
+      { key: 'feed:1', kind: 'feed' as const, title: 'Night Sky News', count: 4 },
+      { key: 'friend:2', kind: 'friend' as const, title: "Alex's links", count: 2 },
+    ];
+    const styles = () => Array.from({ length: 9 }, () => style);
+
+    it('builds every village\'s cabins, a clearing and a sign for each other one, and an arm pointing to each', () => {
+      const world = buildWorld(styles(), 1, { clusters });
+      expect(world.huts).toHaveLength(9);
+      expect(world.land.clusters.map((c) => c.key)).toEqual(['home', 'feed:1', 'friend:2']);
+      expect(world.group.getObjectByName('clearing-feed:1')).toBeDefined();
+      expect(world.group.getObjectByName('sign-friend:2')).toBeDefined();
+      // Arms jump to each village; each village's board jumps home.
+      // Both faces of each, each painted to read the right way round from its side; an arm's wooden edge too.
+      expect(world.signs.map((s) => s.cluster).sort()).toEqual(['feed:1', 'feed:1', 'feed:1', 'friend:2', 'friend:2', 'friend:2', 'home', 'home', 'home', 'home']);
+      // The boundary takes in every village.
+      for (const hut of world.village.huts) expect(Math.hypot(hut.x, hut.z)).toBeLessThan(world.dims.walkRadius);
+      disposeWorld(world);
+    });
+
+    it('refuses villages that don\'t add up to the cabins given', () => {
+      expect(() => buildWorld(styles().slice(1), 1, { clusters })).toThrow(/different number/);
+    });
+
+    it('frees the signs\' textures with the world', () => {
+      const first = textures.length;
+      const world = buildWorld(styles(), 1, { clusters });
+      const made = textures.slice(first) as THREE.Texture[];
+      const freed = new Set<unknown>();
+      const spy = vi.spyOn(THREE.Texture.prototype, 'dispose').mockImplementation(function (this: THREE.Texture) {
+        freed.add(this);
+      });
+      disposeWorld(world);
+      spy.mockRestore();
+      expect(made.filter((texture) => !freed.has(texture))).toEqual([]);
+    });
   });
 
   it('can keep the same stars', () => {
@@ -1015,7 +1427,20 @@ describe('HUD controls', () => {
 
   it('finds the button a ray points at', () => {
     const { hud, camera } = setup();
-    for (const def of HUD_BUTTONS) expect(hud.buttonAt(rayAt(camera, hud.buttonMesh(def.id)))).toBe(def.id);
+    // The arrow that brings the controls back is there only while they're put away.
+    for (const def of HUD_BUTTONS) expect(hud.buttonAt(rayAt(camera, hud.buttonMesh(def.id)))).toBe(def.id === 'restore' ? null : def.id);
+  });
+
+  it('when the controls are put away, finds only the arrow that brings them back', () => {
+    const { hud, camera } = setup();
+    hud.setCollapsed(true);
+    expect(hud.collapsed).toBe(true);
+    for (const def of HUD_BUTTONS) expect(hud.buttonAt(rayAt(camera, hud.buttonMesh(def.id)))).toBe(def.id === 'restore' ? 'restore' : null);
+    expect(hud.isShown('forward')).toBe(false);
+    expect(hud.isShown('restore')).toBe(true);
+    hud.setCollapsed(false);
+    expect(hud.buttonAt(rayAt(camera, hud.buttonMesh('forward')))).toBe('forward');
+    expect(hud.isShown('restore')).toBe(false);
   });
 
   it('finds nothing away from the buttons', () => {
@@ -1345,5 +1770,15 @@ describe('room finishes', () => {
     paintSoftShadow(ctx, 128);
     expect(ctx.shadowBlur).toBe(0);
     expect(ctx.calls.some((c) => c.op === 'clearRect')).toBe(true);
+  });
+});
+
+describe('door names from the page behind them', () => {
+  it('takes the page\'s title only when it\'s about what the link said', async () => {
+    const { titleMatches } = await import('../../src/scene/interior');
+    expect(titleMatches('Gear - Alpha', 'Gear')).toBe(true);
+    expect(titleMatches('A webcomic of romance, sarcasm, math, and language', 'Archive')).toBe(false);
+    expect(titleMatches('Comet Ice', 'What If?')).toBe(false);
+    expect(titleMatches('Anything at all', '→')).toBe(true);
   });
 });

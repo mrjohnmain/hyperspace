@@ -19,6 +19,8 @@ function checkDecor(candidate: unknown, source: string): DecorAdapter {
     !positive(adapter?.weight) ? 'a weight above 0' : '',
     !positive(adapter?.radius) ? 'a radius above 0' : '',
     !Array.isArray(adapter?.sizes) || !positive(adapter.sizes[0]) || !(adapter.sizes[1] >= adapter.sizes[0]) ? 'sizes from smallest to largest' : '',
+    !Array.isArray(adapter?.stretch) || !positive(adapter.stretch[0]) || !(adapter.stretch[1] >= adapter.stretch[0]) ? 'a stretch from least to most' : '',
+    !positive(adapter?.height) ? 'a height above 0' : '',
     !Array.isArray(adapter?.places) || !adapter.places.length || adapter.places.some((p) => p !== 'corner' && p !== 'wall') ? "places: 'corner' and/or 'wall'" : '',
     typeof adapter?.build !== 'function' ? 'a build function' : '',
   ].filter(Boolean);

@@ -26,6 +26,11 @@ export interface TreeAdapter {
   readonly trunkRadius: number;
   /** The smallest and largest it grows, as multiples of its full size. */
   readonly sizes: readonly [number, number];
+  /**
+   * The environments it belongs to, by name, for a style that would look out of place elsewhere.
+   * Left out, it grows in any environment that takes every style. See ../environments.
+   */
+  readonly habitats?: readonly string[];
   /** Makes the tree at full size, its trunk's foot at the origin. */
   build(tree: TreeBuilder): void;
 }

@@ -10,6 +10,7 @@ export type PaintContext = Pick<
   | 'fillStyle'
   | 'font'
   | 'textBaseline'
+  | 'textAlign'
   | 'fillRect'
   | 'fillText'
   | 'drawImage'
@@ -180,6 +181,23 @@ function paintText(ctx: PaintContext, item: TextItem): void {
     ctx.beginPath();
     ctx.roundRect(item.x - pad, item.y - size * 0.95, item.width + pad * 2, size * 1.3, item.backgroundRadiusPx ?? 0);
     ctx.fill();
+  }
+  if (item.keycap) {
+    // A key on a keyboard: a rounded cap in the text's own colour, faint inside, firmer at the edge.
+    // Snug, so that keys either side of a "+" don't run into it.
+    const pad = Math.max(3, size * 0.1);
+    const [x, y, w, h] = [item.x - pad, item.y - size * 0.9, item.width + pad * 2, size * 1.2];
+    ctx.save();
+    ctx.globalAlpha = 0.1;
+    ctx.fillStyle = item.color;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, size * 0.22);
+    ctx.fill();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = item.color;
+    ctx.lineWidth = Math.max(1.5, size * 0.07);
+    ctx.stroke();
+    ctx.restore();
   }
   ctx.font = item.font;
   ctx.fillStyle = item.color;

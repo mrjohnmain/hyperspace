@@ -122,6 +122,39 @@ test.describe('landscape', () => {
     expect(pose.x !== 0 || pose.z !== 0).toBe(true);
   });
 
+  test('swaps between the mountains, an island and a city, and remembers the choice', async ({ page }) => {
+    const errors = watchForErrors(page);
+    // Trees would stand in front of the boundary.
+    await page.route('**/config.json', (route) => route.fulfill({ json: { world: { trees: 0 } } }));
+    await openApp(page, STANDARD, { awaitPreviews: false });
+    expect((await state(page)).environment).toBe('mountains');
+    /** A band across the horizon, with the boundary, the ground below it and the sky above, looking out from the clearing. */
+    const view = async () => {
+      await page.evaluate(() => window.__vrb.aim(0.2, 2.1, [60, 1.2, -100]));
+      return page.evaluate(() => window.__vrb.canvasPixels(160, 300, 960, 200));
+    };
+    const looks: Record<string, number[]> = { mountains: await view() };
+    for (const name of ['island', 'city']) {
+      await page.evaluate((n) => window.__vrb.setEnvironment(n), name);
+      await page.waitForFunction(() => !window.__vrb.state().busy);
+      expect((await state(page)).environment).toBe(name);
+      looks[name] = await view();
+    }
+    // The stars stay as they were, so what changes is the land and what rings it. Pixel by pixel, on average:
+    const differ = (a: number[], b: number[]) => a.reduce((sum, v, i) => (i % 4 === 3 ? sum : sum + Math.abs(v - b[i])), 0) / (a.length * 0.75);
+    expect(differ(looks.mountains, looks.island), 'island looks different').toBeGreaterThan(8);
+    expect(differ(looks.mountains, looks.city), 'city looks different').toBeGreaterThan(8);
+    expect(differ(looks.island, looks.city), 'island and city differ').toBeGreaterThan(8);
+    // Where you stood, you still stand.
+    expect((await state(page)).pose).toMatchObject({ x: 0.2, z: 2.1 });
+    await expect(page.evaluate(() => window.__vrb.setEnvironment('mars'))).rejects.toThrow(/no environment/);
+
+    await page.reload();
+    await page.waitForFunction(() => !!window.__vrb);
+    expect((await state(page)).environment, 'remembered on the next visit').toBe('city');
+    expect(errors).toEqual([]);
+  });
+
   test('builds a cabin for every bookmark, joined by paths', async ({ page }) => {
     await openApp(page, STANDARD);
     const s = await state(page);
@@ -140,7 +173,7 @@ test.describe('landscape', () => {
 
   test('shows an error when the bookmark list is unusable', async ({ page }) => {
     await page.route('**/bookmarks.json', (route) => route.fulfill({ json: { not: 'a list' } }));
-    await page.goto('/?debug');
+    await page.goto('/app/?debug');
     await expect(page.locator('body')).toContainText('Could not start');
   });
 
@@ -171,20 +204,18 @@ test.describe('landscape', () => {
     await openApp(page, [{ url: ALPHA }]);
     const before = (await state(page)).pose;
     // Backwards at first, as the podium is just in front of you.
-    await page.keyboard.down('KeyS');
+    await page.keyboard.down('ArrowDown');
     await expect.poll(async () => (await state(page)).pose.z, { timeout: 10_000 }).toBeGreaterThan(before.z + 0.3);
-    await page.keyboard.up('KeyS');
+    await page.keyboard.up('ArrowDown');
     const after = (await state(page)).pose;
     expect(after.x).toBeCloseTo(before.x);
 
-    // Walk straight into the first cabin, at a run.
+    // Walk straight into the first cabin.
     const hut = (await state(page)).huts[0];
-    await page.keyboard.down('ShiftLeft');
-    await page.keyboard.down('KeyW');
-    await expect.poll(async () => (await state(page)).pose.z, { timeout: 15_000 }).toBeLessThan(hut.doorstep.z + 1);
+    await page.keyboard.down('ArrowUp');
+    await expect.poll(async () => (await state(page)).pose.z, { timeout: 20_000 }).toBeLessThan(hut.doorstep.z + 1);
     await page.waitForTimeout(1500);
-    await page.keyboard.up('KeyW');
-    await page.keyboard.up('ShiftLeft');
+    await page.keyboard.up('ArrowUp');
     const stopped = (await state(page)).pose;
     expect(stopped.z, 'stopped by the front wall').toBeGreaterThan(hut.z);
   });
@@ -196,7 +227,8 @@ test.describe('landscape', () => {
     await page.mouse.down();
     await page.mouse.move(700, 300, { steps: 5 });
     await page.mouse.up();
-    expect((await state(page)).pose.yaw).not.toBe(before);
+    // Dragging right pulls the view round to the left, as if taking hold of the scene: yaw grows turning left.
+    expect((await state(page)).pose.yaw).toBeGreaterThan(before);
   });
 });
 
@@ -397,11 +429,35 @@ test.describe('following links', () => {
     await waitIdle(page);
     expect((await state(page)).depth).toBe(1);
     await openRoomDoor(page, (d) => d.label === 'Gear');
-    await page.keyboard.press('KeyH');
+    await page.keyboard.press('KeyV');
     await waitIdle(page);
     const s = await state(page);
     expect(s.location).toEqual({ kind: 'world' });
     expect(s.depth).toBe(0);
+  });
+
+  test('the browser\'s Back steps back within the app instead of leaving it', async ({ page }) => {
+    await openApp(page, STANDARD);
+    const before = new URL(page.url());
+    await openHut(page, 0);
+    expect((await state(page)).depth).toBe(1);
+    // A real click, as Chrome only honours history entries the user has interacted with.
+    const canvas = page.locator('canvas').first();
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.8);
+    await page.goBack();
+    await waitIdle(page);
+    expect(await page.evaluate(() => !!window.__vrb)).toBe(true);
+    const after = new URL(page.url());
+    expect(after.origin + after.pathname + after.search).toBe(before.origin + before.pathname + before.search);
+    const s = await state(page);
+    expect(s.location).toEqual({ kind: 'world' });
+    expect(s.depth).toBe(0);
+    // Again, with nowhere left to go back to: still here.
+    await page.goBack();
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => !!window.__vrb)).toBe(true);
+    expect((await state(page)).depth).toBe(0);
   });
 
   test('crossing between sites changes the scheme', async ({ page }) => {
@@ -806,7 +862,7 @@ test.describe('head-up display', () => {
     await openApp(page, [{ url: ALPHA }]);
     const { x, y } = await hudPoint(page, 'forward');
     await page.mouse.move(x, y);
-    await expect.poll(async () => (await state(page)).message).toBe('Walk forward (W)');
+    await expect.poll(async () => (await state(page)).message).toBe('Walk forward (↑)');
     expect((await state(page)).cursor).toBe('pointer');
   });
 
@@ -832,7 +888,7 @@ test.describe('head-up display', () => {
     expect(x).toBeGreaterThan(800 * 0.6);
     expect(x).toBeLessThan(800);
     await page.mouse.move(x, y);
-    await expect.poll(async () => (await state(page)).message).toBe('Walk forward (W)');
+    await expect.poll(async () => (await state(page)).message).toBe('Walk forward (↑)');
   });
 
   test('losing focus lets go of held buttons', async ({ page }) => {
@@ -1013,8 +1069,9 @@ test.describe('fitting the window', () => {
         const left = Math.min(...bounds.map((b) => b.left));
         const right = Math.max(...bounds.map((b) => b.right));
         expect(right, 'near the right edge').toBeGreaterThan(width * 0.9);
-        expect((right - left) / Math.min(width, height), 'not too wide').toBeLessThan(0.2);
-        expect(Math.max(...bounds.map((b) => b.bottom)) / height, 'not too tall').toBeLessThan(0.6);
+        // A column down the right: narrow, though buttons keep a size a finger can hit on a small window.
+        expect((right - left) / Math.min(width, height), 'not too wide').toBeLessThan(0.26);
+        expect((right - left) / width, 'a narrow column').toBeLessThan(0.3);
       });
     });
   }
@@ -1029,10 +1086,10 @@ test.describe('fitting the window', () => {
 });
 
 test.describe('branding and layout', () => {
-  test('is called Log Inn, with a logo and favicon', async ({ page }) => {
+  test('is called HyperSpace, with a logo and favicon', async ({ page }) => {
     await openApp(page, []);
-    await expect(page).toHaveTitle('Log Inn');
-    await expect(page.locator('#brand')).toHaveText('Log Inn');
+    await expect(page).toHaveTitle('HyperSpace');
+    await expect(page.locator('#brand')).toHaveText('HyperSpace');
     const logo = await page.locator('#brand img').evaluate((img: HTMLImageElement) => ({ loaded: img.naturalWidth > 0, src: img.getAttribute('src') }));
     expect(logo).toEqual({ loaded: true, src: '/logo.svg' });
     const icon = await page.locator('link[rel="icon"]').getAttribute('href');
@@ -1046,10 +1103,11 @@ test.describe('branding and layout', () => {
     const vr = (await page.locator('#VRButton').boundingBox())!;
     expect(brand.x).toBeGreaterThan(1280 / 2);
     expect(brand.y).toBeLessThan(40);
+    // Straight above the compass and everything else, its right edge in line with theirs.
     const hud = await page.evaluate(() => window.__vrb.hudBounds());
-    for (const control of hud) expect(brand.x + brand.width <= control.left || brand.y >= control.bottom).toBe(true);
-    const nearest = Math.min(...hud.map((control) => control.left));
-    expect(nearest - (brand.x + brand.width)).toBeLessThan(40);
+    for (const control of hud) expect(brand.y + brand.height).toBeLessThanOrEqual(control.top + 1);
+    const right = Math.max(...hud.map((control) => control.right));
+    expect(Math.abs(brand.x + brand.width - right)).toBeLessThan(12);
     expect(help.y + help.height).toBeGreaterThan(720 - 40);
     expect(help.x + help.width).toBeLessThanOrEqual(vr.x);
     expect(vr.x + vr.width).toBeLessThanOrEqual(1280);
@@ -1280,7 +1338,7 @@ test.describe('the bookmark editor', () => {
     await openApp(page, STANDARD);
     await openHut(page, 0);
     const before = await state(page);
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await expect(panel(page)).toBeVisible();
     await manage(page);
     await expect(page.locator('#add-site-address'), 'the N that opened it stays out').toHaveValue('');
@@ -1327,7 +1385,7 @@ test.describe('the bookmark editor', () => {
     await openApp(page, [{ url: ALPHA }]);
     const { x, y } = await hudPoint(page, 'bookmarks');
     await page.mouse.move(x, y);
-    await expect.poll(async () => (await state(page)).message).toBe('Bookmarks (N)');
+    await expect.poll(async () => (await state(page)).message).toBe('Bookmarks (B)');
     await page.mouse.down();
     await page.mouse.up();
     await expect(panel(page)).toBeVisible();
@@ -1360,9 +1418,9 @@ test.describe('the bookmark editor', () => {
     await page.getByRole('button', { name: 'Close' }).click();
     await expect(panel(page)).toBeHidden();
     const before = (await state(page)).pose;
-    await page.keyboard.down('KeyW');
+    await page.keyboard.down('ArrowUp');
     await expect.poll(async () => (await state(page)).pose.z, { timeout: 10_000 }).toBeLessThan(before.z - 0.1);
-    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ArrowUp');
   });
 
   test('a site can be added from inside a building, without disturbing it', async ({ page }) => {
@@ -1419,15 +1477,32 @@ test.describe('a larger village', () => {
 test.describe('page-level hardening', () => {
   test('the built page carries a CSP', async ({ page }) => {
     await page.route('**/bookmarks.json', (route) => route.fulfill({ json: [] }));
-    await page.goto('/');
+    await page.goto('/app/');
     const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
     expect(csp).toContain("script-src 'self'");
     expect(csp).toContain("connect-src 'self'");
   });
 
+  test('the app is at /app/, among the landing, about and contact pages', async ({ page, request }) => {
+    for (const path of ['/', '/about/', '/contact/']) {
+      const response = await request.get(path);
+      expect(response.status()).toBe(200);
+      const csp = response.headers()['content-security-policy'];
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).not.toContain('blob:');
+    }
+    const redirect = await request.get('/app?debug', { maxRedirects: 0 });
+    expect(redirect.status()).toBe(301);
+    expect(redirect.headers()['location']).toBe('/app/?debug');
+    await page.route('**/bookmarks.json', (route) => route.fulfill({ json: [] }));
+    await page.goto('/app');
+    expect(new URL(page.url()).pathname).toBe('/app/');
+    await page.waitForSelector('canvas');
+  });
+
   test('the debug surface is off by default', async ({ page }) => {
     await page.route('**/bookmarks.json', (route) => route.fulfill({ json: [] }));
-    await page.goto('/');
+    await page.goto('/app/');
     await page.waitForSelector('canvas');
     expect(await page.evaluate(() => typeof window.__vrb)).toBe('undefined');
   });
@@ -1580,7 +1655,7 @@ test.describe('door titles and the cache', () => {
     await openHut(page, 0);
     await expect.poll(async () => (await state(page)).linkDoors.map((d: any) => d.title).join('|'), { timeout: 15_000 }).toContain('Gear');
     await page.waitForTimeout(500);
-    await page.keyboard.press('KeyH');
+    await page.keyboard.press('KeyV');
     await waitIdle(page);
     const calls = proxyCalls(page);
     await openHut(page, 0);
@@ -1649,9 +1724,9 @@ test.describe('the search podium', () => {
 
   test('walking into it goes around it, on to what\'s beyond', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
-    await page.keyboard.down('KeyW');
+    await page.keyboard.down('ArrowUp');
     await expect.poll(async () => (await state(page)).pose.z, { timeout: 15_000 }).toBeLessThan(-1);
-    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ArrowUp');
   });
 
   test('a search puts up a cabin of results, which you can enter and leave by', async ({ page }) => {
@@ -1746,7 +1821,7 @@ test.describe('the search podium', () => {
     await typeSearch(page, 'bread');
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await state(page)).search.cabin?.title, { timeout: 15_000 }).toBe('Search: bread');
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await page.getByRole('button', { name: 'Manage' }).click();
     await page.locator('#add-site-address').fill(BETA);
     await page.locator('#add-site-address').press('Enter');
@@ -1765,7 +1840,7 @@ test.describe('turning and stepping sideways', () => {
     return state(page);
   };
 
-  for (const [left, right] of [['ArrowLeft', 'ArrowRight'], ['KeyA', 'KeyD']]) {
+  for (const [left, right] of [['ArrowLeft', 'ArrowRight']]) {
     test(`${left} and ${right} turn, and stay put`, async ({ page }) => {
       await openApp(page, [{ url: ALPHA }]);
       const before = await state(page);
@@ -1805,9 +1880,9 @@ test.describe('the speed slider', () => {
   const walkRate = async (page: Page) => {
     const start = (await state(page)).pose;
     const startTime = Date.now();
-    await page.keyboard.down('KeyS');
+    await page.keyboard.down('ArrowDown');
     await page.waitForTimeout(1000);
-    await page.keyboard.up('KeyS');
+    await page.keyboard.up('ArrowDown');
     const end = (await state(page)).pose;
     return Math.hypot(end.x - start.x, end.z - start.z) / ((Date.now() - startTime) / 1000);
   };
@@ -1883,7 +1958,7 @@ test.describe('movement always stops', () => {
   /** Starts walking, and checks it has begun. */
   const startWalking = async (page: Page) => {
     const before = (await state(page)).pose;
-    await page.keyboard.down('KeyS');
+    await page.keyboard.down('ArrowDown');
     await expect.poll(async () => (await state(page)).pose.z, { timeout: 10_000 }).toBeGreaterThan(before.z + 0.05);
   };
   const expectStopped = async (page: Page) => {
@@ -1893,7 +1968,7 @@ test.describe('movement always stops', () => {
     expect((await state(page)).pose).toEqual(at);
   };
   /** Lifts the real key, so that it can't leak out of a test. */
-  const lift = (page: Page) => page.keyboard.up('KeyS');
+  const lift = (page: Page) => page.keyboard.up('ArrowDown');
 
   test('on releasing the key', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
@@ -1942,7 +2017,7 @@ test.describe('movement always stops', () => {
     await startWalking(page);
     await page.evaluate(() => {
       window.dispatchEvent(new Event('blur'));
-      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', repeat: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowDown', repeat: true }));
     });
     await expectStopped(page);
     await lift(page);
@@ -1951,7 +2026,7 @@ test.describe('movement always stops', () => {
   test('a shortcut isn\'t taken for a key press', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
     await page.evaluate(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyN', metaKey: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', metaKey: true }));
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', metaKey: true }));
     });
     const s = await state(page);
@@ -1972,7 +2047,7 @@ test.describe('movement always stops', () => {
     await page.mouse.up();
   });
 
-  test('a missed release of Shift doesn\'t leave you running', async ({ page }) => {
+  test('a missed release of Shift doesn\'t leave it held', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
     await page.keyboard.down('ShiftLeft');
     expect((await state(page)).heldKeys).toEqual(['ShiftLeft']);
@@ -1984,7 +2059,7 @@ test.describe('movement always stops', () => {
 
 test.describe('the package', () => {
   test('the proxy is served from the same address as the site', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/app/');
     const answer = await page.evaluate(async (target) => {
       const response = await fetch(`/api/fetch?url=${encodeURIComponent(target)}`);
       return { ok: response.ok, text: await response.text() };
@@ -2051,11 +2126,9 @@ test.describe('in a room', () => {
     await openApp(page, STANDARD);
     await openHut(page, 0);
     const before = await state(page);
-    await page.keyboard.down('ShiftLeft');
-    await page.keyboard.down('KeyW');
-    await expect.poll(async () => (await state(page)).pose.z, { timeout: 15_000 }).toBeLessThan(-1);
-    await page.keyboard.up('KeyW');
-    await page.keyboard.up('ShiftLeft');
+    await page.keyboard.down('ArrowUp');
+    await expect.poll(async () => (await state(page)).pose.z, { timeout: 20_000 }).toBeLessThan(-1);
+    await page.keyboard.up('ArrowUp');
     expect(before.pose.z).toBeGreaterThan(0);
   });
 
@@ -2090,7 +2163,9 @@ test.describe('hidden doors', () => {
       const dx = h.doorstep.x - h.x;
       const dz = h.doorstep.z - h.z;
       const length = Math.hypot(dx, dz);
-      const at = { x: h.doorstep.x + (dx / length) * 40, z: h.doorstep.z + (dz / length) * 40 };
+      // Straight out from the door would put the podium in the way: a few metres to one side, it's in plain sight.
+      const side = { x: -dz / length, z: dx / length };
+      const at = { x: h.doorstep.x + (dx / length) * 40 + side.x * 5, z: h.doorstep.z + (dz / length) * 40 + side.z * 5 };
       window.__vrb.aim(at.x, at.z, [h.doorstep.x - (dx / length) * 1.4, 1.15, h.doorstep.z - (dz / length) * 1.4]);
       return Math.hypot(at.x - h.x, at.z - h.z);
     }, hut);
@@ -2235,7 +2310,7 @@ test.describe('the return button', () => {
   test('O does the same', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
     await page.evaluate(() => window.__vrb.aim(30, 30, [0, 2, 0]));
-    await page.keyboard.press('KeyO');
+    await page.keyboard.press('KeyH');
     await waitIdle(page);
     await start(page);
   });
@@ -2390,7 +2465,7 @@ test.describe('breadcrumbs', () => {
 test.describe('links to ignore', () => {
   const panel = (page: Page) => page.locator('#bookmarks');
   const manage = async (page: Page) => {
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await panel(page).getByRole('button', { name: 'Manage' }).click();
   };
   const addRule = async (page: Page, fragment: string, site = '') => {
@@ -2481,7 +2556,7 @@ test.describe('the bookmarks panel', () => {
 
   test('pressing outside closes it, and does nothing else', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await expect(panel(page)).toBeVisible();
     const before = await state(page);
     await page.mouse.click(120, 400);
@@ -2504,14 +2579,14 @@ test.describe('the bookmarks panel', () => {
 
   test('pressing inside leaves it open', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await panel(page).locator('h2').click();
     await expect(panel(page)).toBeVisible();
   });
 
   test('keeps Manage and Close in view as the list scrolls', async ({ page }) => {
     await openApp(page, MANY, { awaitPreviews: false });
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     const box = (await panel(page).boundingBox())!;
     await panel(page).evaluate((el) => {
       el.scrollTop = 400;
@@ -2532,7 +2607,7 @@ test.describe('the bookmarks panel', () => {
 
   test('has no link to the podium', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await expect(panel(page).getByRole('button', { name: /podium/ })).toHaveCount(0);
   });
 
@@ -2542,7 +2617,7 @@ test.describe('the bookmarks panel', () => {
     const before = (await state(page)).huts;
     expect(distance(before[0])).toBeLessThan(distance(before[1]));
     expect(distance(before[1])).toBeLessThan(distance(before[2]));
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await panel(page).getByRole('button', { name: 'Manage' }).click();
     await page.getByRole('button', { name: /^Move Third up/ }).click();
     await page.keyboard.press('Escape');
@@ -2553,10 +2628,10 @@ test.describe('the bookmarks panel', () => {
 
   test('says what the order means, when managing', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
-    await page.keyboard.press('KeyN');
-    await expect(panel(page).locator('.hint')).toBeHidden();
+    await page.keyboard.press('KeyB');
+    await expect(panel(page).locator('.hint').filter({ hasText: 'nearer the start' })).toBeHidden();
     await panel(page).getByRole('button', { name: 'Manage' }).click();
-    await expect(panel(page).locator('.hint')).toContainText('nearer the start');
+    await expect(panel(page).locator('.hint').filter({ hasText: 'nearer the start' })).toBeVisible();
   });
 });
 
@@ -2568,11 +2643,11 @@ test.describe('walking pace', () => {
     await expect.poll(async () => (await state(page)).speed).toBeGreaterThan(3.5);
     const hut = (await state(page)).huts[0];
     await page.evaluate((h) => window.__vrb.aim(h.doorstep.x, h.doorstep.z + 6, [h.x, 1.6, h.z]), hut);
-    await page.keyboard.down('ShiftLeft');
-    await page.keyboard.down('KeyW');
-    await page.waitForTimeout(1500);
-    await page.keyboard.up('KeyW');
-    await page.keyboard.up('ShiftLeft');
+    await page.keyboard.down('ArrowUp');
+    // At four times normal, it's at the door within the second.
+    await expect.poll(async () => (await state(page)).pose.z, { timeout: 5_000 }).toBeLessThan(hut.doorstep.z + 1);
+    await page.waitForTimeout(500);
+    await page.keyboard.up('ArrowUp');
     expect((await state(page)).pose.z, 'stopped by the front wall').toBeGreaterThan(hut.z);
   });
 });
@@ -2626,8 +2701,9 @@ test.describe('the welcome', () => {
   const splash = (page: Page) => page.locator('#splash');
   const open = async (page: Page) => {
     await page.route('**/bookmarks.json', (route) => route.fulfill({ json: [{ url: ALPHA }] }));
-    await page.goto('/?debug&splash');
-    await page.waitForFunction(() => !!window.__vrb);
+    await page.goto('/app/?debug&splash');
+    // Ready, as openApp waits for: the cabin dressed, and nothing in hand that holds movement back.
+    await page.waitForFunction(() => !!window.__vrb && window.__vrb.state().previewsDone >= 1 && !window.__vrb.state().busy);
   };
 
   test('greets a first visit, over everything, and nothing moves behind it', async ({ page }) => {
@@ -2635,14 +2711,14 @@ test.describe('the welcome', () => {
     await expect(splash(page)).toBeVisible();
     await expect(splash(page)).toContainText('web browser you walk through');
     const before = await state(page);
-    await page.keyboard.down('KeyW');
+    await page.keyboard.down('ArrowUp');
     await page.waitForTimeout(400);
-    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ArrowUp');
     // A click on the backdrop neither closes it nor reaches the scene.
     await page.mouse.click(30, 30);
-    await page.keyboard.down('KeyW');
+    await page.keyboard.down('ArrowUp');
     await page.waitForTimeout(400);
-    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ArrowUp');
     const after = await state(page);
     expect(after.splashOpen).toBe(true);
     expect([after.pose.x, after.pose.z]).toEqual([before.pose.x, before.pose.z]);
@@ -2653,9 +2729,9 @@ test.describe('the welcome', () => {
     await page.getByRole('button', { name: 'Start exploring' }).click();
     await expect(splash(page)).toBeHidden();
     const before = await state(page);
-    await page.keyboard.down('KeyW');
+    await page.keyboard.down('ArrowUp');
     await page.waitForTimeout(400);
-    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ArrowUp');
     expect((await state(page)).pose.z).not.toBeCloseTo(before.pose.z);
   });
 
@@ -2690,7 +2766,7 @@ test.describe('the turning sky', () => {
 
 test.describe('accounts', () => {
   /** Stands in for a server with sign-in set up, answering for the account endpoints. */
-  async function withAccount(page: Page, user: { name: string; email: string } | null, saved: unknown[] | null) {
+  async function withAccount(page: Page, user: { name: string; email: string } | null, saved: unknown[] | null, initialState: Record<string, unknown> = {}) {
     const puts: unknown[] = [];
     const signOuts: string[] = [];
     await page.route('**/api/me', (route) => route.fulfill({ json: { authRequired: true, user } }));
@@ -2705,12 +2781,24 @@ test.describe('accounts', () => {
       signOuts.push(route.request().method());
       return route.fulfill({ status: 204 });
     });
-    return { puts, signOuts };
+    // Where you left off, kept with the account: PUT saves the names given, null forgetting one.
+    const kept: Record<string, unknown> = { ...initialState };
+    await page.route('**/api/state', async (route) => {
+      if (route.request().method() === 'PUT') {
+        for (const [name, value] of Object.entries(JSON.parse(route.request().postData() ?? '{}'))) {
+          if (value === null) delete kept[name];
+          else kept[name] = value;
+        }
+        return route.fulfill({ json: { ok: true } });
+      }
+      return route.fulfill({ json: { state: kept } });
+    });
+    return { puts, signOuts, kept };
   }
 
   test('asks people to sign in first, and shows nothing else', async ({ page }) => {
     await withAccount(page, null, null);
-    await page.goto('/?signin=denied');
+    await page.goto('/app/?signin=denied');
     await expect(page.getByRole('link', { name: 'Sign in with Google' })).toHaveAttribute('href', '/auth/login');
     await expect(page.getByRole('alert')).toContainText('isn’t allowed');
     await expect(page.locator('canvas')).toHaveCount(0);
@@ -2721,8 +2809,13 @@ test.describe('accounts', () => {
     const { puts } = await withAccount(page, { name: 'Ada', email: 'ada@x.test' }, [{ url: BETA, title: 'Beta from my account' }]);
     await openApp(page, [{ url: ALPHA }]);
     expect((await state(page)).huts).toHaveLength(1);
-    await page.keyboard.press('KeyN');
-    await expect(page.locator('#bookmarks .account')).toContainText('Signed in as Ada');
+    // Who's signed in is in the settings, from the cog.
+    await clickHud(page, 'settings');
+    await expect(page.locator('#settings .account')).toContainText('Signed in as Ada');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#settings')).toBeHidden();
+    await page.keyboard.press('KeyB');
+    await expect(page.locator('#bookmarks [role="tab"]')).toHaveCount(0);
     await page.getByRole('button', { name: 'Manage' }).click();
     await page.locator('#add-site-address').fill(`${FIXTURES}/long/index.html`);
     await page.locator('#add-site-submit').click();
@@ -2741,7 +2834,7 @@ test.describe('accounts', () => {
     expect((puts[0] as { url: string }[]).map((b) => b.url)).toEqual(NEW_ACCOUNT);
     expect((await state(page)).huts).toHaveLength(4);
     // Removable like any other.
-    await page.keyboard.press('KeyN');
+    await page.keyboard.press('KeyB');
     await page.getByRole('button', { name: 'Manage' }).click();
     await page.getByRole('button', { name: 'Remove NASA', exact: true }).click();
     await page.getByRole('button', { name: 'Yes, remove NASA', exact: true }).click();
@@ -2756,10 +2849,40 @@ test.describe('accounts', () => {
     expect((puts[0] as { url: string }[]).map((b) => b.url)).toEqual([...NEW_ACCOUNT, ALPHA]);
   });
 
-  test('signs out from the bookmarks panel', async ({ page }) => {
+  test('puts you back where you were from the account, not the browser, and saves where you go to it', async ({ page }) => {
+    // Another browser, as far as this one knows: nothing of its own kept.
+    await page.addInitScript(() => localStorage.clear());
+    const session = { history: [{ location: { kind: 'world' } }], pose: { x: 6, z: 5, yaw: 1 }, pitch: 0, searchText: 'from the account' };
+    const { kept } = await withAccount(page, { name: 'Ada', email: 'ada@x.test' }, [], { session, splash: 'hidden' });
+    await openApp(page, []);
+    await expect.poll(async () => (await state(page)).busy, { timeout: 20_000 }).toBe(false);
+    const arrived = await state(page);
+    expect(arrived.pose.x).toBeCloseTo(6);
+    expect(arrived.pose.z).toBeCloseTo(5);
+    expect(arrived.pose.yaw).toBeCloseTo(1);
+    // The welcome stays away, as the account says.
+    await expect(page.locator('#splash')).toBeHidden();
+
+    await page.evaluate(() => window.__vrb.aim(-4, 7, [-8, 1.6, 9]));
+    const moved = await state(page);
+    // Saved to the account within a few seconds, and not to this browser.
+    await expect.poll(() => (kept.session as { pose?: { x: number } } | undefined)?.pose?.x, { timeout: 15_000 }).toBeCloseTo(moved.pose.x);
+    expect(await page.evaluate(() => localStorage.getItem('vr-browser.session'))).toBeNull();
+
+    await page.reload();
+    await page.waitForFunction(() => !!window.__vrb);
+    await expect.poll(async () => (await state(page)).busy, { timeout: 20_000 }).toBe(false);
+    const after = await state(page);
+    expect(after.pose.x).toBeCloseTo(moved.pose.x);
+    expect(after.pose.z).toBeCloseTo(moved.pose.z);
+    expect(after.pose.yaw).toBeCloseTo(moved.pose.yaw);
+  });
+
+  test('signs out from the settings\' Profile tab, behind the cog', async ({ page }) => {
     const { signOuts } = await withAccount(page, { name: 'Ada', email: 'ada@x.test' }, []);
     await openApp(page, []);
-    await page.keyboard.press('KeyN');
+    await clickHud(page, 'settings');
+    await page.getByRole('tab', { name: 'Profile' }).click();
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect.poll(() => signOuts).toEqual(['POST']);
   });
@@ -2780,10 +2903,249 @@ test.describe('room decorations', () => {
     const out = againstSide ? { x: -Math.sign(spot.x), z: 0 } : { x: 0, z: -Math.sign(spot.z) };
     const from: [number, number] = [spot.x + out.x * 2, spot.z + out.z * 2];
     await page.evaluate(([x, z, tx, tz]) => window.__vrb.aim(x, z, [tx, 1.2, tz]), [...from, spot.x, spot.z]);
-    await page.keyboard.down('KeyW');
+    await page.keyboard.down('ArrowUp');
     await page.waitForTimeout(1500);
-    await page.keyboard.up('KeyW');
+    await page.keyboard.up('ArrowUp');
     const { pose } = await state(page);
     expect(Math.hypot(pose.x - spot.x, pose.z - spot.z)).toBeGreaterThan(spot.radius + 0.3);
+  });
+});
+
+test.describe('lists, menus and tables', () => {
+  const GALLERY = `${FIXTURES}/tags/index.html`;
+
+  test('a list of links is a board of hatches, and a hatch opens onto its page', async ({ page }) => {
+    await openApp(page, [{ url: GALLERY }]);
+    await openHut(page, 0);
+    const { hatches } = await state(page);
+    expect(hatches.map((h: { label: string }) => h.label)).toEqual(expect.arrayContaining(['Mountains', 'Moors', 'Day hikes']));
+    const mountains = hatches.find((h: { label: string }) => h.label === 'Mountains');
+    // Square on, from a couple of metres out.
+    await page.evaluate((h) => {
+      const [nx, nz] = [Math.sin(h.rotationY), Math.cos(h.rotationY)];
+      window.__vrb.aim(h.x + nx * 2, h.z + nz * 2, [h.x, h.y, h.z]);
+    }, mountains);
+    await expect.poll(async () => (await state(page)).hovered).toContain('Mountains');
+    await activateAndSettle(page);
+    await waitIdle(page);
+    expect((await state(page)).location).toMatchObject({ kind: 'site', url: expect.stringContaining('/tags/topic-1.html') });
+  });
+
+  test('tables hang on boards of their own, sized to them, and carry on with their headings', async ({ page }) => {
+    await openApp(page, [{ url: GALLERY }]);
+    await openHut(page, 0);
+    const posters = (await state(page)).room.posters as { text: string; widthM: number }[];
+    const rainfall = posters.find((p) => p.text.startsWith('Rainfall'))!;
+    // Every word whole: no "Regi on" or "Nort h".
+    expect(rainfall.text).toContain('Region');
+    expect(rainfall.text).toContain('North');
+    // A section isn't parted between rooms: the long table, on two boards, opens the next room if this one is full.
+    let elements = posters.filter((p) => p.text.startsWith('Elements'));
+    if (!elements.length) {
+      await openRoomDoor(page, (d) => d.kind === 'next');
+      elements = ((await state(page)).room.posters as { text: string }[]).filter((p) => p.text.startsWith('Elements')) as typeof elements;
+    }
+    expect(elements.length).toBeGreaterThan(1);
+    expect(elements[0].text).toMatch(/^Elements Name Number State/);
+    expect(elements[1].text).toMatch(/^Elements\s+\(continued\)/);
+  });
+
+  test('a glossary, questions and a captioned picture read as what they are', async ({ page }) => {
+    await openApp(page, [{ url: GALLERY }]);
+    await openHut(page, 0);
+    const model = await page.evaluate((url) => window.__vrb.siteModel(url), GALLERY);
+    const kinds = model.blocks.map((b: { kind: string }) => b.kind);
+    expect(kinds.filter((k: string) => k === 'definitions')).toHaveLength(3);
+    expect(model.blocks.find((b: { kind: string; caption?: unknown }) => b.kind === 'image' && b.caption)).toBeDefined();
+    expect(kinds.filter((k: string) => k === 'links').length).toBeGreaterThanOrEqual(5);
+  });
+});
+
+test.describe('sites that turn HyperSpace away', () => {
+  const REFUSES = `${FIXTURES}/refuses`;
+
+  test('get no cabin, and are marked in the bookmarks list, with a note saying why', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }, { url: REFUSES, title: 'The Shop' }]);
+    await expect.poll(async () => (await state(page)).huts.map((h: { hidden: boolean }) => h.hidden)).toEqual([false, true]);
+    // Nothing of it can be opened, and the other cabin stands where it would have anyway.
+    const { huts } = await state(page);
+    await page.evaluate((h) => {
+      const dx = h.x - h.doorstep.x;
+      const dz = h.z - h.doorstep.z;
+      const l = Math.hypot(dx, dz);
+      window.__vrb.aim(h.doorstep.x, h.doorstep.z, [h.doorstep.x + (dx / l) * 1.4, 1.15, h.doorstep.z + (dz / l) * 1.4]);
+    }, huts[1]);
+    await page.waitForTimeout(300);
+    expect((await state(page)).hovered ?? '').not.toContain('The Shop');
+    await page.keyboard.press('KeyB');
+    const row = page.locator('#bookmarks li', { hasText: 'The Shop' });
+    await expect(row.locator('strong')).toHaveText('The Shop *');
+    await expect(row).toContainText('turns HyperSpace away (403 Forbidden), so it has no cabin');
+    await expect(row.getByRole('button', { name: 'Move to The Shop' })).toBeDisabled();
+    await expect(page.locator('#bookmarks li', { hasText: 'Alpha' }).getByRole('button', { name: /Move to/ })).toBeEnabled();
+  });
+
+  test('stay away on the next visit from the start, without being asked again', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }, { url: REFUSES, title: 'The Shop' }]);
+    await expect.poll(async () => (await state(page)).huts[1].hidden).toBe(true);
+    const asked: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes(encodeURIComponent('/refuses'))) asked.push(request.url());
+    });
+    await page.reload();
+    await page.waitForFunction(() => !!window.__vrb);
+    expect((await state(page)).huts[1].hidden).toBe(true);
+    await page.waitForTimeout(1500);
+    expect(asked).toEqual([]);
+  });
+
+  test('come back when titles and logos are refreshed, to be tried again', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }, { url: REFUSES, title: 'The Shop' }]);
+    await expect.poll(async () => (await state(page)).huts[1].hidden).toBe(true);
+    expect(await page.evaluate(() => localStorage.getItem('vr-browser.blocked-sites'))).toContain('/refuses');
+    await page.keyboard.press('KeyB');
+    await page.getByRole('button', { name: 'Manage' }).click();
+    await page.getByRole('button', { name: 'Refresh titles and logos' }).click();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('vr-browser.blocked-sites'))).not.toContain('/refuses');
+  });
+});
+
+test.describe('tree density', () => {
+  test('from none at all to dense, remembered in this browser without an account', async ({ page }) => {
+    await openApp(page, STANDARD);
+    const middle = (await state(page)).trees.length;
+    await page.evaluate(() => window.__vrb.setTreeDensity(0));
+    await expect.poll(async () => (await state(page)).trees.length).toBe(0);
+    await page.evaluate(() => window.__vrb.setTreeDensity(4));
+    await expect.poll(async () => (await state(page)).trees.length).toBeGreaterThan(middle * 2);
+    await page.reload();
+    await page.waitForFunction(() => !!window.__vrb);
+    expect((await state(page)).treeDensity).toBe(4);
+    await expect(page.evaluate(() => window.__vrb.setTreeDensity(7))).rejects.toThrow(/0 to 4/);
+  });
+});
+
+test.describe('hiding the HUD', () => {
+  test('puts the controls away, leaving a small arrow at the top right to bring them back; U does the same', async ({ page }) => {
+    await openApp(page, STANDARD);
+    await clickHud(page, 'hide');
+    let s = await state(page);
+    expect(s.hudHidden).toBe(true);
+    expect(s.hudShown.forward).toBe(false);
+    expect(s.hudShown.restore).toBe(true);
+    await expect(page.locator('#brand')).toBeHidden();
+    // The arrow is in the top-right corner.
+    const { x, y } = await hudPoint(page, 'restore');
+    const size = page.viewportSize()!;
+    expect(x).toBeGreaterThan(size.width * 0.85);
+    expect(y).toBeLessThan(size.height * 0.15);
+    // Once it has dropped into place.
+    await page.waitForTimeout(500);
+    await clickHud(page, 'restore');
+    s = await state(page);
+    expect(s.hudHidden).toBe(false);
+    expect(s.hudShown.forward).toBe(true);
+    expect(s.hudShown.restore).toBe(false);
+    await expect(page.locator('#brand')).toBeVisible();
+    // The keyboard can still walk and so on while it's away; U brings it back.
+    await page.keyboard.press('KeyU');
+    expect((await state(page)).hudHidden).toBe(true);
+    await page.keyboard.press('KeyU');
+    expect((await state(page)).hudHidden).toBe(false);
+  });
+});
+
+test.describe('other villages', () => {
+  const FEED = `${FIXTURES}/feed/rss.xml`;
+
+  test('with no feeds or friends, there is no Places button, and J does nothing', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }]);
+    const before = await state(page);
+    expect(before.hudShown.places).toBe(false);
+    expect(before.hudShown.settings).toBe(true);
+    await page.keyboard.press('KeyP');
+    expect((await state(page)).placesOpen).toBe(false);
+  });
+
+  test('the cog opens the settings: the landscape, friends and feeds', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }]);
+    await clickHud(page, 'settings');
+    await expect(page.locator('#settings')).toBeVisible();
+    for (const name of ['Landscape', 'Friends', 'Feeds']) await expect(page.getByRole('tab', { name })).toBeVisible();
+    // Choosing a landscape moves the village there.
+    await page.getByRole('radio', { name: 'Island' }).check();
+    await expect.poll(async () => (await state(page)).environment).toBe('island');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#settings')).toBeHidden();
+    // The comma key opens it too.
+    await page.keyboard.press('KeyS');
+    await expect(page.locator('#settings')).toBeVisible();
+  });
+
+  test('the cabins can stand in a wheel instead, chosen in the settings and remembered', async ({ page }) => {
+    await openApp(page, STANDARD);
+    await clickHud(page, 'settings');
+    await page.getByRole('tab', { name: 'Landscape' }).click();
+    await page.locator('#layout-wheel').check();
+    await expect.poll(async () => (await state(page)).layout).toBe('wheel');
+    // Once the world has been rebuilt round you, every cabin is as far from the middle as the next.
+    const spread = async () => {
+      const radii = ((await state(page)).huts as { x: number; z: number }[]).map((h) => Math.hypot(h.x, h.z));
+      return Math.max(...radii) - Math.min(...radii);
+    };
+    await expect.poll(spread, { timeout: 15_000 }).toBeLessThan(0.01);
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await page.waitForFunction(() => !!window.__vrb);
+    expect((await state(page)).layout).toBe('wheel');
+  });
+
+  test("a feed's cabins wear its site's logo, each with its own title", async ({ page }) => {
+    await page.addInitScript((url) => localStorage.setItem('vr-browser.feeds', JSON.stringify([{ url, title: 'Alpha news' }])), FEED);
+    await openApp(page, [{ url: BETA }]);
+    await expect.poll(async () => (await state(page)).places.length, { timeout: 30_000 }).toBe(2);
+    // Every door shows the app's own logo until it has something better, so wait for that.
+    const appLogo = '/logo.svg';
+    const feedDoor = async () => (await page.evaluate(() => window.__vrb.doorPictures())).find((d) => d.title.startsWith('New boots are in'));
+    await expect.poll(async () => (await feedDoor())?.pictureSrc ?? appLogo, { timeout: 30_000 }).not.toBe(appLogo);
+    // And its own title, not the site's.
+    expect((await feedDoor())!.title).toMatch(/^New boots are in/);
+  });
+
+  test("a feed is a village of its own, signposted from yours, and the fingerpost or Places takes you there", async ({ page }) => {
+    await page.addInitScript((url) => localStorage.setItem('vr-browser.feeds', JSON.stringify([{ url, title: 'Alpha news' }])), FEED);
+    await openApp(page, [{ url: ALPHA }]);
+    await expect.poll(async () => (await state(page)).places.length, { timeout: 30_000 }).toBe(2);
+    const { places, signs, huts } = await state(page);
+    expect(places[1]).toMatchObject({ kind: 'feed', title: 'Alpha Outfitters News', cabins: 3 });
+    // Your own cabin keeps its place; the feed's items follow it.
+    expect(huts).toHaveLength(4);
+    expect(signs.map((s: any) => s.label)).toContain('Jump to Alpha Outfitters News');
+
+    // The Places button lists where there is to go, and goes there.
+    await waitIdle(page);
+    await clickHud(page, 'places');
+    await expect(page.locator('#places')).toBeVisible();
+    await expect(page.locator('#places li')).toHaveCount(2);
+    await page.getByRole('button', { name: 'Go to Alpha Outfitters News' }).click();
+    await waitIdle(page);
+    let pose = (await state(page)).pose;
+    expect(Math.hypot(pose.x - places[1].centre.x, pose.z - places[1].centre.z)).toBeLessThan(1);
+    // J opens it too; Escape closes it, and going home goes home.
+    await page.keyboard.press('KeyP');
+    await expect(page.locator('#places')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#places')).toBeHidden();
+    await page.keyboard.press('KeyP');
+    await page.getByRole('button', { name: 'Go to Your cabins' }).click();
+    await waitIdle(page);
+    pose = (await state(page)).pose;
+    expect(Math.hypot(pose.x, pose.z)).toBeLessThan(15);
+
+    // A feed's cabin opens its article.
+    const feedHut = (await state(page)).huts.findIndex((h: any) => h.title === 'New boots are in');
+    expect(feedHut).toBeGreaterThan(0);
+    await openHut(page, feedHut);
+    expect((await state(page)).location).toMatchObject({ kind: 'site', url: `${FIXTURES}/alpha/gear.html` });
   });
 });

@@ -23,7 +23,7 @@ describe('parseConfig', () => {
     const { config: read, problems } = parseConfig({ hud: { compass: 'no' }, movement: { walkSpeed: null }, app: { name: '  ' } });
     expect(read.hud.compass).toBe(true);
     expect(read.movement.walkSpeed).toBe(DEFAULT_CONFIG.movement.walkSpeed);
-    expect(read.app.name).toBe('Log Inn');
+    expect(read.app.name).toBe('HyperSpace');
     expect(problems).toEqual(['app.name should be a string', 'movement.walkSpeed should be a number', 'hud.compass should be a boolean']);
   });
 

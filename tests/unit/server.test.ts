@@ -38,6 +38,13 @@ describe('the packaged server', () => {
     mkdirSync(join(root, 'assets'), { recursive: true });
     mkdirSync(join(root, 'empty'));
     writeFileSync(join(root, 'index.html'), '<title>Home</title>');
+    for (const page of ['app', 'about', 'contact']) {
+      mkdirSync(join(root, page));
+      writeFileSync(join(root, page, 'index.html'), `<title>${page}</title>`);
+    }
+    writeFileSync(join(root, '.env'), 'SECRET=1');
+    mkdirSync(join(root, '.git'));
+    writeFileSync(join(root, '.git', 'config'), 'secret');
     writeFileSync(join(root, 'assets', 'app-abc.js'), 'console.log(1)');
     writeFileSync(join(root, 'logo.svg'), '<svg/>');
     writeFileSync(join(root, 'data.unknownext'), 'x');
@@ -57,11 +64,54 @@ describe('the packaged server', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('serves the app at its root', async () => {
+  it('serves the landing page at its root', async () => {
     const res = await fetch(`${app.url}/`);
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/html');
     expect(await res.text()).toBe('<title>Home</title>');
+  });
+  it.each([
+    ['/app/', 'app'],
+    ['/about/', 'about'],
+    ['/contact/', 'contact'],
+    ['/app/index.html', 'app'],
+  ])('serves the page %s', async (path, title) => {
+    const res = await fetch(app.url + path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/html');
+    expect(await res.text()).toBe(`<title>${title}</title>`);
+  });
+  it.each([
+    ['/app', '/app/'],
+    ['/about', '/about/'],
+    ['/contact', '/contact/'],
+    ['/app?debug&splash', '/app/?debug&splash'],
+  ])('sends %s on to %s, so the page\'s relative addresses work', async (path, location) => {
+    const res = await fetch(app.url + path, { redirect: 'manual' });
+    expect(res.status).toBe(301);
+    expect(res.headers.get('location')).toBe(location);
+  });
+  it('gives the app its own policy, and the plain pages a strict one', async () => {
+    const appPolicy = (await fetch(`${app.url}/app/`)).headers.get('content-security-policy')!;
+    expect(appPolicy).toContain("img-src 'self' data: blob:");
+    expect(appPolicy).toContain("frame-src 'self' about:");
+    expect(appPolicy).toContain("frame-ancestors 'self'");
+    for (const path of ['/', '/about/', '/contact/']) {
+      const policy = (await fetch(app.url + path)).headers.get('content-security-policy')!;
+      expect(policy).toContain("default-src 'self'");
+      expect(policy).toContain("script-src 'self'");
+      expect(policy).toContain("style-src 'self';");
+      expect(policy).toContain("connect-src 'self'");
+      expect(policy).toContain("frame-src 'none'");
+      expect(policy).toContain("frame-ancestors 'self'");
+      expect(policy).not.toContain('unsafe-inline');
+      expect(policy).not.toContain('blob:');
+    }
+    expect((await fetch(`${app.url}/logo.svg`)).headers.get('content-security-policy')).toBeNull();
+  });
+  it('lets search engines index the plain pages, but not the app or anything else', async () => {
+    for (const path of ['/', '/about/', '/contact/']) expect((await fetch(app.url + path)).headers.get('x-robots-tag')).toBeNull();
+    for (const path of ['/app/', '/logo.svg', '/nope', '/api/me']) expect((await fetch(app.url + path)).headers.get('x-robots-tag')).toBe('noindex, nofollow');
   });
   it.each([
     ['/assets/app-abc.js', 'text/javascript'],
@@ -95,7 +145,7 @@ describe('the packaged server', () => {
   it.each(['/nope', '/empty/'])('reports %s as not found', async (path) => {
     expect((await fetch(app.url + path)).status).toBe(404);
   });
-  it.each(['/../secret.txt', '/..%2fsecret.txt', '/assets/../../secret.txt', '/%2e%2e/secret.txt', '/..%5csecret.txt', '/bad%00byte', '/%zz', '/link.txt'])('never serves %s', async (path) => {
+  it.each(['/../secret.txt', '/..%2fsecret.txt', '/assets/../../secret.txt', '/%2e%2e/secret.txt', '/..%5csecret.txt', '/bad%00byte', '/%zz', '/link.txt', '/.env', '/.git/config', '/%2eenv', '/app/../.env'])('never serves %s', async (path) => {
     const status = await rawGet(app.port, path);
     expect(status).toBe(404);
   });

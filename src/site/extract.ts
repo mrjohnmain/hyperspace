@@ -19,6 +19,7 @@ import type {
   LinkRole,
   LinkTarget,
   ListBlock,
+  PagerKind,
   LogoRef,
   NavStyle,
   Palette,
@@ -62,7 +63,7 @@ export function findMainContent(doc: Document): Element | null {
   return articles.length === 1 && (articles[0].textContent ?? '').trim().length >= MIN_MAIN_TEXT ? articles[0] : null;
 }
 
-const ROLE_RANK: Record<LinkRole, number> = { inline: 0, standalone: 1, nav: 2 };
+const ROLE_RANK: Record<LinkRole, number> = { inline: 0, standalone: 1, nav: 2, pager: 3 };
 
 class Extractor implements ExtractionContext {
   private readonly content: Block[] = [];
@@ -118,6 +119,18 @@ class Extractor implements ExtractionContext {
 
   emit(block: Block): void {
     this.sink.push(block);
+  }
+
+  capture(read: () => void): Block[] {
+    const previous = this.sink;
+    const caught: Block[] = [];
+    this.sink = caught;
+    try {
+      read();
+    } finally {
+      this.sink = previous;
+    }
+    return caught;
   }
 
   afterContent(read: () => void): void {
@@ -454,14 +467,17 @@ class Extractor implements ExtractionContext {
     }
   }
 
-  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string): void {
+  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string, pager?: PagerKind): void {
     const key = pageKey(href);
     const existing = this.links.get(key);
     if (!existing) {
-      this.links.set(key, { href, label: label.trim() || new URL(href).hostname, role, imageSrc });
+      this.links.set(key, { href, label: label.trim() || new URL(href).hostname, role, imageSrc, ...(pager ? { pager } : {}) });
       return;
     }
-    if (ROLE_RANK[role] > ROLE_RANK[existing.role]) existing.role = role;
+    if (ROLE_RANK[role] > ROLE_RANK[existing.role]) {
+      existing.role = role;
+      if (pager) existing.pager = pager;
+    }
     if (!existing.imageSrc) existing.imageSrc = imageSrc;
     if (label.trim() && existing.label === new URL(href).hostname) existing.label = label.trim();
   }
@@ -479,8 +495,19 @@ class Extractor implements ExtractionContext {
       if (child.nodeType !== 1) return;
       const el = child as Element;
       if (this.isHidden(el) || intercept?.(el)) return;
+      // Boxes stacked inside a line, as a card's name over its price is, are words apart.
+      const stacked = this.isStacked(el);
+      if (stacked) out.push({ text: ' ', style: this.textStyle(el), ...(href ? { href } : {}) });
       this.readInline(el, href, out, intercept);
+      if (stacked) out.push({ text: ' ', style: this.textStyle(el), ...(href ? { href } : {}) });
     });
+  }
+
+  /** Whether an element read as part of a line is laid out as a box of its own. */
+  private isStacked(el: Element): boolean {
+    if (this.tags.adapterFor(el).inlineRuns) return false;
+    const display = this.css(el).display;
+    return !!display && !display.startsWith('inline') && display !== 'contents' && display !== 'none' && !!el.textContent?.trim();
   }
 
   /** Reads an element as part of a line of text, as its adapter says. */
@@ -591,6 +618,26 @@ class Extractor implements ExtractionContext {
   adoptLinkClusterAsNav(): void {
     if ([...this.links.values()].some((l) => l.role === 'nav')) return;
     for (const block of [...this.surroundings.slice(0, 6), ...this.content.slice(0, 6)]) {
+      // A list of links before the page gets going, as xkcd's is: its menu. Its links are doors
+      // now, with any more than doors can hold on a board, so it isn't shown a second time.
+      // Cards, with pictures and blurbs, are content, not a menu.
+      if (block.kind === 'links' && block.items.length >= 3 && !block.items.some((item) => item.imageSrc || item.description)) {
+        const sink = this.surroundings.includes(block) ? this.surroundings : this.content;
+        const at = sink.indexOf(block);
+        // A menu comes before the page gets going: no main heading before it, and something after it.
+        if (sink.slice(0, at).some((b) => b.kind === 'heading' && b.level <= 2)) continue;
+        const after = [...sink.slice(at + 1), ...(sink === this.surroundings ? this.content : [])];
+        const substance = after.some((b) => b.kind === 'heading' || (b.kind === 'paragraph' && b.runs.reduce((n, r) => n + r.text.length, 0) >= 60));
+        if (!substance) continue;
+        const adoptable = block.items.filter((item) => !isNonContentLink(item.href, item.label));
+        if (!adoptable.length) continue;
+        for (const item of adoptable) this.registerLink(item.href, item.label, 'nav', item.imageSrc);
+        // What can't be a door, such as a feed or a sign-up, stays on a board of its own.
+        const left = block.items.filter((item) => !adoptable.includes(item));
+        if (left.length) sink.splice(sink.indexOf(block), 1, { ...block, items: left });
+        else sink.splice(sink.indexOf(block), 1);
+        return;
+      }
       if (block.kind !== 'paragraph') continue;
       const linked = block.runs.filter((r) => r.href);
       const adoptable = linked.filter((r) => !isNonContentLink(r.href as string, r.text));
@@ -667,7 +714,9 @@ class Extractor implements ExtractionContext {
     // With text over it, the image is the backdrop of that text's box instead.
     if (el === this.doc.body || ctx.inNav || el.textContent?.trim()) return;
     const value = this.css(el).backgroundImage;
-    const src = value && /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(value)?.[1];
+    // Quoted, as computed values are, a URL can hold parentheses: Wikipedia's file names do.
+    const found = value && /url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)/.exec(value);
+    const src = found && (found[1] ?? found[2] ?? found[3]);
     if (!src) return;
     const r = this.rect(el);
     if (r && (r.width < MIN_BACKGROUND_IMAGE_PX || r.height < MIN_BACKGROUND_IMAGE_PX)) return;
@@ -863,17 +912,29 @@ function sameStyle(a: TextStyle, b: TextStyle): boolean {
     a.underline === b.underline &&
     a.strike === b.strike &&
     a.background === b.background &&
-    a.shadow?.color === b.shadow?.color
+    a.shadow?.color === b.shadow?.color &&
+    a.baseline === b.baseline &&
+    a.keycap === b.keycap
   );
 }
 
 const LOGO_HINT = /logo|brand|wordmark/i;
 
+/** An address unescaped, or as it is if it isn't validly escaped, as a data: URL with a bare % isn't. */
+function decodeSafe(value: string | null): string | null {
+  if (!value) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** The element that best represents the site in its header, if any. */
 export function findLogoElement(doc: Document): Element | null {
   const candidates = Array.from(doc.querySelectorAll('img, svg'));
   const hinted = (el: Element) => {
-    const ownHints = [el.getAttribute('class'), el.getAttribute('id'), el.getAttribute('alt'), el.getAttribute('src') && decodeURIComponent(el.getAttribute('src') as string)];
+    const ownHints = [el.getAttribute('class'), el.getAttribute('id'), el.getAttribute('alt'), decodeSafe(el.getAttribute('src'))];
     const parent = el.parentElement;
     const parentHints = parent ? [parent.getAttribute('class'), parent.getAttribute('id')] : [];
     return [...ownHints, ...parentHints].some((v) => v && LOGO_HINT.test(v));

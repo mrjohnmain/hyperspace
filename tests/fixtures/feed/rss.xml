@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Alpha Outfitters News</title>
+    <link>http://127.0.0.1:4610/alpha/index.html</link>
+    <description>What's new at the shop</description>
+    <item><title>New boots are in</title><link>http://127.0.0.1:4610/alpha/gear.html</link><pubDate>Tue, 08 Dec 2026 09:00:00 GMT</pubDate></item>
+    <item><title>Our guide to the hills</title><link>http://127.0.0.1:4610/alpha/index.html</link><pubDate>Mon, 07 Dec 2026 09:00:00 GMT</pubDate></item>
+    <item><title>Winter opening hours</title><link>http://127.0.0.1:4610/beta/index.html</link><pubDate>Sun, 06 Dec 2026 09:00:00 GMT</pubDate></item>
+  </channel>
+</rss>

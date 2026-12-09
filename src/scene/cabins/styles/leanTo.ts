@@ -1,8 +1,8 @@
-/** A single sloping roof, wide windows, an awning over the door and a stovepipe. */
+/** A single sloping roof, wide windows, an awning in the site's colour over the door and a stovepipe. */
 import * as THREE from 'three';
 import { HUT_DEPTH } from '../../../layout/village';
 import { defineCabin } from '../contract';
-import { ROOF_RISE, soffit, soffitIndex, TIMBER_ROOF_COLOR, TIMBER_WALLS, WALL_HEIGHT } from '../parts';
+import { ROOF_RISE, soffit, soffitIndex, WALL_HEIGHT } from '../parts';
 
 /** A single slope, rising from the front of the cabin to the back. */
 function buildLeanToRoofGeometry(width: number, depth: number, rise: number): THREE.BufferGeometry {
@@ -25,11 +25,12 @@ function buildLeanToRoofGeometry(width: number, depth: number, rise: number): TH
 export default defineCabin({
   style: 'leanTo',
   display: true,
-  walls: TIMBER_WALLS,
-  roof: { color: TIMBER_ROOF_COLOR, followsSite: true, shape: (width, depth) => buildLeanToRoofGeometry(width, depth, ROOF_RISE * 0.7) },
+  walls: {},
+  // Too shallow for thatch to shed the rain.
+  roof: { finishes: ['shingles', 'slate', 'tin', 'turf', 'copper', 'pantiles'], shape: (width, depth) => buildLeanToRoofGeometry(width, depth, ROOF_RISE * 0.7) },
   windows: { width: 1.2, height: 0.7 },
   decorate({ group, materials }) {
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.09, 1), materials.trim);
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.09, 1), materials.accent);
     awning.position.set(0, 2.72, HUT_DEPTH / 2 + 0.5);
     awning.rotation.x = 0.24;
     awning.name = 'awning';

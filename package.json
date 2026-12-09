@@ -1,5 +1,5 @@
 {
-  "name": "log-inn",
+  "name": "hyperspace",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -21,18 +21,21 @@
     "@playwright/test": "^1.65.2",
     "@types/jsdom": "^30.0.0",
     "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
     "@types/three": "^0.187.0",
     "@types/webxr": "^0.5.24",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitest/coverage-v8": "^5.1.2",
     "jsdom": "^31.0.1",
+    "mysql2": "^3.26.4",
+    "nodemailer": "^10.6.5",
     "three": "^0.187.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
   },
   "bin": {
-    "log-inn": "dist/server.js"
+    "hyperspace": "dist/server.js"
   },
   "files": [
     "dist"

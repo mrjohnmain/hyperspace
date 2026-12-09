@@ -16,13 +16,16 @@ import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Readable } from 'node:stream';
+import { pipeline, type Readable } from 'node:stream';
 
 export interface ProxyOptions {
   /** Permit loopback/private targets and any port. For tests and local fixture sites only. */
   allowPrivate?: boolean;
   maxBytes?: number;
+  /** Longest to wait with nothing arriving. */
   timeoutMs?: number;
+  /** Longest a whole fetch may take, redirects and all, however steadily it trickles in. */
+  deadlineMs?: number;
   maxRedirects?: number;
 }
 
@@ -42,9 +45,9 @@ export class ProxyError extends Error {
   }
 }
 
-const USER_AGENT = 'Mozilla/5.0 (compatible; LogInn/0.1; +webxr)';
+const USER_AGENT = 'Mozilla/5.0 (compatible; HyperSpace/0.1; +webxr)';
 const ALLOWED_PORTS = new Set(['', '80', '443', '8080', '8443']);
-const DEFAULTS = { maxBytes: 25 * 1024 * 1024, timeoutMs: 15_000, maxRedirects: 5 };
+const DEFAULTS = { maxBytes: 25 * 1024 * 1024, timeoutMs: 15_000, deadlineMs: 60_000, maxRedirects: 5 };
 
 const blocked = new BlockList();
 for (const [net, bits] of [
@@ -117,16 +120,34 @@ function guardedLookup(hostname: string, options: { all?: boolean }, callback: L
   });
 }
 
-function decoded(res: IncomingMessage): Readable {
+function decompressor(res: IncomingMessage) {
   const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase();
-  if (encoding === 'gzip' || encoding === 'x-gzip') return res.pipe(zlib.createGunzip());
-  if (encoding === 'deflate') return res.pipe(zlib.createInflate());
-  if (encoding === 'br') return res.pipe(zlib.createBrotliDecompress());
-  return res;
+  if (encoding === 'gzip' || encoding === 'x-gzip') return zlib.createGunzip();
+  if (encoding === 'deflate') return zlib.createInflate();
+  if (encoding === 'br') return zlib.createBrotliDecompress();
+  return null;
 }
 
-function requestOnce(url: URL, allowPrivate: boolean, maxBytes: number, timeoutMs: number) {
+/**
+ * The body, decompressed. Joined by pipeline rather than pipe, so that a response cut off part
+ * way fails the decompressor too, instead of leaving it waiting for an end that never comes.
+ */
+function decoded(res: IncomingMessage): Readable {
+  const unzip = decompressor(res);
+  if (!unzip) return res;
+  pipeline(res, unzip, () => undefined);
+  return unzip;
+}
+
+function requestOnce(url: URL, allowPrivate: boolean, maxBytes: number, timeoutMs: number, deadline: number) {
   return new Promise<{ res: IncomingMessage; body: Buffer }>((resolve, reject) => {
+    let settled = false;
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const client = url.protocol === 'https:' ? https : http;
     const req = client.request(
       url,
@@ -144,7 +165,7 @@ function requestOnce(url: URL, allowPrivate: boolean, maxBytes: number, timeoutM
         const isRedirect = (res.statusCode ?? 0) >= 300 && (res.statusCode ?? 0) < 400 && res.headers.location;
         if (isRedirect) {
           res.resume();
-          return resolve({ res, body: Buffer.alloc(0) });
+          return settle(() => resolve({ res, body: Buffer.alloc(0) }));
         }
         const chunks: Buffer[] = [];
         let total = 0;
@@ -152,22 +173,33 @@ function requestOnce(url: URL, allowPrivate: boolean, maxBytes: number, timeoutM
         stream.on('data', (chunk: Buffer) => {
           total += chunk.length;
           if (total > maxBytes) {
+            settle(() => reject(new ProxyError(413, 'Response too large')));
             req.destroy();
             stream.destroy();
-            reject(new ProxyError(413, 'Response too large'));
             return;
           }
           chunks.push(chunk);
         });
-        stream.on('end', () => resolve({ res, body: Buffer.concat(chunks) }));
-        stream.on('error', (err) => reject(new ProxyError(502, `Bad response: ${err.message}`)));
+        stream.on('end', () => settle(() => resolve({ res, body: Buffer.concat(chunks) })));
+        stream.on('error', (err) => settle(() => reject(timedOut ? new ProxyError(504, 'Upstream timed out') : new ProxyError(502, `Bad response: ${err.message}`))));
+        // Closed without ending: the connection went, or was timed out, part way through.
+        stream.on('close', () => settle(() => reject(timedOut ? new ProxyError(504, 'Upstream timed out') : new ProxyError(502, 'Bad response: cut off'))));
       },
     );
-    req.setTimeout(timeoutMs, () => req.destroy(new ProxyError(504, 'Upstream timed out')));
+    let timedOut = false;
+    const giveUp = () => {
+      timedOut = true;
+      req.destroy(new ProxyError(504, 'Upstream timed out'));
+    };
+    // The socket's timeout only notices silence; the deadline catches a site sending a byte now and then.
+    const timer = setTimeout(giveUp, Math.max(0, deadline - Date.now()));
+    req.setTimeout(timeoutMs, giveUp);
     req.on('error', (err: NodeJS.ErrnoException) => {
-      if (err instanceof ProxyError) reject(err);
-      else if (err.code === 'EBLOCKED') reject(new ProxyError(403, 'Private addresses are not allowed'));
-      else reject(new ProxyError(502, `Could not reach site: ${err.code ?? err.message}`));
+      settle(() => {
+        if (err instanceof ProxyError) reject(err);
+        else if (err.code === 'EBLOCKED') reject(new ProxyError(403, 'Private addresses are not allowed'));
+        else reject(new ProxyError(502, `Could not reach site: ${err.code ?? err.message}`));
+      });
     });
     req.end();
   });
@@ -175,15 +207,23 @@ function requestOnce(url: URL, allowPrivate: boolean, maxBytes: number, timeoutM
 
 /** Fetches a URL under the SSRF policy, following and re-validating redirects. */
 export async function guardedFetch(rawUrl: string, options: ProxyOptions = {}): Promise<FetchResult> {
-  const { maxBytes, timeoutMs, maxRedirects } = { ...DEFAULTS, ...options };
+  const { maxBytes, timeoutMs, deadlineMs, maxRedirects } = { ...DEFAULTS, ...options };
+  const deadline = Date.now() + deadlineMs;
   const allowPrivate = options.allowPrivate ?? false;
   let url = validateTarget(rawUrl, allowPrivate);
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const { res, body } = await requestOnce(url, allowPrivate, maxBytes, timeoutMs);
+    if (Date.now() >= deadline) throw new ProxyError(504, 'Upstream timed out');
+    const { res, body } = await requestOnce(url, allowPrivate, maxBytes, timeoutMs, deadline);
     const status = res.statusCode ?? 502;
     const location = res.headers.location;
     if (status >= 300 && status < 400 && location) {
-      url = validateTarget(new URL(location, url).href, allowPrivate);
+      let next: string;
+      try {
+        next = new URL(location, url).href;
+      } catch {
+        throw new ProxyError(502, 'Bad redirect from site');
+      }
+      url = validateTarget(next, allowPrivate);
       continue;
     }
     return {
@@ -199,7 +239,11 @@ export async function guardedFetch(rawUrl: string, options: ProxyOptions = {}): 
 /** Connect-style middleware serving `GET ?url=<target>`. */
 export function createProxyMiddleware(options: ProxyOptions = {}) {
   return (req: IncomingMessage, res: ServerResponse): void => {
-    void handle(req, res, options);
+    // Anything thrown here would be an unhandled rejection, which ends the process.
+    handle(req, res, options).catch(() => {
+      if (res.headersSent) res.destroy();
+      else fail(res, 400, 'Bad request');
+    });
   };
 }
 

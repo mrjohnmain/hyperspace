@@ -1,19 +1,9 @@
 [
   { "title": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Virtual_reality" },
-  { "title": "Hacker News", "url": "https://news.ycombinator.com/" },
-  { "title": "MDN Web Docs", "url": "https://developer.mozilla.org/en-US/docs/Web/API/WebXR_Device_API" },
-  { "title": "GOV.UK", "url": "https://www.gov.uk/" },
-  { "title": "Example", "url": "https://example.com/" },
   { "title": "IKEA", "url": "https://www.ikea.com/gb/en/" },
-  { "title": "John Lewis", "url": "https://www.johnlewis.com/" },
-  { "title": "AbeBooks", "url": "https://www.abebooks.co.uk/" },
-  { "title": "Adafruit", "url": "https://www.adafruit.com/" },
-  { "title": "Sweetwater", "url": "https://www.sweetwater.com/" },
   { "title": "BBC News", "url": "https://www.bbc.co.uk/news" },
   { "title": "NASA", "url": "https://www.nasa.gov/" },
   { "title": "Project Gutenberg", "url": "https://www.gutenberg.org/" },
   { "title": "xkcd", "url": "https://xkcd.com/" },
-  { "title": "Lobsters", "url": "https://lobste.rs/" },
-  { "title": "Python docs", "url": "https://docs.python.org/3/" },
-  { "title": "W3C", "url": "https://www.w3.org/" }
+  { "title": "eBay", "url": "https://www.ebay.co.uk/" }
 ]

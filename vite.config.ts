@@ -1,14 +1,37 @@
+import { resolve } from 'node:path';
 import type { Connect } from 'vite';
 import { defineConfig, type Plugin } from 'vitest/config';
 import basicSsl from '@vitejs/plugin-basic-ssl';
 import { apiOptionsFromEnv, createApi } from './server/api.ts';
+import { cspFor, PAGES, withTrailingSlash } from './server/pages.ts';
+import { loadSecrets, SECRETS_FILE } from './server/secrets.ts';
 
 /** Mounts the server's own routes (the proxy, sign-in, bookmarks) on both the dev and preview servers. */
 function siteProxy(): Plugin {
   // Made when a server starts, not when the config is read, so that a build opens no database.
   const mount = (middlewares: Connect.Server) => {
-    const api = createApi(apiOptionsFromEnv(process.env));
+    const secrets = loadSecrets(process.env);
+    secrets.warnings.forEach((warning) => console.warn(`Warning: ${warning}`));
+    const options = apiOptionsFromEnv(secrets.env);
+    const api = createApi(options);
+    // As the production server says, so that it's clear what a local test is using.
+    if (options.auth) {
+      console.log(options.auth.mysql ? `Accounts are kept in MySQL at ${options.auth.mysql.host}` : `Accounts are kept in ${options.auth.database}`);
+    } else {
+      console.log('Sign-in is not set up: no accounts or friends.');
+    }
+    console.log(options.mail?.smtp ? `Email is sent through ${options.mail.smtp.host}` : 'SMTP is not set up: emails are written here instead of sent.');
+    if (options.contactEmail) console.log(`Contact form messages go to ${options.contactEmail}`);
+    else if (options.mail?.smtp) console.log('The contact form is off: set contactEmail (VRB_CONTACT_EMAIL) to turn it on.');
+    api.ready.catch((err) => console.error(`The accounts database couldn't be opened: ${err instanceof Error ? err.message : String(err)}`));
     middlewares.use((req, res, next) => {
+      // /app, /about and /contact go on to their pages, as the packaged server sends them.
+      const slashed = withTrailingSlash(req.url ?? '/');
+      if (slashed) {
+        res.writeHead(301, { Location: slashed });
+        res.end();
+        return;
+      }
       if (!api.handle(req, res)) next();
     });
   };
@@ -16,28 +39,42 @@ function siteProxy(): Plugin {
     name: 'vrb-site-proxy',
     configureServer: (server) => mount(server.middlewares),
     configurePreviewServer: (server) => mount(server.middlewares),
-    // Defence in depth for built pages. Dev is skipped because Vite's HMR needs inline scripts.
+    // Defence in depth for built pages, each with its own policy (server/pages.ts); the packaged
+    // server sends the same as a header. Dev is skipped because Vite's HMR needs inline scripts.
     transformIndexHtml: {
       order: 'pre',
       handler(html, ctx) {
         if (ctx.server) return html;
-        const csp =
-          "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; " +
-          "font-src 'self' data:; script-src 'self'; connect-src 'self'; frame-src 'self' about:; object-src 'none'";
-        return html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`);
+        return html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${cspFor(ctx.path)}" />`);
       },
     },
   };
 }
 
 export default defineConfig(({ mode, isSsrBuild }) => ({
+  // Several pages, each its own index.html: no falling back to the landing page for unknown paths.
+  appType: 'mpa',
   plugins: [siteProxy(), ...(mode === 'https' ? [basicSsl()] : [])],
   // The site's static files belong with the site, not beside the server as well.
   publicDir: isSsrBuild ? false : 'public',
+  // The dev server serves files from the project, and the secrets file mustn't be one of them.
+  server: { fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', SECRETS_FILE, '*.db', '*.db-*'] } },
   // The site goes in dist/public, beside the server that serves it, so the server's own code isn't served.
+  // The server's dependencies (the MySQL driver, nodemailer) are bundled into one server.js, so that dist needs only Node.
+  ...(isSsrBuild ? { ssr: { noExternal: true } } : {}),
   build: isSsrBuild
-    ? { outDir: 'dist', emptyOutDir: false, rollupOptions: { output: { entryFileNames: 'server.js', banner: '#!/usr/bin/env node' } } }
-    : { outDir: 'dist/public', emptyOutDir: true, chunkSizeWarningLimit: 1200 },
+    ? {
+        outDir: 'dist',
+        emptyOutDir: false,
+        rollupOptions: { output: { entryFileNames: 'server.js', banner: '#!/usr/bin/env node', codeSplitting: false } },
+      }
+    : {
+        outDir: 'dist/public',
+        emptyOutDir: true,
+        chunkSizeWarningLimit: 1200,
+        // The landing, about and contact pages, and the app at /app/.
+        rollupOptions: { input: Object.fromEntries(PAGES.map((page) => [page.replace(/\/?index\.html$/, '') || 'main', resolve(import.meta.dirname, page)])) },
+      },
   test: {
     include: ['tests/unit/**/*.test.ts'],
     environment: 'node',

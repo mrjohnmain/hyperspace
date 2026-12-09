@@ -87,9 +87,15 @@ export function applyIgnoreRules(model: SiteModel, rules: readonly IgnoreRule[])
         return cleanList(block);
       case 'table':
         return { ...block, rows: block.rows.map((row) => ({ ...row, cells: row.cells.map(cleanRuns) })) };
+      case 'definitions':
+        return { ...block, entries: block.entries.map((entry) => ({ term: cleanRuns(entry.term), details: entry.details.map(cleanRuns) })) };
+      case 'links':
+        // An ignored link has no hatch: there's nothing else to it.
+        return { ...block, items: block.items.filter((item) => !ignored(item.href)) };
       case 'image': {
-        if (!ignored(block.href)) return block;
-        const { href: _href, ...rest } = block;
+        const captioned = block.caption ? { ...block, caption: cleanRuns(block.caption) } : block;
+        if (!ignored(block.href)) return captioned;
+        const { href: _href, ...rest } = captioned;
         return rest;
       }
       default:

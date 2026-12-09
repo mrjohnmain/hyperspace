@@ -133,9 +133,10 @@ describe('tables', () => {
     expect(m.blocks.map((b) => b.kind)).toEqual(['image']);
   });
 
-  it('reads a caption', () => {
+  it('reads a caption, keeping it with its table', () => {
     const m = extract(body('<table><caption>Cap</caption><tr><th>a</th></tr></table>'));
-    expect(text(of(m, 'paragraph')[0])).toBe('Cap');
+    expect(text({ runs: of(m, 'table')[0].caption! })).toBe('Cap');
+    expect(of(m, 'paragraph')).toEqual([]);
   });
 });
 
@@ -832,13 +833,13 @@ describe('tag adapters', () => {
   });
 
   it('lets an adapter say what it contributes to a line of text', () => {
-    const kbd = defineTag({
-      tag: 'KBD',
+    const samp = defineTag({
+      tag: 'SAMP',
       display: true,
       extract: () => {},
       inlineRuns: (el, href, page) => [{ text: `[${el.textContent}]`, style: page.textStyle(el), ...(href ? { href } : {}) }],
     });
-    expect(of(withTags(body('<p>Press <kbd>Esc</kbd> to leave</p>'), [...TAG_ADAPTERS, kbd]), 'paragraph').map(text)).toEqual(['Press [Esc] to leave']);
+    expect(of(withTags(body('<p>Output: <samp>Ready</samp> now</p>'), [...TAG_ADAPTERS, samp]), 'paragraph').map(text)).toEqual(['Output: [Ready] now']);
   });
 
   it('reads an element by the role it is given, when its own tag has no adapter', () => {
@@ -853,5 +854,202 @@ describe('tag adapters', () => {
     expect(() => createTagRegistry([{ tag: '', display: true, extract: () => {} }])).toThrow(/tag name/);
     const img = TAG_ADAPTERS.find((a) => a.tag === 'IMG')!;
     expect(() => createTagRegistry([...TAG_ADAPTERS, { ...img, tag: 'img' }])).toThrow(/Two tag adapters are registered for <img>/);
+  });
+});
+
+describe('lists of links, menus and cards', () => {
+  const linksOf = (m: SiteModel) => of(m, 'links');
+  const menu = (n: number, extra = '') => `<ul>${Array.from({ length: n }, (_, i) => `<li><a href="/p${i}">Page ${i}</a>${extra}</li>`).join('')}</ul>`;
+
+  it('reads a list whose entries are each a link as a grid of them, in order', () => {
+    const [grid] = linksOf(extract(body(menu(5))));
+    expect(grid.items.map((i) => i.label)).toEqual(['Page 0', 'Page 1', 'Page 2', 'Page 3', 'Page 4']);
+    expect(grid.items[0].href).toBe('https://site.test/p0');
+    expect(of(extract(body(menu(5))), 'list')).toEqual([]);
+  });
+
+  it('leaves a short list of links, and a list of words with links in passing, as a list', () => {
+    expect(linksOf(extract(body(menu(2))))).toEqual([]);
+    const prose = '<ul><li>Read <a href="/a">the guide</a> before you set off on any of the longer walks</li><li>Pack water</li><li>Tell someone where you are going</li></ul>';
+    expect(linksOf(extract(body(prose)))).toEqual([]);
+    expect(of(extract(body(prose)), 'list')).toHaveLength(1);
+  });
+
+  it('allows a short unlinked entry, such as the page you are on, leaving it out', () => {
+    const html = '<ul><li><a href="/a">A</a></li><li>Here</li><li><a href="/b">B</a></li><li><a href="/c">C</a></li></ul>';
+    expect(linksOf(extract(body(html)))[0].items.map((i) => i.label)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('keeps an entry with links to two places, or a nested menu, out of a grid', () => {
+    expect(linksOf(extract(body('<ul><li><a href="/a">A</a> or <a href="/x">X</a></li><li><a href="/b">B</a></li><li><a href="/c">C</a></li></ul>')))).toEqual([]);
+    expect(linksOf(extract(body('<ul><li><a href="/a">A</a><ul><li><a href="/a1">A1</a></li></ul></li><li><a href="/b">B</a></li><li><a href="/c">C</a></li></ul>')))).toEqual([]);
+  });
+
+  it('reads cards with their title, picture and blurb, all leading one way', () => {
+    const card = (i: number) => `<li><a href="/g${i}"><img src="/c${i}.png" alt="Card ${i}" width="200" height="120"></a><h3><a href="/g${i}">Guide ${i}</a></h3><p>All about guide ${i}.</p></li>`;
+    const [grid] = linksOf(extract(body(`<ul>${[1, 2, 3].map(card).join('')}</ul>`)));
+    expect(grid.items[0]).toMatchObject({ href: 'https://site.test/g1', label: 'Guide 1', description: 'All about guide 1.' });
+    expect(grid.items[0].imageSrc).toContain('/c1.png');
+  });
+
+  it('labels an icon-only link from what the page says about it', () => {
+    const html = '<ul><li><a href="/a" aria-label="Home"><svg></svg></a></li><li><a href="/b" title="Search">⌕</a></li><li><a href="/c">C</a></li></ul>';
+    expect(linksOf(extract(body(html)))[0].items.map((i) => i.label)).toEqual(['Home', '⌕', 'C']);
+  });
+
+  it('counts a grid\'s links as ways on, for doors elsewhere and the ignore rules', () => {
+    const m = extract(body(menu(4)));
+    expect(m.links.filter((l) => l.role === 'standalone').map((l) => l.label)).toEqual(['Page 0', 'Page 1', 'Page 2', 'Page 3']);
+  });
+
+  it('still makes the main menu doors, not a grid', () => {
+    const m = extract(body(`<header><nav>${menu(4)}</nav></header><p>Content enough to be a page of its own.</p>`));
+    expect(linksOf(m)).toEqual([]);
+    expect(m.links.filter((l) => l.role === 'nav')).toHaveLength(4);
+  });
+});
+
+describe('glossaries, questions and figures', () => {
+  it('reads a <dl> as terms each with what they mean', () => {
+    const [defs] = of(extract(body('<dl><dt>Cairn</dt><dd>A pile of stones.</dd><dt>Col</dt><dd>A low point.</dd><dd>Between peaks.</dd></dl>')), 'definitions');
+    expect(defs.entries.map((e) => [text({ runs: e.term }), e.details.map((d) => text({ runs: d }))])).toEqual([
+      ['Cairn', ['A pile of stones.']],
+      ['Col', ['A low point.', 'Between peaks.']],
+    ]);
+  });
+
+  it('reads pairs wrapped in <div>s, as HTML allows', () => {
+    const [defs] = of(extract(body('<dl><div><dt>A</dt><dd>1</dd></div><div><dt>B</dt><dd>2</dd></div></dl>')), 'definitions');
+    expect(defs.entries).toHaveLength(2);
+  });
+
+  it('reads a <details> as its question and answer, answer shown since it can\'t be opened', () => {
+    const [qa] = of(extract(body('<details><summary>Do I need boots?</summary><p>Yes.</p><p>Really.</p></details>')), 'definitions');
+    expect(text({ runs: qa.entries[0].term })).toBe('Do I need boots?');
+    expect(qa.entries[0].details.map((d) => text({ runs: d }))).toEqual(['Yes.', 'Really.']);
+  });
+
+  it('keeps a figure\'s caption with its picture, not as a paragraph of its own', () => {
+    const m = extract(body('<figure><img src="/a.png" width="400" height="300" alt="A"><figcaption>The ridge at dawn.</figcaption></figure>'));
+    expect(text({ runs: of(m, 'image')[0].caption! })).toBe('The ridge at dawn.');
+    expect(of(m, 'paragraph')).toEqual([]);
+  });
+
+  it('keeps the caption of a figure that isn\'t a picture as words after it', () => {
+    const m = extract(body('<figure><blockquote><p>Words.</p></blockquote><figcaption>Someone</figcaption></figure>'));
+    expect(of(m, 'quote')).toHaveLength(1);
+    expect(of(m, 'paragraph').map(text)).toEqual(['Someone']);
+  });
+});
+
+describe('inline marks', () => {
+  const runsOfP = (inner: string) => of(extract(body(`<p>${inner}</p>`)), 'paragraph')[0].runs;
+
+  it('marks superscript and subscript', () => {
+    const runs = runsOfP('E = mc<sup>2</sup> and H<sub>2</sub>O');
+    expect(runs.find((r) => r.text === '2' && r.style.baseline === 'super')).toBeDefined();
+    expect(runs.find((r) => r.text === '2' && r.style.baseline === 'sub')).toBeDefined();
+  });
+
+  it('puts back the quotation marks a browser adds to <q>, single ones inside double', () => {
+    expect(text({ runs: runsOfP('She said <q>go <q>now</q></q>.') })).toBe('She said “go ‘now’”.');
+  });
+
+  it('marks keys to be drawn as keys', () => {
+    expect(runsOfP('Press <kbd>Esc</kbd>').find((r) => r.text === 'Esc')?.style.keycap).toBe(true);
+  });
+});
+
+describe('menus that aren\'t lists', () => {
+  it('makes a line of links in a secondary menu a grid of them, separators and all', () => {
+    const m = extract(body('<p>Content enough to be a page of its own, with some words.</p><nav aria-label="Footer"><a href="/a">About</a> · <a href="/b">Blog</a> | <a href="/c">Contact us</a></nav>'));
+    expect(of(m, 'links')[0].items.map((i) => i.label)).toEqual(['About', 'Blog', 'Contact us']);
+  });
+  it('leaves a menu with words of its own, or only two links, as words', () => {
+    expect(of(extract(body('<nav aria-label="x"><a href="/a">About</a> and then <a href="/b">Blog</a> or <a href="/c">C</a></nav>')), 'links')).toEqual([]);
+    expect(of(extract(body('<nav aria-label="x"><a href="/a">About</a> · <a href="/b">Blog</a></nav>')), 'links')).toEqual([]);
+  });
+});
+
+describe('the fine print on hatches', () => {
+  it('leaves out a title that only repeats the name, prefix and all, and keeps one that adds something', () => {
+    const html = '<ul><li><a href="/a" title="Category:Cairns">Cairns</a></li><li><a href="/b" title="Stone towers in the Arctic">Inuksuk</a></li><li><a href="/c">C</a></li></ul>';
+    const [grid] = of(extract(body(html)), 'links');
+    expect(grid.items[0].detail).toBeUndefined();
+    expect(grid.items[1].detail).toBe('Stone towers in the Arctic');
+  });
+});
+
+describe('cards as real sites mark them up', () => {
+  it('names a card by its headline, when its picture is a separate link to the same place', () => {
+    const card = (i: number) => `<li><a href="/s${i}"><img src="/p${i}.png" alt="A picture of thing ${i}" width="200" height="120"></a><a href="/s${i}">Headline ${i}</a></li>`;
+    const [grid] = of(extract(body(`<ul>${[1, 2, 3].map(card).join('')}</ul>`)), 'links');
+    expect(grid.items.map((i) => i.label)).toEqual(['Headline 1', 'Headline 2', 'Headline 3']);
+    // The picture's description isn't fine print on its own picture.
+    expect(grid.items[0].detail).toBeUndefined();
+  });
+  it('leaves words hidden for screen readers out of a card\'s blurb', () => {
+    const hidden = '<span style="position:absolute;width:1px;height:1px;overflow:hidden" hidden>Video, 1 minute</span>';
+    const card = (i: number) => `<li><h3><a href="/s${i}">Story ${i}</a></h3>${hidden}<p>What happened ${i}.</p></li>`;
+    const [grid] = of(extract(body(`<ul>${[1, 2, 3].map(card).join('')}</ul>`)), 'links');
+    expect(grid.items[0].description).toBe('What happened 1.');
+  });
+});
+
+describe('hover text on pictures', () => {
+  const picture = (attrs: string) => of(extract(body(`<p>Some words to go with it.</p><img src="/c.png" width="400" height="300" ${attrs}>`)), 'image')[0];
+  it('shows a picture\'s hover sentence as its caption, as xkcd\'s jokes are', () => {
+    expect(text({ runs: picture('alt="Comic" title="The joke you would only see on hover."').caption! })).toBe('The joke you would only see on hover.');
+  });
+  it('leaves out a title that only names the picture, or repeats its alt text', () => {
+    expect(picture('alt="Chart" title="Monthly figures"').caption).toBeUndefined();
+    expect(picture('alt="A long description of the picture" title="A long description of the picture"').caption).toBeUndefined();
+  });
+  it('gives way to a figure\'s own caption', () => {
+    const [image] = of(extract(body('<figure><img src="/c.png" width="400" height="300" title="Hover words that are a sentence."><figcaption>The real caption</figcaption></figure>')), 'image');
+    expect(text({ runs: image.caption! })).toBe('The real caption');
+  });
+});
+
+describe('xkcd, as a web comic marks itself up', () => {
+  const xkcd = `
+    <div id="topLeft"><ul>
+      <li><a href="/archive">Archive</a></li><li><a href="https://what-if.xkcd.com">What If?</a></li>
+      <li><a rel="author" href="/about">About</a></li>
+      <li><a href="/atom.xml">Feed</a>&bull;<a href="/newsletter/">Email</a></li>
+      <li><a href="https://twitter.com/xkcd/">TW</a>&bull;<a href="https://www.facebook.com/TheXKCD/">FB</a></li>
+    </ul></div>
+    <div id="ctitle">Metacleaner</div>
+    <ul class="comicNav">
+      <li><a href="/1/">|&lt;</a></li><li><a rel="prev" href="/3333/">&lt; Prev</a></li>
+      <li><a href="//c.xkcd.com/random/comic/">Random</a></li><li><a rel="next" href="#">Next &gt;</a></li><li><a href="/">&gt;|</a></li>
+    </ul>
+    <div id="comic"><img src="/c.png" width="400" height="400" alt="Metacleaner" title="UPDATE: I am reading the manual and have learned something upsetting."></div>
+    <p>Permanent link to this comic: https://xkcd.com/3334/ and some words to say what this page is about.</p>`;
+  const url = 'https://xkcd.com/';
+  const m = extract(body(xkcd), {}, url);
+
+  it('reads the comic\'s paging links as paging, leaving out the ones that lead nowhere', () => {
+    const pagers = m.links.filter((l) => l.role === 'pager').map((l) => [l.pager, new URL(l.href).pathname]);
+    expect(pagers).toEqual([['first', '/1/'], ['prev', '/3333/'], ['random', '/random/comic/']]);
+    // And they aren't words on the walls.
+    expect(of(m, 'list').some((list) => list.items.some((item) => text(item).includes('Prev')))).toBe(false);
+    expect(of(m, 'links').some((grid) => grid.items.some((item) => item.label.includes('Prev')))).toBe(false);
+  });
+
+  it('splits a menu entry of several links into one each, and takes the menu as the site\'s main menu', () => {
+    const nav = m.links.filter((l) => l.role === 'nav').map((l) => l.label);
+    expect(nav).toEqual(expect.arrayContaining(['Archive', 'What If?', 'About', 'TW', 'FB']));
+    // Not shown again as a board: what can't be a door, the feed and the sign-up, stays on one.
+    const left = of(m, 'links').flatMap((grid) => grid.items.map((item) => item.label));
+    expect(left).not.toContain('Archive');
+  });
+});
+
+describe('a top menu that isn\'t one', () => {
+  it('leaves a list of links alone when it\'s the page\'s content, not a menu before it', () => {
+    const m = extract(body('<ul><li><a href="/a">A</a></li><li><a href="/b">B</a></li><li><a href="/c">C</a></li></ul>'));
+    expect(m.links.filter((l) => l.role === 'nav')).toEqual([]);
+    expect(of(m, 'links')).toHaveLength(1);
   });
 });

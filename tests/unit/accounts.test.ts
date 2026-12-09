@@ -3,72 +3,6 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { apiOptionsFromEnv, createApi, type Api } from '../../server/api';
 import { emailAllowed, idTokenClaims } from '../../server/auth';
-import { SESSION_TTL_MS, Store } from '../../server/store';
-
-describe('Store', () => {
-  let now = 1_000_000;
-  let store: Store;
-  beforeEach(() => {
-    now = 1_000_000;
-    store = new Store(':memory:', () => now);
-  });
-  afterEach(() => store.close());
-
-  it('makes an account on first sign-in and keeps it, by Google id, through a change of email', () => {
-    const first = store.signedIn({ sub: 'g1', email: 'a@x.test', name: 'A' });
-    const again = store.signedIn({ sub: 'g1', email: 'new@x.test', name: 'A B' });
-    expect(again.id).toBe(first.id);
-    expect(again).toMatchObject({ email: 'new@x.test', name: 'A B' });
-    expect(store.signedIn({ sub: 'g2', email: 'a@x.test', name: 'Other' }).id).not.toBe(first.id);
-  });
-
-  it('knows a session by its token, and forgets it on sign-out', () => {
-    const user = store.signedIn({ sub: 'g1', email: 'a@x.test', name: 'A' });
-    const token = store.createSession(user.id);
-    expect(store.sessionUser(token)?.id).toBe(user.id);
-    expect(store.sessionUser(`${token}x`)).toBeNull();
-    store.endSession(token);
-    expect(store.sessionUser(token)).toBeNull();
-  });
-
-  it('ends a session nobody has used for a month, but keeps one in use going', () => {
-    const user = store.signedIn({ sub: 'g1', email: 'a@x.test', name: 'A' });
-    const used = store.createSession(user.id);
-    const idle = store.createSession(user.id);
-    for (let day = 0; day < 40; day++) {
-      now += 24 * 60 * 60 * 1000;
-      expect(store.sessionUser(used)).not.toBeNull();
-    }
-    expect(store.sessionUser(idle)).toBeNull();
-    now += SESSION_TTL_MS + 1;
-    expect(store.pruneSessions()).toBe(1);
-  });
-
-  it('keeps no token that could be used: only its hash', () => {
-    const user = store.signedIn({ sub: 'g1', email: 'a@x.test', name: 'A' });
-    const token = store.createSession(user.id);
-    const db = (store as unknown as { db: { prepare(sql: string): { all(): { token_hash: string }[] } } }).db;
-    const [row] = db.prepare('SELECT token_hash FROM sessions').all();
-    expect(row.token_hash).not.toContain(token);
-    expect(row.token_hash).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it('has no list for a new account, then keeps the one saved, in order', () => {
-    const user = store.signedIn({ sub: 'g1', email: 'a@x.test', name: 'A' });
-    expect(store.bookmarks(user.id)).toBeNull();
-    const list = [{ url: 'https://b.test/', title: 'B', custom: true }, { url: 'https://a.test/', title: 'A' }];
-    store.setBookmarks(user.id, list);
-    expect(store.bookmarks(user.id)).toEqual(list);
-    store.setBookmarks(user.id, []);
-    expect(store.bookmarks(user.id)).toEqual([]);
-  });
-
-  it('keeps each account\'s list to itself', () => {
-    const [a, b] = [store.signedIn({ sub: 'g1', email: 'a@x.test', name: 'A' }), store.signedIn({ sub: 'g2', email: 'b@x.test', name: 'B' })];
-    store.setBookmarks(a.id, [{ url: 'https://a.test/', title: 'A' }]);
-    expect(store.bookmarks(b.id)).toBeNull();
-  });
-});
 
 describe('sign-in rules', () => {
   it('lets anyone in with no list, otherwise listed addresses and domains', () => {
@@ -91,7 +25,7 @@ describe('settings from the environment', () => {
   });
   it('turns sign-in on with all three, and insists on all three', () => {
     const options = apiOptionsFromEnv({ VRB_GOOGLE_CLIENT_ID: 'id', VRB_GOOGLE_CLIENT_SECRET: 'secret', VRB_PUBLIC_URL: 'https://inn.test', VRB_ALLOWED_EMAILS: 'a@x.test, @team.test' });
-    expect(options.auth).toMatchObject({ clientId: 'id', allowedEmails: ['a@x.test', '@team.test'], database: 'log-inn.db' });
+    expect(options.auth).toMatchObject({ clientId: 'id', allowedEmails: ['a@x.test', '@team.test'], database: 'hyperspace.db' });
     expect(() => apiOptionsFromEnv({ VRB_GOOGLE_CLIENT_ID: 'id' })).toThrow(/VRB_GOOGLE_CLIENT_SECRET and VRB_PUBLIC_URL/);
   });
   it('reads the proxy\'s limits, refusing nonsense', () => {
@@ -170,7 +104,7 @@ describe('signing in with Google', () => {
   it('signs them in, swapping the code with the secret and PKCE verifier, and remembers them', async () => {
     const back = await signIn();
     expect(back.status).toBe(302);
-    expect(back.headers.get('location')).toBe('/');
+    expect(back.headers.get('location')).toBe('/app/');
     const [sent] = tokenRequests;
     expect(sent.get('code')).toBe('the-code');
     expect(sent.get('client_secret')).toBe('shh');
@@ -178,7 +112,7 @@ describe('signing in with Google', () => {
     const session = cookieOf(back, 'vrb_session')!;
     expect(back.headers.getSetCookie().find((c) => c.startsWith('vrb_session='))).toMatch(/HttpOnly.*|SameSite=Lax/);
     const me = await (await app.get('/api/me', { cookie: session })).json();
-    expect(me).toEqual({ authRequired: true, user: { name: 'Ada', email: 'ada@x.test', picture: null } });
+    expect(me).toEqual({ authRequired: true, user: { name: 'Ada', email: 'ada@x.test', picture: null }, settings: { environment: 'mountains', shareMode: 'chosen', layout: 'scattered', treeDensity: 2 } });
   });
 
   it.each([
@@ -189,22 +123,22 @@ describe('signing in with Google', () => {
     ['a token from another sign-in', { nonce: 'replayed' }],
   ])('refuses %s', async (_what, overrides) => {
     const back = await signIn(overrides);
-    expect(back.headers.get('location')).toBe('/?signin=failed');
+    expect(back.headers.get('location')).toBe('/app/?signin=failed');
     expect(cookieOf(back, 'vrb_session')).toBeUndefined();
   });
 
   it('refuses an answer that isn\'t to this browser\'s own sign-in', async () => {
     const back = await signIn({}, (state) => `${state}x`);
-    expect(back.headers.get('location')).toBe('/?signin=failed');
+    expect(back.headers.get('location')).toBe('/app/?signin=failed');
     expect(tokenRequests).toHaveLength(0);
   });
 
   it('refuses a callback with no sign-in started at all', async () => {
-    expect((await app.get('/auth/callback?code=c&state=s')).headers.get('location')).toBe('/?signin=failed');
+    expect((await app.get('/auth/callback?code=c&state=s')).headers.get('location')).toBe('/app/?signin=failed');
   });
 
   it('says so when someone backs out on Google\'s page', async () => {
-    expect((await app.get('/auth/callback?error=access_denied')).headers.get('location')).toBe('/?signin=cancelled');
+    expect((await app.get('/auth/callback?error=access_denied')).headers.get('location')).toBe('/app/?signin=cancelled');
   });
 
   it('signs out, but only from our own page', async () => {
@@ -221,7 +155,7 @@ describe('signing in with Google', () => {
     const answers = [];
     for (let i = 0; i < 22; i++) answers.push((await app.get('/auth/login')).headers.get('location'));
     expect(answers.slice(0, 20).every((a) => a?.startsWith('https://accounts.google.com'))).toBe(true);
-    expect(answers[21]).toBe('/?signin=busy');
+    expect(answers[21]).toBe('/app/?signin=busy');
   });
 
   describe('with signed-in use only', () => {
@@ -298,8 +232,14 @@ describe('without sign-in set up', () => {
     expect(statuses).toEqual([403, 403, 429]);
   });
 
-  it('asks crawlers to keep out, and keeps its routes out of search results', async () => {
-    expect(await (await app.get('/robots.txt')).text()).toBe('User-agent: *\nDisallow: /\n');
+  it('lets crawlers see only the landing, about and contact pages, and keeps its routes out of search results', async () => {
+    const robots = await (await app.get('/robots.txt')).text();
+    expect(robots).toMatch(/^User-agent: \*\n/);
+    expect(robots).toContain('\nAllow: /$\n');
+    expect(robots).toContain('\nAllow: /about/\n');
+    expect(robots).toContain('\nAllow: /contact/\n');
+    expect(robots).not.toContain('Allow: /app');
+    expect(robots).toMatch(/\nDisallow: \/\n$/);
     expect((await app.get('/api/me')).headers.get('x-robots-tag')).toBe('noindex, nofollow');
   });
 });

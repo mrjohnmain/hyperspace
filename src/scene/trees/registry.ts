@@ -19,6 +19,7 @@ function checkTree(candidate: unknown, source: string): TreeAdapter {
     !positive(adapter?.weight) ? 'a weight above 0' : '',
     !positive(adapter?.spread) || !positive(adapter?.trunkRadius) ? 'a spread and trunk radius above 0' : '',
     !Array.isArray(adapter?.sizes) || !positive(adapter.sizes[0]) || !(adapter.sizes[1] >= adapter.sizes[0]) ? 'sizes from smallest to largest' : '',
+    adapter?.habitats !== undefined && (!Array.isArray(adapter.habitats) || adapter.habitats.some((h) => typeof h !== 'string')) ? 'habitats as a list of environment names' : '',
     typeof adapter?.build !== 'function' ? 'a build function' : '',
   ].filter(Boolean);
   if (problems.length) throw new Error(`Tree style from ${source} needs ${problems.join(', ')}.`);

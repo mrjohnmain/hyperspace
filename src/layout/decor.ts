@@ -1,7 +1,8 @@
 /**
  * Furnishes a room's edges: corners first, then stretches of wall with nothing on them. Never in
  * front of a poster, nor where a door swings, and close enough to the walls to be out of the way.
- * The same for the same seed, so a page's rooms look the same each visit.
+ * Each comes in its own size and height, squat or tall, so that a room's plants don't look like a
+ * row of the same one. The same for the same seed, so a page's rooms look the same each visit.
  */
 import { mulberry32 } from '../util/random';
 import { DOOR_WIDTH, type RoomPlan } from './rooms';
@@ -12,6 +13,10 @@ export interface DecorKind {
   weight: number;
   radius: number;
   sizes: readonly [number, number];
+  /** Upright stretch, on top of its size; none if left out. */
+  stretch?: readonly [number, number];
+  /** Its tallest at full size, in metres, so it's never made taller than {@link MAX_DECOR_HEIGHT}. */
+  height?: number;
   places: readonly ('corner' | 'wall')[];
 }
 
@@ -20,12 +25,18 @@ export interface DecorSpot {
   x: number;
   z: number;
   rotationY: number;
+  /** Its size, every way, as a multiple of its full size. */
   scale: number;
+  /** Upright only, on top of its scale: below 1 squat, above it tall. */
+  stretch: number;
   /** Fixes its own shape. */
   seed: number;
-  /** The floor it takes, at its size. */
+  /** The floor it takes, at its size: stretching it upright doesn't change it. */
   radius: number;
 }
+
+/** Nothing is made taller than this, in metres, so it stays under the ceiling and in proportion. */
+export const MAX_DECOR_HEIGHT = 2.2;
 
 /** A door's swing reaches its own width out from the wall, either side. */
 const DOOR_CLEARANCE = DOOR_WIDTH;
@@ -142,6 +153,9 @@ export function placeDecor(plan: RoomPlan, kinds: readonly DecorKind[], max: num
     }
   }
 
+  // Heights are drawn from low, middle and high bands in turn, in a shuffled order, so a room
+  // always has some short things and some tall.
+  const bands = shuffle([0, 1, 2], rng);
   const spots: DecorSpot[] = [];
   for (const candidate of [...shuffle(corners, rng), ...shuffle(along, rng)]) {
     if (spots.length >= max) break;
@@ -151,11 +165,15 @@ export function placeDecor(plan: RoomPlan, kinds: readonly DecorKind[], max: num
     const scale = kind.sizes[0] + rng() * (kind.sizes[1] - kind.sizes[0]);
     const rotationY = rng() * Math.PI * 2;
     const ownSeed = Math.floor(rng() * 2 ** 31);
+    const [least, most] = kind.stretch ?? [1, 1];
+    const band = (bands[spots.length % bands.length] + rng()) / bands.length;
+    const ceiling = kind.height ? MAX_DECOR_HEIGHT / (kind.height * scale) : Infinity;
+    const stretch = Math.min(least + band * (most - least), ceiling);
     const radius = kind.radius * scale;
     const at = candidate.fits(radius);
     if (!at) continue;
     if (spots.some((other) => Math.hypot(other.x - at.x, other.z - at.z) < other.radius + radius + APART)) continue;
-    spots.push({ style: kind.style, ...at, rotationY, scale, seed: ownSeed, radius });
+    spots.push({ style: kind.style, ...at, rotationY, scale, stretch, seed: ownSeed, radius });
   }
   return spots;
 }

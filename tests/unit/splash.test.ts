@@ -21,7 +21,7 @@ describe('the welcome', () => {
     splash.open();
     expect(splash.isOpen).toBe(true);
     const text = document.getElementById('splash')!.textContent!;
-    expect(text).toContain('Welcome to Log Inn');
+    expect(text).toContain('Welcome to HyperSpace');
     expect(text).toContain('web browser you walk through');
     for (const words of ['Walk', 'Back a page', 'Bookmarks', 'searches the web', 'Enter VR']) expect(text).toContain(words);
     expect(document.activeElement).toBe(start());
@@ -63,6 +63,20 @@ describe('the welcome', () => {
     start().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(splash.isOpen).toBe(false);
     expect(closed).toHaveBeenCalledOnce();
+    window.removeEventListener('keydown', behind);
+  });
+
+  it('hands the keyboard back once closed, so you can walk straight away', () => {
+    const splash = new Splash(document.body, memory());
+    const behind = vi.fn();
+    window.addEventListener('keydown', behind);
+    splash.open();
+    start().click();
+    expect(document.activeElement).not.toBe(start());
+    // Even a key that does reach its old button gets through.
+    start().dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    expect(behind).toHaveBeenCalledTimes(2);
     window.removeEventListener('keydown', behind);
   });
 

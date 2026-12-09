@@ -94,9 +94,23 @@ export class BookmarkStore {
     return this.write();
   }
 
-  /** Replaces a site's details, keeping its place in the list. */
+  /**
+   * Replaces a site's details, keeping its place in the list. Whether it's shared stays as it was
+   * unless `next` says otherwise, as editing a name or address isn't about sharing.
+   */
   update(url: string, next: Bookmark): boolean {
-    this.items = this.items.map((item) => (item.url === url ? next : item));
+    this.items = this.items.map((item) => (item.url === url ? { ...next, ...(next.shared === undefined && item.shared ? { shared: true } : {}) } : item));
+    return this.write();
+  }
+
+  /** Marks a site as shared with friends, or not. False if there's no such site or it can't be kept. */
+  setShared(url: string, shared: boolean): boolean {
+    if (!this.has(url)) return false;
+    this.items = this.items.map((item) => {
+      if (item.url !== url) return item;
+      const { shared: _old, ...rest } = item;
+      return shared ? { ...rest, shared: true } : rest;
+    });
     return this.write();
   }
 

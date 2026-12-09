@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HyperSpace</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070f; overflow: hidden; color: #dfe6ff;
+        font: 14px/1.4 system-ui, sans-serif;
+        /* No trackpad swipe back or forward out of the app. */
+        overscroll-behavior: none; }
+      canvas { display: block; }
+      /* App.placeBrand sits it straight above the compass, its right edge in line. */
+      #brand { position: fixed; right: 16px; top: 10px; display: flex; align-items: center; gap: 8px;
+        font-size: 15px; font-weight: 600; letter-spacing: 0.01em; color: #fff; pointer-events: none;
+        text-shadow: 0 1px 3px rgb(0 0 0 / 70%); }
+      #brand img { display: block; border-radius: 6px; }
+      /* The settings can turn these off. */
+      #brand[hidden], #help[hidden] { display: none; }
+      #help { position: fixed; left: 16px; bottom: 16px; padding: 8px 12px; border-radius: 8px;
+        background: rgb(5 7 15 / 70%); pointer-events: none; max-width: calc(100vw - 230px); }
+      /* No room for it on a small screen, where it would only cover the view. */
+      /* Put away with the HUD's controls. */
+      .hud-away { display: none !important; }
+      /* The help text takes the bottom left, so the VR button moves out of its way. */
+      :is(#bookmarks, #settings, #places) { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(720px, calc(100vw - 32px));
+        max-height: calc(100vh - 48px); overflow-y: auto; box-sizing: border-box; padding: 16px; border-radius: 12px; color: #eef2ff;
+        background: rgb(8 11 24 / 96%); border: 1px solid rgb(223 230 255 / 30%); box-shadow: 0 8px 30px rgb(0 0 0 / 50%); }
+      :is(#bookmarks, #settings, #places)[hidden], :is(#bookmarks, #settings, #places) [hidden] { display: none !important; }
+      /* The welcome, over everything until it's closed. */
+      #splash { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 16px;
+        background: rgb(2 3 10 / 62%); }
+      #splash[hidden] { display: none; }
+      #splash .splash-dialog { box-sizing: border-box; width: min(640px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; padding: 20px 24px;
+        border-radius: 12px; color: #eef2ff; background: rgb(8 11 24 / 97%); border: 1px solid rgb(223 230 255 / 30%); box-shadow: 0 8px 30px rgb(0 0 0 / 50%); }
+      #splash h2 { margin: 0 0 10px; font-size: 20px; }
+      #splash h3 { margin: 16px 0 6px; font-size: 14px; color: #ffd166; }
+      #splash p { margin: 0 0 8px; }
+      #splash .splash-keys { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+      #splash .splash-keys dt { white-space: nowrap; }
+      #splash .splash-keys dd { margin: 0; color: #c3cbe8; }
+      #splash kbd { display: inline-block; min-width: 1.2em; margin-right: 3px; padding: 0 5px; text-align: center; font: inherit; font-size: 12px;
+        border: 1px solid rgb(223 230 255 / 35%); border-radius: 4px; background: rgb(255 255 255 / 8%); }
+      #splash .splash-note { color: #a8b1d3; font-size: 13px; }
+      #splash .splash-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
+      #splash label { display: flex; align-items: center; gap: 6px; color: #c3cbe8; cursor: pointer; }
+      #splash button { padding: 8px 16px; font: inherit; font-weight: 600; color: #10163a; background: #ffd166; border: 0; border-radius: 6px; cursor: pointer; }
+      @media (max-width: 480px) { #splash .splash-keys { grid-template-columns: 1fr; } #splash .splash-keys dd { margin-bottom: 6px; } }
+      :is(#bookmarks, #settings, #places) .account { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; color: #c3cbe8; font-size: 13px; }
+      /* Before signing in, on a server that requires it: nothing else is shown. */
+      #signin { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; padding: 16px;
+        background: radial-gradient(ellipse at 50% 30%, #1a2347 0%, #05070f 70%); }
+      #signin .signin-dialog { box-sizing: border-box; width: min(440px, 100%); padding: 28px 28px 22px; text-align: center; border-radius: 14px;
+        color: #eef2ff; background: rgb(8 11 24 / 92%); border: 1px solid rgb(223 230 255 / 30%); box-shadow: 0 8px 30px rgb(0 0 0 / 50%); }
+      #signin img { display: block; margin: 0 auto 8px; border-radius: 12px; }
+      #signin h2 { margin: 0 0 10px; font-size: 24px; }
+      #signin p { margin: 0 0 16px; }
+      #signin .signin-problem { padding: 8px 10px; border-radius: 6px; color: #ffd9d2; background: rgb(255 120 100 / 14%); }
+      #signin .signin-button { display: inline-block; padding: 10px 22px; font-weight: 600; color: #10163a; background: #ffd166; border-radius: 6px;
+        text-decoration: none; }
+      #signin .signin-button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      #signin .signin-note { margin: 16px 0 0; color: #a8b1d3; font-size: 13px; }
+      :is(#bookmarks, #settings, #places):focus { outline: none; }
+      #settings .environments { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+      #settings .choice.with-thumbnail { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px;
+        border: 1px solid rgb(223 230 255 / 20%); border-radius: 8px; cursor: pointer; }
+      #settings .choice.with-thumbnail:has(input:checked) { border-color: #ffd166; background: rgb(255 209 102 / 10%); }
+      #settings .choice.with-thumbnail input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+      #settings .choice.with-thumbnail:has(input:focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
+      #settings .thumbnail { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; background: #0b1030; }
+      #settings .layouts { margin-top: 12px; }
+      #settings .trees { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+      #settings .trees label { flex: 0 0 auto; }
+      #settings .trees input[type="range"] { flex: 1 1 auto; width: auto; margin: 0; padding: 0; accent-color: #ffd166; }
+      #settings .tree-density-value { flex: 0 0 5em; color: #eef2ff; font-size: 13px; }
+      #settings .profile-who { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+      #settings .profile-picture { border-radius: 50%; }
+      #settings .profile-email { margin: 0; overflow-wrap: anywhere; }
+      #settings .danger-zone { margin-top: 24px; padding: 4px 12px 12px; border: 1px solid #ff8a7a; border-radius: 8px; background: rgb(255 120 100 / 6%); }
+      #settings .danger-zone h3 { color: #ffb4a8; }
+      #settings .danger-zone label { margin-bottom: 8px; }
+      #settings button.quiet.danger { color: #fff; background: #c0392b; font-weight: 600; }
+      :is(#bookmarks, #settings, #places) h2 { margin: 0 0 12px; font-size: 16px; }
+      :is(#bookmarks, #settings, #places) label { display: block; font-size: 13px; color: #c3cbe8; flex: 1 1 160px; min-width: 0; }
+      :is(#bookmarks, #settings, #places) input { display: block; box-sizing: border-box; width: 100%; margin-top: 4px; padding: 8px; font: inherit; color: #fff;
+        background: rgb(255 255 255 / 8%); border: 1px solid rgb(223 230 255 / 35%); border-radius: 6px; }
+      :is(#bookmarks, #settings, #places) button { padding: 7px 12px; font: inherit; font-weight: 600; color: #10163a; background: #ffd166; border: 0;
+        border-radius: 6px; cursor: pointer; white-space: nowrap; }
+      :is(#bookmarks, #settings, #places) button.quiet { color: #eef2ff; background: rgb(255 255 255 / 12%); font-weight: 400; }
+      :is(#bookmarks, #settings, #places) button:disabled { opacity: 0.35; cursor: default; }
+      :is(#bookmarks, #settings, #places) .add-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
+      /* Reaches the panel's edges, so that nothing shows around it as the list scrolls beneath. */
+      :is(#bookmarks, #settings, #places) .panel-head { position: sticky; top: -16px; z-index: 1; display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; margin: -16px -16px 12px; padding: 12px 16px; background: rgb(8 11 24); border-bottom: 1px solid rgb(223 230 255 / 18%); }
+      :is(#bookmarks, #settings, #places) .panel-head h2 { margin: 0; }
+      :is(#bookmarks, #settings, #places) h3 { margin: 16px 0 8px; font-size: 14px; }
+      :is(#bookmarks, #settings, #places) .hint { margin: 0 0 8px; color: #a8b1d3; font-size: 13px; }
+      :is(#bookmarks, #settings, #places) .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+      :is(#bookmarks, #settings, #places) .error { margin: 0 0 10px; color: #ffb4a8; font-size: 13px; flex-basis: 100%; }
+      :is(#bookmarks, #settings, #places) .error:empty { display: none; }
+      :is(#bookmarks, #settings, #places) ul { list-style: none; margin: 0 0 12px; padding: 0; }
+      :is(#bookmarks, #settings, #places) li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; border-top: 1px solid rgb(223 230 255 / 18%); }
+      :is(#bookmarks, #settings, #places) li.editing { align-items: flex-end; }
+      :is(#bookmarks, #settings, #places) li button { padding: 5px 8px; }
+      :is(#bookmarks, #settings, #places) .site { flex: 1 1 180px; min-width: 0; }
+      :is(#bookmarks, #settings, #places) .site strong, :is(#bookmarks, #settings, #places) .site small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* Wraps, unlike the address above it: it's a sentence to read. */
+      :is(#bookmarks, #settings, #places) .site small.refused-note { white-space: normal; color: #ffcf8a; margin-top: 2px; }
+      :is(#bookmarks, #settings, #places) .site strong { font-weight: 600; }
+      :is(#bookmarks, #settings, #places) .site small { color: #a8b1d3; }
+      /* The Settings panel's tabs: the landscape, friends and feeds. */
+      :is(#bookmarks, #settings, #places) .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+      :is(#bookmarks, #settings, #places) .tabs button[aria-selected="true"] { color: #10163a; background: #ffd166; font-weight: 600; }
+      :is(#bookmarks, #settings, #places) h3[tabindex]:focus { outline: none; }
+      :is(#bookmarks, #settings, #places) .notice { margin: 0 0 10px; color: #b9f3c4; font-size: 13px; }
+      :is(#bookmarks, #settings, #places) .notice:empty { display: none; }
+      :is(#bookmarks, #settings, #places) li.empty { display: block; color: #a8b1d3; font-size: 13px; }
+      :is(#bookmarks, #settings, #places) fieldset { margin: 0 0 8px; padding: 0; border: 0; }
+      :is(#bookmarks, #settings, #places) legend { margin: 0 0 6px; padding: 0; font-size: 13px; color: #c3cbe8; }
+      :is(#bookmarks, #settings, #places) label.choice { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; color: #eef2ff; cursor: pointer; }
+      :is(#bookmarks, #settings, #places) input:is([type="radio"], [type="checkbox"]) { display: inline-block; flex: none; width: 18px; height: 18px;
+        margin: 0; padding: 0; accent-color: #ffd166; }
+      /* Room to breathe: a little wider, more padding, and space between the sections of a tab. */
+      #settings { width: min(760px, calc(100vw - 32px)); padding: 22px 24px; }
+      #settings .tabs { margin: 4px 0 20px; }
+      #settings h3 { margin: 22px 0 10px; font-size: 15px; }
+      #settings [role="tabpanel"] > :first-child, #settings [role="tabpanel"] > section > :first-child { margin-top: 0; }
+      #settings fieldset { margin: 0 0 22px; }
+      #settings legend { margin-bottom: 10px; font-size: 14px; font-weight: 600; color: #eef2ff; }
+      #settings label.choice:not(.with-thumbnail) { width: fit-content; flex: none; padding: 6px 10px 6px 6px; margin: 0 0 4px; border-radius: 8px; }
+      #settings label.choice:not(.with-thumbnail):hover { background: rgb(255 255 255 / 6%); }
+      #settings label.help-choice { margin-top: 6px; }
+      #settings .trees { margin: 0 0 18px; gap: 14px; }
+      #settings .trees label { font-size: 14px; font-weight: 600; color: #eef2ff; }
+      #settings .environments { gap: 10px; }
+      :is(#bookmarks, #settings, #places) button.share-toggle { padding: 3px 10px; border-radius: 999px; font-size: 12px; }
+      :is(#bookmarks, #settings, #places) button.share-toggle[aria-pressed="true"] { color: #0d2a17; background: #8ee6a4; font-weight: 600; }
+      :is(#bookmarks, #settings, #places) .signin-link { display: inline-block; padding: 7px 12px; font-weight: 600; color: #10163a; background: #ffd166; border-radius: 6px;
+        text-decoration: none; }
+      :is(#bookmarks, #settings, #places) button:focus-visible, :is(#bookmarks, #settings, #places) .signin-link:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      #search-input { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; }
+      #VRButton { left: auto !important; right: 16px !important; bottom: 16px !important; }
+      @media (max-width: 760px), (max-height: 520px) {
+        #help { display: none; }
+        /* The help line's corner is free, and the HUD's settings take the other. */
+        #VRButton { right: auto !important; left: 16px !important; }
+      }
+      #help kbd { font: inherit; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <div id="brand"><img src="/logo.svg" alt="" width="28" height="28" /><span>HyperSpace</span></div>
+    <div id="help">
+      Drag to look · <kbd>←</kbd><kbd>→</kbd> turn · <kbd>↑</kbd><kbd>↓</kbd> walk ·
+      <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> step sideways · <kbd>Shift</kbd>+<kbd>↑</kbd><kbd>↓</kbd> look ·
+      <kbd>Space</kbd>/<kbd>Click</kbd> open · <kbd>Backspace</kbd> back ·
+      <kbd>H</kbd> home · <kbd>V</kbd> valley · <kbd>B</kbd> bookmarks · <kbd>P</kbd> places · <kbd>S</kbd> settings ·
+      <kbd>M</kbd> mouse look · <kbd>U</kbd> hide controls · <kbd>?</kbd> welcome
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

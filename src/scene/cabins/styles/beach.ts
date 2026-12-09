@@ -1,6 +1,6 @@
 /**
- * A striped beach hut under palm thatch, standing on sand. The thatch is what it is, whatever the
- * site's colours, and the stripes only take a pale wash of them.
+ * A striped beach hut under palm thatch, standing on sand, its stripes in one of the beach's
+ * pastel paints.
  */
 import * as THREE from 'three';
 import { mulberry32 } from '../../../util/random';
@@ -52,8 +52,8 @@ function addPalmThatch(group: THREE.Group, width: number, depth: number, rise: n
 export default defineCabin({
   style: 'beach',
   display: true,
-  walls: { texture: 'stripes', color: '#e6d6b4', lift: 0.55 },
-  roof: { color: '#a88f4e', followsSite: false, shape: (width, depth) => buildHipRoofGeometry(width, depth, RISE) },
+  walls: { finishes: ['beach stripes'] },
+  roof: { finishes: ['palm'], shape: (width, depth) => buildHipRoofGeometry(width, depth, RISE) },
   windows: { width: 0.8, height: 0.6 },
   decorate({ group, roof }) {
     addPalmThatch(group, roof.width, roof.depth, RISE);

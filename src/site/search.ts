@@ -99,10 +99,11 @@ export function parseWikipediaResults(body: string): SearchResult[] {
   const data = JSON.parse(body) as { query?: { search?: { title: string; snippet?: string }[] } };
   // The snippets are HTML, so they're read as HTML, and only their text is kept.
   const toText = (html: string) => clean(new DOMParser().parseFromString(html, 'text/html').body.textContent);
-  return (data.query?.search ?? []).slice(0, MAX_RESULTS).map((hit) => ({
+  const hits = Array.isArray(data.query?.search) ? data.query.search : [];
+  return hits.filter((hit) => typeof hit?.title === 'string' && hit.title).slice(0, MAX_RESULTS).map((hit) => ({
     title: hit.title,
     url: `${WIKIPEDIA}/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`,
-    snippet: toText(hit.snippet ?? ''),
+    snippet: toText(typeof hit.snippet === 'string' ? hit.snippet : ''),
   }));
 }
 
@@ -116,9 +117,20 @@ export async function runSearch(query: string, fetchFn: typeof fetch = fetch.bin
     console.warn('Web search failed, trying Wikipedia:', err);
   }
   const api = `${WIKIPEDIA}/w/api.php?action=query&list=search&format=json&srlimit=${MAX_RESULTS}&srsearch=${encodeURIComponent(query)}`;
-  const response = await fetchFn(proxied(api));
-  if (!response.ok) throw new SiteLoadError('The search engines could not be reached');
-  return { source: 'Wikipedia', results: parseWikipediaResults(await response.text()) };
+  const unreachable = new SiteLoadError('The search engines could not be reached');
+  let response: Response;
+  try {
+    response = await fetchFn(proxied(api));
+  } catch {
+    throw unreachable;
+  }
+  if (!response.ok) throw unreachable;
+  try {
+    return { source: 'Wikipedia', results: parseWikipediaResults(await response.text()) };
+  } catch {
+    // Not the answer asked for: a page about a block, say, rather than JSON.
+    throw unreachable;
+  }
 }
 
 const PALETTE = { background: '#10142b', surface: '#f7f5ee', text: '#1d2238', heading: '#141a35', link: '#1a4fb5', accent: '#d9a441' };

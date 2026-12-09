@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>How it works · HyperSpace</title>
+  <meta name="description" content="How HyperSpace works: bookmarks as cabins, websites as buildings with posters, boards and doors, five night landscapes, villages for friends and feeds, the controls, and how it keeps you safe." />
+  <meta name="theme-color" content="#03040c" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="stylesheet" href="/site/styles.css" />
+  <!-- TODO: once the site has its public address, make og:url and og:image absolute (https://your-domain/...), as some services require. -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="HyperSpace" />
+  <meta property="og:title" content="How it works · HyperSpace" />
+  <meta property="og:description" content="How HyperSpace works: bookmarks as cabins, websites as buildings with posters, boards and doors, five night landscapes, villages for friends and feeds, the controls, and how it keeps you safe." />
+  <meta property="og:url" content="/about/" />
+  <meta property="og:image" content="/site/images/og.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="A night valley of lamp-lit cabins under the moon, with the words: HyperSpace, the web as places you walk through." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="How it works · HyperSpace" />
+  <meta name="twitter:description" content="How HyperSpace works: bookmarks as cabins, websites as buildings with posters, boards and doors, five night landscapes, villages for friends and feeds, the controls, and how it keeps you safe." />
+  <meta name="twitter:image" content="/site/images/og.jpg" />
+  <script src="/site/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="/" aria-label="HyperSpace home">
+        <img src="/logo.svg" alt="" width="34" height="34" />
+        <span>Hyper<span>Space</span></span>
+      </a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">
+        <svg class="icon-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <svg class="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+      <nav class="site-nav" id="site-nav" aria-label="Main">
+        <ul>
+            <li><a href="/">Home</a></li>
+            <li><a href="/about/" aria-current="page">How it works</a></li>
+            <li><a href="/contact/">Contact</a></li>
+        </ul>
+        <a class="btn btn-primary" href="/app/">Launch HyperSpace</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero" aria-labelledby="page-title">
+      <canvas class="starfield" aria-hidden="true"></canvas>
+      <div class="moon" aria-hidden="true"></div>
+      <svg class="mountains" viewBox="0 0 1440 300" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="about-far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fa2e6"/><stop offset="0.45" stop-color="#4a5ca8"/><stop offset="1" stop-color="#1a2352"/></linearGradient>
+          <linearGradient id="about-near" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c9d4ff"/><stop offset="0.25" stop-color="#6f83cf"/><stop offset="1" stop-color="#0d1430"/></linearGradient>
+          <linearGradient id="about-ground" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b1230"/><stop offset="1" stop-color="#03040c"/></linearGradient>
+        </defs>
+        <path fill="url(#about-far)" opacity="0.55" d="M0 170 L60 120 L110 150 L170 80 L230 140 L290 105 L350 150 L420 70 L480 130 L540 100 L610 150 L680 60 L740 125 L800 95 L870 145 L940 75 L1000 130 L1070 100 L1130 150 L1200 85 L1260 135 L1330 95 L1390 140 L1440 110 L1440 300 L0 300 Z"/>
+        <path fill="url(#about-near)" d="M0 210 L50 170 L95 195 L150 130 L210 190 L265 160 L320 205 L390 125 L450 185 L505 160 L560 200 L640 115 L700 180 L760 150 L830 205 L900 135 L955 185 L1015 160 L1080 210 L1150 140 L1210 190 L1270 165 L1340 205 L1400 160 L1440 185 L1440 300 L0 300 Z"/>
+        <path fill="url(#about-ground)" d="M0 250 C240 232 480 262 720 246 C960 230 1200 258 1440 240 L1440 300 L0 300 Z"/>
+      </svg>
+      <div class="wrap">
+        <span class="kicker">How it works</span>
+        <h1 id="page-title">A browser you walk around in</h1>
+        <p class="lede">HyperSpace reads ordinary web pages and builds them as places: a valley of cabins for your bookmarks, a room for every page, doors for its links. Here's a tour.</p>
+        <nav class="toc" aria-label="On this page">
+          <ul>
+            <li><a href="#landscape">The landscape</a></li>
+            <li><a href="#inside">Inside a site</a></li>
+            <li><a href="#doors">Doors and hatches</a></li>
+            <li><a href="#environments">Environments</a></li>
+            <li><a href="#villages">Villages</a></li>
+            <li><a href="#hud">HUD and settings</a></li>
+            <li><a href="#controls">Controls</a></li>
+            <li><a href="#requirements">Requirements and privacy</a></li>
+            <li><a href="#faq">FAQ</a></li>
+          </ul>
+        </nav>
+      </div>
+    </section>
+
+    <section class="section" aria-label="The tour">
+      <div class="wrap">
+        <article class="feature-row" id="landscape" aria-labelledby="landscape-title">
+          <div class="feature-text reveal">
+            <span class="kicker">1 · The landscape</span>
+            <h2 id="landscape-title">Your bookmarks are cabins</h2>
+            <p>You arrive in a moonlit clearing. Paths wind away from it, and every bookmark is a cabin along them, its windows glowing and its door dressed with the site's logo, title and a line of its description.</p>
+            <ul>
+              <li>Cabins take on a style of their own: log, clapboard, thatched and more.</li>
+              <li>A site's place in your list is how near the start its cabin stands.</li>
+              <li>The podium where the paths meet searches the web, and the results go up as a cabin beside it.</li>
+              <li>Stars wheel slowly overhead, the moon crosses the sky, and now and then a shooting star.</li>
+            </ul>
+          </div>
+          <div class="feature-media reveal">
+            <figure class="shot">
+            <a href="/site/images/landscape.jpg"><img src="/site/images/landscape.jpg" srcset="/site/images/landscape-800.jpg 800w, /site/images/landscape.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="Cabins along dirt paths in a mountain valley at night, the NASA and Wikipedia doors visible, a full moon above snowy peaks and a fingerpost pointing to the xkcd village." loading="lazy" decoding="async" /></a>
+            <figcaption>The valley at night: NASA and Wikipedia cabins, and a fingerpost to another village.</figcaption>
+          </figure>
+            <figure class="shot">
+            <a href="/site/images/door.jpg"><img src="/site/images/door.jpg" srcset="/site/images/door-800.jpg 800w, /site/images/door.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="A clapboard cabin with a black door carrying the NASA logo and description, between lit torches and glowing windows." loading="lazy" decoding="async" /></a>
+            <figcaption>Each door carries its site's logo, title and description.</figcaption>
+          </figure>
+          </div>
+        </article>
+
+        <article class="feature-row flip" id="inside" aria-labelledby="inside-title">
+          <div class="feature-text reveal">
+            <span class="kicker">2 · Inside a site</span>
+            <h2 id="inside-title">Walk into a website as a building</h2>
+            <p>Open a door and you step into the page. Everything you see comes from the page itself, laid out to be read a few steps away:</p>
+            <ul>
+              <li><strong>Posters</strong> carry its text in its own fonts and colours, with its pictures beside the words they go with. Read in order: down the left wall, across, and back up the right.</li>
+              <li><strong>The far wall</strong> hangs the page's main picture like a gallery, with a brass plaque giving its description and caption (xkcd's jokes included).</li>
+              <li><strong>The room itself</strong> is the site's: wallpaper from its background, a band from its header, a carpet in its accent colour, and its logo and title on a podium in the middle.</li>
+              <li><strong>Long pages</strong> become a chain of rooms, with a door onward to the next one.</li>
+            </ul>
+          </div>
+          <div class="feature-media reveal">
+            <figure class="shot">
+            <a href="/site/images/inside-wikipedia.jpg"><img src="/site/images/inside-wikipedia.jpg" srcset="/site/images/inside-wikipedia-800.jpg 800w, /site/images/inside-wikipedia.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="Inside the Wikipedia article on the Moon: a photograph of the Moon on the far wall with a brass plaque, posters of the article on the side walls, a door onward labelled Moon, and the Wikipedia logo on a podium." loading="lazy" decoding="async" /></a>
+            <figcaption>Wikipedia's article on the Moon: posters along the walls, the photograph on the far wall.</figcaption>
+          </figure>
+            <div class="pair">
+              <figure class="shot">
+            <a href="/site/images/far-wall.jpg"><img src="/site/images/far-wall.jpg" srcset="/site/images/far-wall-800.jpg 800w, /site/images/far-wall.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The Moon photograph hung on the far wall with a brass plaque that reads: Full Moon in the darkness of the night sky." loading="lazy" decoding="async" /></a>
+            <figcaption>The far wall and its plaque.</figcaption>
+          </figure>
+              <figure class="shot">
+            <a href="/site/images/inside-johnlewis.jpg"><img src="/site/images/inside-johnlewis.jpg" srcset="/site/images/inside-johnlewis-800.jpg 800w, /site/images/inside-johnlewis.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The John Lewis building, in cream patterned wallpaper with grey beams, boards of offers on the walls and the shop's name on a podium." loading="lazy" decoding="async" /></a>
+            <figcaption>A shop in its own colours.</figcaption>
+          </figure>
+            </div>
+          </div>
+        </article>
+
+        <article class="feature-row" id="doors" aria-labelledby="doors-title">
+          <div class="feature-text reveal">
+            <span class="kicker">3 · Doors and hatches</span>
+            <h2 id="doors-title">Links are doors you open</h2>
+            <p>A site's main menu becomes a row of doors by the entrance, each with the title and logo of the page behind it. Paging links, like a comic's <em>Previous</em> and <em>Next</em>, stand either side of the far wall's picture.</p>
+            <p>Other menus, topic lists and grids of cards become <strong>boards of hatches</strong>: little doors, one to each link, carrying the card's picture, title and price or blurb. Point at one to see where it leads, and open it to walk on.</p>
+            <p>Every room also has a door back to the valley, which swings open onto the night sky.</p>
+          </div>
+          <div class="feature-media reveal">
+            <figure class="shot">
+            <a href="/site/images/room-doors.jpg"><img src="/site/images/room-doors.jpg" srcset="/site/images/room-doors-800.jpg 800w, /site/images/room-doors.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="Inside NASA: a door labelled Explore Roman's First Images with the NASA logo, next to a Featured News poster and a board of article hatches with space pictures." loading="lazy" decoding="async" /></a>
+            <figcaption>NASA's doors and a board of article hatches.</figcaption>
+          </figure>
+            <div class="pair">
+              <figure class="shot">
+            <a href="/site/images/board-hatches.jpg"><img src="/site/images/board-hatches.jpg" srcset="/site/images/board-hatches-800.jpg 800w, /site/images/board-hatches.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="A John Lewis board titled Something extra this Christmas, with three picture hatches." loading="lazy" decoding="async" /></a>
+            <figcaption>A board of hatches from a shop's cards.</figcaption>
+          </figure>
+              <figure class="shot">
+            <a href="/site/images/hatch.jpg"><img src="/site/images/hatch.jpg" srcset="/site/images/hatch-800.jpg 800w, /site/images/hatch.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="Close up of a hatch with a label naming the link it opens onto." loading="lazy" decoding="async" /></a>
+            <figcaption>Pointing at a hatch names its link.</figcaption>
+          </figure>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section section-alt anchor-section" id="environments" aria-labelledby="env-title">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <span class="kicker">4 · Environments</span>
+          <h2 id="env-title">Five places to stand your village</h2>
+          <p>Choose where your cabins stand from <strong>Settings → Landscape</strong>. Each is always night, and looks the same on every visit.</p>
+        </div>
+        <div class="env-grid">
+          <figure class="shot reveal">
+            <a href="/site/images/env-mountains.jpg"><img src="/site/images/env-mountains.jpg" srcset="/site/images/env-mountains-800.jpg 800w, /site/images/env-mountains.jpg 1600w" sizes="(min-width: 1180px) 560px, (min-width: 620px) 50vw, 100vw" width="1600" height="900" alt="The mountain valley: grass, dirt paths, the search podium and cabins under a full moon, ringed by snowy blue peaks." loading="lazy" decoding="async" /></a>
+            <figcaption><strong>Mountain valley.</strong> Grass and dirt paths, ringed by snow-capped peaks.</figcaption>
+          </figure>
+          <figure class="shot reveal">
+            <a href="/site/images/env-island.jpg"><img src="/site/images/env-island.jpg" srcset="/site/images/env-island-800.jpg 800w, /site/images/env-island.jpg 1600w" sizes="(min-width: 1180px) 560px, (min-width: 620px) 50vw, 100vw" width="1600" height="900" alt="The island: sand underfoot, boardwalk paths, palm trees and cabins under the moon, with the sea on the horizon." loading="lazy" decoding="async" /></a>
+            <figcaption><strong>Island.</strong> Sand, boardwalks and palms, with the sea all round.</figcaption>
+          </figure>
+          <figure class="shot reveal">
+            <a href="/site/images/env-city.jpg"><img src="/site/images/env-city.jpg" srcset="/site/images/env-city-800.jpg 800w, /site/images/env-city.jpg 1600w" sizes="(min-width: 1180px) 560px, (min-width: 620px) 50vw, 100vw" width="1600" height="900" alt="The city park: pale flagstones and red brick paths, cabins and trees, with lit tower blocks behind." loading="lazy" decoding="async" /></a>
+            <figcaption><strong>City park.</strong> Flagstones and brick walks, street lamps and a skyline.</figcaption>
+          </figure>
+          <figure class="shot reveal">
+            <a href="/site/images/env-moon.jpg"><img src="/site/images/env-moon.jpg" srcset="/site/images/env-moon-800.jpg 800w, /site/images/env-moon.jpg 1600w" sizes="(min-width: 1180px) 560px, (min-width: 620px) 50vw, 100vw" width="1600" height="900" alt="The Moon: grey dust and cabins inside a crater's rim, with the Earth in the black sky." loading="lazy" decoding="async" /></a>
+            <figcaption><strong>The Moon.</strong> Grey dust, a crater's rim and the Earth overhead.</figcaption>
+          </figure>
+          <figure class="shot reveal">
+            <a href="/site/images/env-wasteland.jpg"><img src="/site/images/env-wasteland.jpg" srcset="/site/images/env-wasteland-800.jpg 800w, /site/images/env-wasteland.jpg 1600w" sizes="(min-width: 1180px) 1116px, (min-width: 620px) 100vw, 100vw" width="1600" height="900" alt="The wasteland: cabins on cracked, parched earth under a sickly yellow moon, ringed by broken concrete ruins, a leaning pylon and a water tower, fires burning in oil drums against an orange-brown haze." loading="lazy" decoding="async" /></a>
+            <figcaption><strong>Wasteland.</strong> Cracked earth and broken tarmac, ruins all round, and fires burning in oil drums.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <article class="feature-row flip anchor-section" id="villages" aria-labelledby="villages-title">
+          <div class="feature-text reveal">
+            <span class="kicker">5 · Villages</span>
+            <h2 id="villages-title">Friends and feeds are villages of their own</h2>
+            <p>Around your own cabins, every RSS or Atom feed you follow, and every friend who shares links with you, gets a village in its own clearing.</p>
+            <ul>
+              <li>A feed's village has a cabin for each of its latest stories; open one to read the article.</li>
+              <li>A friend's village has a cabin for each link they share, dressed as its site.</li>
+              <li>A board at the edge of each village names it. In your own clearing, a <strong>fingerpost</strong> has an arm pointing to each village: open an arm to go there.</li>
+              <li>Villages refresh by themselves, so new stories and links just appear.</li>
+            </ul>
+            <p>Feeds work without an account. Friends need one: invite them by email, and choose whether they see all your bookmarks or just the ones you mark <em>Shared</em>.</p>
+          </div>
+          <div class="feature-media reveal">
+            <figure class="shot">
+            <a href="/site/images/feed-village.jpg"><img src="/site/images/feed-village.jpg" srcset="/site/images/feed-village-800.jpg 800w, /site/images/feed-village.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="The xkcd feed's village: clapboard cabins with the xkcd logo on their doors, each named after a recent comic, along a winding path." loading="lazy" decoding="async" /></a>
+            <figcaption>A feed's village: one cabin for each recent xkcd comic.</figcaption>
+          </figure>
+            <figure class="shot">
+            <a href="/site/images/village-sign.jpg"><img src="/site/images/village-sign.jpg" srcset="/site/images/village-sign-800.jpg 800w, /site/images/village-sign.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="A signboard reading xkcd.com, Feed, at the edge of a village clearing, with cabins and pines behind it." loading="lazy" decoding="async" /></a>
+            <figcaption>The board at the edge of a village names it.</figcaption>
+          </figure>
+          </div>
+        </article>
+
+        <article class="feature-row anchor-section" id="hud" aria-labelledby="hud-title">
+          <div class="feature-text reveal">
+            <span class="kicker">6 · HUD and settings</span>
+            <h2 id="hud-title">Everything to hand</h2>
+            <p>A head-up display keeps you oriented, and it's part of the 3D scene, so it works with a controller in a headset too.</p>
+            <ul>
+              <li><strong>Compass</strong> at the top right, turning with you, with the HyperSpace name above it and a wide <strong>Home</strong> button straight under it that takes you back to where you started.</li>
+              <li><strong>Breadcrumbs</strong> at the top left: click one to go straight back.</li>
+              <li><strong>Buttons</strong> for everything the keyboard does, and a slider that sets how fast you walk, from a quarter to four times normal.</li>
+              <li><strong>Bookmarks</strong> to add, rename, reorder or move to a site; <strong>Places</strong>, once there's a feed or a friend's village to go to; and the <strong>Settings</strong> cog at the bottom right, for your landscape, friends and feeds.</li>
+              <li><strong>Hide</strong>, beside the cog (or <kbd>U</kbd>), puts it all away for a clear view; a small arrow at the top right brings it back.</li>
+            </ul>
+            <p>On a phone the buttons stay big enough to tap, and the line of keyboard help is left off.</p>
+            <figure class="shot shot-phone">
+              <a href="/site/images/hud-phone.jpg"><img src="/site/images/hud-phone.jpg" srcset="/site/images/hud-phone-390.jpg 390w, /site/images/hud-phone.jpg 780w" sizes="170px" width="780" height="1688" alt="HyperSpace on a phone: the HUD down the right side, with the name and compass at the top, a Home button, the movement buttons, Bookmarks, Places, the speed slider, and the hide and settings buttons, beside a NASA cabin." loading="lazy" decoding="async" /></a>
+              <figcaption>On a phone: big enough to tap, with no keyboard help.</figcaption>
+            </figure>
+            <p>HyperSpace remembers where you were, so a reload puts you back in the same room. Signed in, you pick up where you left off on any device.</p>
+          </div>
+          <div class="feature-media reveal">
+            <figure class="shot">
+            <a href="/site/images/hud.jpg"><img src="/site/images/hud.jpg" srcset="/site/images/hud-800.jpg 800w, /site/images/hud.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="The valley with the HUD showing: the HyperSpace name above the compass at the top right, a wide Home button under it, the movement buttons, Bookmarks and Places, a speed slider, the hide button and settings cog at the bottom, and a line of keyboard help along the bottom of the screen." loading="lazy" decoding="async" /></a>
+            <figcaption>The HUD: name and compass, Home, the buttons, speed slider, hide and settings.</figcaption>
+          </figure>
+            <div class="pair">
+              <figure class="shot">
+            <a href="/site/images/settings.jpg"><img src="/site/images/settings.jpg" srcset="/site/images/settings-800.jpg 800w, /site/images/settings.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The Settings panel on its Landscape tab, with thumbnails for Mountain valley, Island, City park and The Moon, and a choice of how cabins stand." loading="lazy" decoding="async" /></a>
+            <figcaption>Settings: pick your landscape.</figcaption>
+          </figure>
+              <figure class="shot">
+            <a href="/site/images/places.jpg"><img src="/site/images/places.jpg" srcset="/site/images/places-800.jpg 800w, /site/images/places.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The Places panel listing Your cabins and the xkcd.com feed village, each with a button to go there." loading="lazy" decoding="async" /></a>
+            <figcaption>Places: jump to any village.</figcaption>
+          </figure>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section section-alt anchor-section" id="controls" aria-labelledby="controls-title">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <span class="kicker">7 · Controls</span>
+          <h2 id="controls-title">Getting about</h2>
+          <p>On the desktop, use the keyboard and mouse, or the HUD's buttons. In a headset, the controllers do it all.</p>
+        </div>
+        <div class="table-wrap reveal">
+          <table class="controls-table">
+            <caption>Desktop and headset controls</caption>
+            <thead>
+              <tr><th scope="col">Action</th><th scope="col">Keyboard</th><th scope="col">Mouse</th><th scope="col">Headset</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Walk</th><td data-label="Keyboard"><kbd>↑</kbd> <kbd>↓</kbd></td><td data-label="Mouse">Hold the HUD's arrows</td><td data-label="Headset">Left stick</td></tr>
+              <tr><th scope="row">Turn</th><td data-label="Keyboard"><kbd>←</kbd> <kbd>→</kbd></td><td data-label="Mouse">Drag (as if pulling the scene round), or <kbd>M</kbd> for captured mouse look (<kbd>Esc</kbd> to leave)</td><td data-label="Headset">Turn your head, or the right stick to snap-turn</td></tr>
+              <tr><th scope="row">Step sideways</th><td data-label="Keyboard"><kbd>Shift</kbd> + <kbd>←</kbd> <kbd>→</kbd></td><td data-label="Mouse">Hold the HUD's arrows</td><td data-label="Headset"></td></tr>
+              <tr><th scope="row">Look up and down</th><td data-label="Keyboard"><kbd>Shift</kbd> + <kbd>↑</kbd> <kbd>↓</kbd></td><td data-label="Mouse">Drag</td><td data-label="Headset">Look</td></tr>
+              <tr><th scope="row">Change walking speed</th><td data-label="Keyboard"></td><td data-label="Mouse">The slider under the HUD's buttons</td><td data-label="Headset">The same slider, with the controller</td></tr>
+              <tr><th scope="row">Open a door or link</th><td data-label="Keyboard"><kbd>Space</kbd>, <kbd>E</kbd> or <kbd>Enter</kbd></td><td data-label="Mouse">Click it</td><td data-label="Headset">Point and pull the trigger</td></tr>
+              <tr><th scope="row">Back a page</th><td data-label="Keyboard"><kbd>Backspace</kbd></td><td data-label="Mouse">HUD back button</td><td data-label="Headset"><kbd>B</kbd> button</td></tr>
+              <tr><th scope="row">Back to the valley</th><td data-label="Keyboard"><kbd>V</kbd></td><td data-label="Mouse">HUD house button, or the door in any room</td><td data-label="Headset">The door in any room</td></tr>
+              <tr><th scope="row">Home: back to the start</th><td data-label="Keyboard"><kbd>H</kbd></td><td data-label="Mouse">HUD <em>Home</em>, the wide button straight under the compass</td><td data-label="Headset">HUD <em>Home</em></td></tr>
+              <tr><th scope="row">Bookmarks</th><td data-label="Keyboard"><kbd>B</kbd></td><td data-label="Mouse">HUD Bookmarks button</td><td data-label="Headset"></td></tr>
+              <tr><th scope="row">Settings</th><td data-label="Keyboard"><kbd>S</kbd></td><td data-label="Mouse">HUD cog, bottom right</td><td data-label="Headset"></td></tr>
+              <tr><th scope="row">Places: another village</th><td data-label="Keyboard"><kbd>P</kbd></td><td data-label="Mouse">HUD <em>Places</em> (shown once there's a feed or a friend), or an arm of the fingerpost</td><td data-label="Headset">An arm of the fingerpost</td></tr>
+              <tr><th scope="row">Hide the HUD, and bring it back</th><td data-label="Keyboard"><kbd>U</kbd></td><td data-label="Mouse">HUD hide button, bottom left of the controls; then the small down arrow at the top right</td><td data-label="Headset">The same buttons, with the controller</td></tr>
+              <tr><th scope="row">The welcome</th><td data-label="Keyboard"><kbd>?</kbd></td><td data-label="Mouse"></td><td data-label="Headset"></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section anchor-section" id="requirements" aria-labelledby="req-title">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <span class="kicker">8 · Requirements and privacy</span>
+          <h2 id="req-title">What you need, and how it keeps you safe</h2>
+        </div>
+        <div class="info-grid">
+          <div class="info reveal">
+            <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span> On the desktop</h3>
+            <ul>
+              <li>A modern browser with WebGL: current Chrome, Edge, Firefox or Safari.</li>
+              <li>A keyboard and mouse or trackpad.</li>
+              <li>A reasonably recent graphics chip; rooms are textured, so more GPU helps.</li>
+            </ul>
+          </div>
+          <div class="info reveal">
+            <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 9a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-3l-1.6-2a1.8 1.8 0 0 0-2.8 0L9 17H6a3 3 0 0 1-3-3z"/><circle cx="8" cy="11.5" r="1.5"/><circle cx="16" cy="11.5" r="1.5"/></svg></span> In VR</h3>
+            <ul>
+              <li>A WebXR headset, such as a Meta Quest, using its own browser.</li>
+              <li>A secure (HTTPS) address, which WebXR requires.</li>
+              <li>Press <strong>Enter VR</strong>, then walk with the left stick and open with the trigger.</li>
+            </ul>
+          </div>
+          <div class="info reveal">
+            <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg></span> No site scripts run</h3>
+            <p>Pages are cleaned before they're shown: scripts and event handlers are removed, and the page is laid out in a sandboxed frame that isn't allowed to run anything. Pages built entirely by JavaScript may open as an empty room, with a note saying so.</p>
+          </div>
+          <div class="info reveal">
+            <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></svg></span> A sandboxed proxy</h3>
+            <p>Pages and pictures are fetched through HyperSpace's own server, which refuses private addresses, sends no cookies and caps sizes and time. Sites never see your sign-ins, and forms aren't shown. A server can require signing in with Google, so that only people with an account can use it.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt anchor-section" id="faq" aria-labelledby="faq-title">
+      <div class="wrap wrap-narrow">
+        <div class="section-head reveal">
+          <span class="kicker">9 · FAQ</span>
+          <h2 id="faq-title">Questions</h2>
+        </div>
+        <div class="faq reveal">
+          <details>
+            <summary>Do I need a VR headset?</summary>
+            <div class="answer"><p>No. HyperSpace works in an ordinary desktop browser with the keyboard and mouse. A headset just puts you inside it.</p></div>
+          </details>
+          <details>
+            <summary>Does every website work?</summary>
+            <div class="answer"><p>Most server-rendered sites work well: news, encyclopaedias, blogs, shops and web comics. Pages that are built entirely by JavaScript can come out empty, since no site scripts run. Some large sites refuse automated visitors; their cabins say so rather than showing nothing.</p></div>
+          </details>
+          <details>
+            <summary>Can I sign in to sites or fill in forms?</summary>
+            <div class="answer"><p>No. Cookies are never sent to the sites you visit and forms aren't shown, so there's no signing in to them. That's part of what keeps browsing in HyperSpace safe.</p></div>
+          </details>
+          <details>
+            <summary>Do I need an account?</summary>
+            <div class="answer"><p>That depends on the server. Where sign-in isn't set up, as when you run HyperSpace on your own computer, there are no accounts: your bookmarks, feeds, landscape and layout, the links you've chosen to ignore, your speed, where you were standing and your history are all kept in this browser.</p><p>Where it is set up, you sign in with Google, and all of that is kept with your account instead, along with your friends and what you share with them, so it follows you to any device. Friends need an account.</p></div>
+          </details>
+          <details>
+            <summary>Will it remember where I was?</summary>
+            <div class="answer"><p>Yes. Where you're standing, the page and room you're in and the way you came are saved as you go, so a reload puts you back. Signed in, they're kept with your account, so you can carry on from another computer or your headset; without an account, they're kept in this browser.</p></div>
+          </details>
+          <details>
+            <summary>Are videos and audio played?</summary>
+            <div class="answer"><p>Not yet. A video's poster image is shown on the wall if it has one.</p></div>
+          </details>
+          <details>
+            <summary>Can I run my own HyperSpace?</summary>
+            <div class="answer"><p>Yes: it needs only Node.js. See <a href="/contact/#run-locally">running it locally</a> on the contributing page.</p></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="cta-title">
+      <div class="wrap">
+        <div class="cta-panel reveal">
+          <h2 id="cta-title">See it for yourself</h2>
+          <p>The quickest way to understand HyperSpace is to walk through it. Your first cabins are ready.</p>
+          <div class="cta-row">
+            <a class="btn btn-primary btn-lg" href="/app/">Launch HyperSpace <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+            <a class="btn btn-ghost btn-lg" href="/contact/">Ask a question</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <a class="brand" href="/" aria-label="HyperSpace home">
+            <img src="/logo.svg" alt="" width="34" height="34" />
+            <span>Hyper<span>Space</span></span>
+          </a>
+          <p>A web browser for walking through. Built with three.js and WebXR, for the desktop and VR headsets.</p>
+        </div>
+        <nav class="footer-nav" aria-label="Footer">
+          <ul>
+            <li><a href="/">Home</a></li>
+            <li><a href="/about/">How it works</a></li>
+            <li><a href="/contact/">Contact</a></li>
+            <li><a href="/app/">Launch HyperSpace</a></li>
+          </ul>
+        </nav>
+      </div>
+      <div class="footer-base">
+        <p>&copy; <span data-year>2026</span> HyperSpace. Websites shown belong to their owners.</p>
+        <p>Made for the night sky.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

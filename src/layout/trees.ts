@@ -110,6 +110,25 @@ export function placeTrees(count: number, seed: number, village: VillagePlan, di
     if (r < CLEARING_RADIUS || r > outer) continue;
     if (huts.some((box) => pushOutOfBox(p, reach + HUT_CLEARANCE, box) !== p)) continue;
     if (nearPath(p, reach * 0.6 + PATH_CLEARANCE, paths)) continue;
+    if (village.clearings?.some((open) => Math.hypot(open.x - p.x, open.z - p.z) < open.radius + reach)) continue;
+    if (spots.some((other) => Math.hypot(other.x - p.x, other.z - p.z) < (other.reach + reach) * CROWDING)) continue;
+    spots.push({ ...p, style: kind.style, scale, rotationY, seed: treeSeed, reach });
+  }
+  // More than will grow beside things, as a dense setting asks: the rest spread over the open
+  // ground, so that dense is a wood. Fewer never get this far, so they're as they always were.
+  for (let tries = 0; spots.length < count && tries < count * TRIES_PER_TREE; tries++) {
+    const kind = pick(kinds, rng());
+    const scale = kind.sizes[0] + rng() * (kind.sizes[1] - kind.sizes[0]);
+    const rotationY = rng() * Math.PI * 2;
+    const treeSeed = Math.floor(rng() * 2 ** 31);
+    const reach = kind.spread * scale;
+    // Evenly over the ground, out to where the level ground ends.
+    const r = Math.sqrt(CLEARING_RADIUS ** 2 + rng() * (outer ** 2 - CLEARING_RADIUS ** 2));
+    const angle = rng() * Math.PI * 2;
+    const p = { x: Math.cos(angle) * r, z: Math.sin(angle) * r };
+    if (huts.some((box) => pushOutOfBox(p, reach + HUT_CLEARANCE, box) !== p)) continue;
+    if (nearPath(p, reach * 0.6 + PATH_CLEARANCE, paths)) continue;
+    if (village.clearings?.some((open) => Math.hypot(open.x - p.x, open.z - p.z) < open.radius + reach)) continue;
     if (spots.some((other) => Math.hypot(other.x - p.x, other.z - p.z) < (other.reach + reach) * CROWDING)) continue;
     spots.push({ ...p, style: kind.style, scale, rotationY, seed: treeSeed, reach });
   }

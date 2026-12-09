@@ -160,3 +160,14 @@ describe('page metadata', () => {
     expect(meta.icons).toEqual([{ src: proxied('https://site.test/favicon.ico'), sizePx: 16 }]);
   });
 });
+
+describe('the hidden page\'s policy', () => {
+  it('names the app\'s own address as well as \'self\', which Firefox takes to mean about:srcdoc', async () => {
+    const { iframeCsp } = await import('../../src/site/sanitize');
+    expect(iframeCsp('http://127.0.0.1:4173')).toBe("default-src 'none'; img-src 'self' http://127.0.0.1:4173 data:; style-src 'unsafe-inline'; font-src 'self' http://127.0.0.1:4173 data:");
+    // Never scripts, and nothing odd let through as an address.
+    expect(iframeCsp('http://127.0.0.1:4173')).not.toMatch(/script/);
+    expect(iframeCsp("http://evil.test; script-src *")).toBe("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:");
+    expect(iframeCsp(undefined)).toContain("img-src 'self' data:");
+  });
+});

@@ -96,7 +96,9 @@ export type BackgroundLayer = { kind: 'url'; src: string } | { kind: 'gradient';
 export function parseBackgroundLayer(value: string | undefined, backdrop: RGBA): BackgroundLayer | null {
   if (!value || value === 'none') return null;
   for (const layer of splitTopLevel(value)) {
-    const url = /^url\(\s*["']?([^"')]+)["']?\s*\)$/i.exec(layer)?.[1];
+    // Quoted, as computed values are, a URL can hold parentheses.
+    const m = /^url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)$/i.exec(layer);
+    const url = m && (m[1] ?? m[2] ?? m[3]);
     if (url) return { kind: 'url', src: url };
     const gradient = parseGradient(layer, backdrop);
     if (gradient) return { kind: 'gradient', gradient };

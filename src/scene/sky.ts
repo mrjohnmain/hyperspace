@@ -1,4 +1,4 @@
-/** What moves and shines in the night sky: the moon, and now and then a shooting star. */
+/** What moves and shines in the night sky: the moon (or, from the moon, the Earth), and now and then a shooting star. */
 import * as THREE from 'three';
 import { mulberry32, type Rng } from '../util/random';
 import { canvasTexture, context2d, createCanvas } from './canvas';
@@ -153,6 +153,91 @@ export function createMoon(skyRadius: number): THREE.Mesh {
   moon.renderOrder = -1;
   placeMoon(moon, MOON_DIRECTION, skyRadius);
   return moon;
+}
+
+/**
+ * Seen from the moon, the Earth hangs still in the sky, low over the horizon ahead and to the right
+ * of where you first stand. It's nearly four times the size the moon looks from the Earth.
+ */
+export const EARTH_DIRECTION = new THREE.Vector3(0.36, 0.4, -0.84).normalize();
+const EARTH_SIZE = 0.17;
+const EARTH_PX = 256;
+
+/** Blue oceans, green and tan lands under swirls of white cloud, lit from the left: a gibbous Earth with a soft blue glow. */
+function paintEarth(ctx: CanvasRenderingContext2D, rng: Rng): void {
+  const c = EARTH_PX / 2;
+  const r = c * 0.6;
+  ctx.clearRect(0, 0, EARTH_PX, EARTH_PX);
+  const halo = ctx.createRadialGradient(c, c, r * 0.95, c, c, c);
+  halo.addColorStop(0, 'rgba(120, 170, 255, 0.4)');
+  halo.addColorStop(1, 'rgba(120, 170, 255, 0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, EARTH_PX, EARTH_PX);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(c, c, r, 0, Math.PI * 2);
+  ctx.clip();
+  const ocean = ctx.createRadialGradient(c - r * 0.35, c - r * 0.25, r * 0.1, c, c, r);
+  ocean.addColorStop(0, '#3f86d8');
+  ocean.addColorStop(1, '#1d4a99');
+  ctx.fillStyle = ocean;
+  ctx.fillRect(0, 0, EARTH_PX, EARTH_PX);
+  // Lands, each a cluster of blobs.
+  for (let land = 0; land < 5; land++) {
+    const lx = c + (rng() - 0.5) * r * 1.5;
+    const ly = c + (rng() - 0.5) * r * 1.4;
+    for (let i = 0; i < 9; i++) {
+      ctx.fillStyle = rng() < 0.7 ? 'rgba(74, 128, 70, 0.9)' : 'rgba(168, 146, 98, 0.9)';
+      ctx.beginPath();
+      ctx.arc(lx + (rng() - 0.5) * r * 0.5, ly + (rng() - 0.5) * r * 0.4, r * (0.06 + rng() * 0.12), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Ice at the poles, and cloud.
+  ctx.fillStyle = 'rgba(240, 246, 255, 0.85)';
+  ctx.fillRect(0, c - r, EARTH_PX, r * 0.12);
+  ctx.fillRect(0, c + r * 0.9, EARTH_PX, r * 0.12);
+  // Cloud in long bands, as the weather wraps round the globe.
+  for (let band = 0; band < 7; band++) {
+    let x = c + (rng() - 0.5) * r * 2;
+    let y = c + (rng() - 0.5) * r * 1.6;
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${(0.18 + rng() * 0.22).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, r * (0.025 + rng() * 0.05), 0, Math.PI * 2);
+      ctx.fill();
+      x += r * (0.04 + rng() * 0.06);
+      y += r * (rng() - 0.5) * 0.05;
+    }
+  }
+  // The night side, to the right, softening at the terminator.
+  const night = ctx.createLinearGradient(c + r * 0.15, 0, c + r * 0.6, 0);
+  night.addColorStop(0, 'rgba(3, 6, 16, 0)');
+  night.addColorStop(1, 'rgba(3, 6, 16, 0.9)');
+  ctx.fillStyle = night;
+  ctx.fillRect(0, 0, EARTH_PX, EARTH_PX);
+  // The thin bright edge of the atmosphere on the lit limb.
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(170, 210, 255, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(c, c, r, Math.PI * 0.6, Math.PI * 1.4);
+  ctx.stroke();
+}
+
+/** The Earth, as seen from the moon: still, facing the middle of the world. */
+export function createEarth(skyRadius: number): THREE.Mesh {
+  const canvas = createCanvas(EARTH_PX, EARTH_PX);
+  paintEarth(context2d(canvas), mulberry32(31));
+  const size = skyRadius * EARTH_SIZE * 2;
+  const earth = new THREE.Mesh(
+    new THREE.PlaneGeometry(size, size),
+    new THREE.MeshBasicMaterial({ map: canvasTexture(canvas), transparent: true, fog: false, depthWrite: false, toneMapped: false }),
+  );
+  earth.name = 'earth';
+  earth.renderOrder = -1;
+  placeMoon(earth, EARTH_DIRECTION, skyRadius);
+  return earth;
 }
 
 /** How long until the next shooting star, in seconds. */

@@ -4,6 +4,7 @@
  */
 import { mulberry32 } from '../../util/random';
 import type { CabinAdapter } from './contract';
+import { ROOF_FINISHES, WALL_FINISHES } from './finishes';
 
 /** The search results cabin is in this style, if it's shown. */
 const SEARCH_STYLE = 'gable';
@@ -15,13 +16,18 @@ export interface CabinRegistry {
   cabinFor(placementIndex: number): CabinAdapter;
 }
 
+const WALL_NAMES = new Set(WALL_FINISHES.flatMap((finish) => [finish.name, finish.family]));
+const ROOF_NAMES = new Set(ROOF_FINISHES.map((finish) => finish.name));
+/** No list at all, or a list of finishes that exist. */
+const knownFinishes = (list: unknown, names: Set<string>): boolean => list === undefined || (Array.isArray(list) && list.length > 0 && list.every((name) => names.has(name)));
+
 function checkCabin(candidate: unknown, source: string): CabinAdapter {
   const adapter = candidate as Partial<CabinAdapter> | null;
   const problems = [
     typeof adapter?.style !== 'string' || !adapter.style ? 'a style name' : '',
     typeof adapter?.display !== 'boolean' ? 'a display setting' : '',
-    typeof adapter?.walls?.texture !== 'string' || typeof adapter.walls.color !== 'string' || typeof adapter.walls.lift !== 'number' ? 'walls' : '',
-    typeof adapter?.roof?.shape !== 'function' || typeof adapter.roof.color !== 'string' || typeof adapter.roof.followsSite !== 'boolean' ? 'a roof' : '',
+    typeof adapter?.walls !== 'object' || !knownFinishes(adapter.walls.finishes, WALL_NAMES) ? 'walls' : '',
+    typeof adapter?.roof?.shape !== 'function' || !knownFinishes(adapter.roof.finishes, ROOF_NAMES) ? 'a roof' : '',
     typeof adapter?.windows?.width !== 'number' || typeof adapter.windows.height !== 'number' ? 'windows' : '',
   ].filter(Boolean);
   if (problems.length) throw new Error(`Cabin style from ${source} needs ${problems.join(', ')}.`);

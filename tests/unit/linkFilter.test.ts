@@ -70,3 +70,11 @@ describe('isNonContentLink', () => {
     expect(isNonContentLink('https://site.test/%E0%A4%A')).toBe(false);
   });
 });
+
+describe('feeds', () => {
+  it('are for feed readers, not doors', async () => {
+    const { isNonContentLink } = await import('../../src/site/linkFilter');
+    for (const href of ['https://xkcd.com/atom.xml', 'https://blog.test/feed/', 'https://news.test/rss.xml', 'https://site.test/rss']) expect(isNonContentLink(href, 'Feed'), href).toBe(true);
+    for (const href of ['https://site.test/feedback', 'https://site.test/sitemap.html', 'https://site.test/news/feeding-birds']) expect(isNonContentLink(href, 'Read'), href).toBe(false);
+  });
+});

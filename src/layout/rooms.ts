@@ -5,17 +5,25 @@
  * Coordinates: a room is centred on the origin, you enter at +z and face -z. Reading order
  * runs clockwise: down the left wall (x < 0) then back along the right wall.
  */
-import type { InlineRun, LinkTarget, ListBlock, Palette, SiteModel } from '../site/model';
+import type { LinkGridBlock, LinkTarget, PagerKind, Palette, ParagraphBlock, SiteModel } from '../site/model';
+import { PAGER_LABEL, PAGER_ORDER } from '../site/pager';
 import { pickFeature } from './feature';
-import { isThinPage, paginate, pictureOf, scalePage, signPage, type PosterPage } from './poster';
+import { isScrapPage, isThinPage, paginate, pictureOf, plaqueOf, scalePage, signPage, type PosterPage } from './poster';
 import type { Measure } from './text';
 
 export const ROOM_WIDTH = 11;
+/** The least a room is high; it grows for a tall board. */
 export const ROOM_HEIGHT = 4.4;
+/** Kept clear above the tallest thing on the walls, for the band around the top of them. */
+const HEADROOM = 0.9;
 export const MIN_ROOM_LENGTH = 10;
 export const DOOR_WIDTH = 1.2;
 export const DOOR_HEIGHT = 2.3;
 export const MAX_POSTERS_PER_ROOM = 6;
+/** Nor more than this much wall of them, so that a room of wide boards isn't a corridor. */
+const MAX_ROOM_ITEMS_M = 18;
+/** What splitting a section between walls costs, in metres of extra walk, so it's done only to save more than that. */
+const SECTION_SPLIT_COST = 2.5;
 export const MAX_DOORS_PER_ROOM = 8;
 
 const WALL_GAP = 0.6;
@@ -48,6 +56,8 @@ export interface Placement {
 
 export interface PlacedDoor extends Placement {
   kind: DoorKind;
+  /** A paging door, which keeps its name ("Previous") and shows the page beyond as its detail. */
+  pager?: PagerKind;
   label: string;
   detail?: string;
   href?: string;
@@ -69,11 +79,18 @@ export interface RoomPlan {
   sign: PlacedPoster;
 }
 
-/** What hangs on a room's far wall: the page's main words, its main picture, or both. */
+/** What hangs on a room's far wall: the page's main picture with its plaque, or else its opening words. */
 export interface FeaturePages {
   text?: PosterPage;
   picture?: PosterPage;
+  /** The picture's words, beside it at reading height, as a gallery's label is. */
+  plaque?: PosterPage;
 }
+
+/** A plaque's middle is at about the height people read at, and it sits close by its picture. */
+const PLAQUE_CENTRE_Y = 1.45;
+const PLAQUE_GAP = 0.25;
+const PLAQUE_FLOOR_CLEARANCE = 0.4;
 
 export interface BuildingPlan {
   title: string;
@@ -83,6 +100,9 @@ export interface BuildingPlan {
 
 type WallItem = { kind: 'poster'; page: PosterPage; width: number } | { kind: 'door'; link: LinkTarget; width: number };
 
+/** Whether a section begins at this page, where the walls and rooms can part without splitting one. */
+const opens = (pages: PosterPage[], i: number) => i === 0 || i === pages.length || !!pages[i].opensSection;
+
 /** Sizes and hangs the feature on the far wall, within the span from `left` to `right`. */
 export function hangFeature(feature: FeaturePages, left: number, right: number, z: number): PlacedPoster[] {
   const span = right - left;
@@ -90,50 +110,104 @@ export function hangFeature(feature: FeaturePages, left: number, right: number, 
     const factor = Math.min(width, maxWidth) / page.widthM;
     return scalePage(page, Math.min(factor, FEATURE_MAX_H / page.heightM));
   };
-  const { text, picture } = feature;
+  const { text, picture, plaque } = feature;
   const hungText = text && withHeight(text, picture ? FEATURE_TEXT_W : FEATURE_TEXT_ONLY_W, span);
-  const pictureSpace = span - (hungText ? hungText.widthM + FEATURE_GAP : 0);
+  const plaqueRoom = picture && plaque ? plaque.widthM + PLAQUE_GAP : 0;
+  const pictureSpace = span - (hungText ? hungText.widthM + FEATURE_GAP : 0) - plaqueRoom;
   const hungPicture = picture && withHeight(picture, pictureSpace);
-  const pages = [hungText, hungPicture].filter((page): page is PosterPage => !!page);
-  const total = pages.reduce((sum, page) => sum + page.widthM, 0) + FEATURE_GAP * (pages.length - 1);
+  const hungPlaque = hungPicture ? plaque : undefined;
+  const pages = [hungText, hungPicture, hungPlaque].filter((page): page is PosterPage => !!page);
+  const gapAfter = (page: PosterPage) => (page === hungPicture && hungPlaque ? PLAQUE_GAP : FEATURE_GAP);
+  const total = pages.reduce((sum, page, i) => sum + page.widthM + (i < pages.length - 1 ? gapAfter(page) : 0), 0);
   let x = left + (span - total) / 2;
   return pages.map((page) => {
-    const placed = { page, x: x + page.widthM / 2, y: FEATURE_CENTRE_Y, z, rotationY: 0 };
-    x += page.widthM + FEATURE_GAP;
+    const y = page === hungPlaque ? Math.max(PLAQUE_CENTRE_Y, page.heightM / 2 + PLAQUE_FLOOR_CLEARANCE) : FEATURE_CENTRE_Y;
+    const placed = { page, x: x + page.widthM / 2, y, z, rotationY: 0 };
+    x += page.widthM + gapAfter(page);
     return placed;
   });
 }
 
-/** Spreads doors evenly among the posters, so an exit is always within reach. */
-export function interleave(pages: PosterPage[], links: LinkTarget[]): WallItem[] {
-  const items: WallItem[] = pages.map((page) => ({ kind: 'poster', page, width: page.widthM }));
-  const doors: WallItem[] = links.map((link) => ({ kind: 'door', link, width: DOOR_WIDTH }));
-  if (!doors.length) return items;
-  const out: WallItem[] = [];
-  const stride = (items.length + 1) / (doors.length + 1);
-  let nextPoster = 0;
-  doors.forEach((door, i) => {
-    const postersBefore = Math.round(stride * (i + 1));
-    while (nextPoster < postersBefore && nextPoster < items.length) out.push(items[nextPoster++]);
-    out.push(door);
-  });
-  while (nextPoster < items.length) out.push(items[nextPoster++]);
-  return out;
-}
+const runOf = (list: WallItem[]) => list.reduce((sum, it) => sum + it.width + WALL_GAP, 0) - (list.length ? WALL_GAP : 0);
 
 /** Splits wall items so each side's run is as near to equal as order allows. */
 export function splitWalls(items: WallItem[]): { left: WallItem[]; right: WallItem[]; run: number } {
-  const runOf = (list: WallItem[]) => list.reduce((sum, it) => sum + it.width + WALL_GAP, 0) - (list.length ? WALL_GAP : 0);
-  let best = 0;
-  let bestRun = Infinity;
-  for (let i = 0; i <= items.length; i++) {
-    const run = Math.max(runOf(items.slice(0, i)), runOf(items.slice(i)));
-    if (run < bestRun) {
-      bestRun = run;
-      best = i;
+  const { left, right, run } = arrangeWalls(items.flatMap((item) => (item.kind === 'poster' ? [item.page] : [])), [], null);
+  return { left, right, run };
+}
+
+export interface WallArrangement {
+  left: WallItem[];
+  far: PosterPage[];
+  right: WallItem[];
+  /** The longer side wall's run of things. */
+  run: number;
+}
+
+/**
+ * Hangs a room's pages in reading order round three walls: down the left from the entrance,
+ * across the far wall if it's free (`farSpan` wide), and back up the right. Each section stays on
+ * one wall unless parting it makes for a much shorter room. The menu's doors stand together, by the
+ * entrance, half to each side, as a menu is the first thing on a page.
+ */
+export function arrangeWalls(pages: PosterPage[], links: LinkTarget[], farSpan: number | null): WallArrangement {
+  const posters: WallItem[] = pages.map((page) => ({ kind: 'poster', page, width: page.widthM }));
+  const doors: WallItem[] = links.map((link) => ({ kind: 'door', link, width: DOOR_WIDTH }));
+  const leftDoors = doors.slice(0, Math.ceil(doors.length / 2));
+  const rightDoors = doors.slice(leftDoors.length);
+  const n = posters.length;
+  let best: WallArrangement & { cost: number } = { left: [], far: [], right: [], run: Infinity, cost: Infinity };
+  for (let a = 0; a <= n; a++) {
+    for (let b = a; b <= n; b++) {
+      if (b > a && farSpan === null) break;
+      const far = posters.slice(a, b);
+      if (far.length && runOf(far) > farSpan!) break;
+      const left = [...leftDoors, ...posters.slice(0, a)];
+      const right = [...posters.slice(b), ...rightDoors];
+      const run = Math.max(runOf(left), runOf(right));
+      const splits = (opens(pages, a) ? 0 : 1) + (b !== a && !opens(pages, b) ? 1 : 0);
+      // A little in favour of a full far wall, which is otherwise bare.
+      const cost = run + splits * SECTION_SPLIT_COST - runOf(far) * 0.01;
+      if (cost < best.cost - 1e-9) best = { left, far: far.map((item) => (item as { page: PosterPage }).page), right, run, cost };
     }
   }
-  return { left: items.slice(0, best), right: items.slice(best), run: bestRun === Infinity ? 0 : bestRun };
+  const { cost: _cost, ...arrangement } = best;
+  return { ...arrangement, run: n || doors.length ? arrangement.run : 0 };
+}
+
+/**
+ * Shares pages among rooms a section at a time, so that a section isn't parted between rooms unless
+ * it's too long for one. Returns where each room's pages start.
+ */
+export function roomStarts(pages: PosterPage[]): number[] {
+  const starts = [0];
+  let count = 0;
+  let width = 0;
+  let i = 0;
+  while (i < pages.length) {
+    let end = i + 1;
+    while (end < pages.length && !opens(pages, end)) end++;
+    const unit = pages.slice(i, end);
+    const unitWidth = unit.reduce((sum, page) => sum + page.widthM + WALL_GAP, 0);
+    const fits = count + unit.length <= MAX_POSTERS_PER_ROOM && width + unitWidth <= MAX_ROOM_ITEMS_M;
+    if (!fits && count > 0) {
+      starts.push(i);
+      count = 0;
+      width = 0;
+    }
+    // A section too long for any room fills rooms of its own, one after another.
+    for (const page of unit) {
+      if (count > 0 && (count + 1 > MAX_POSTERS_PER_ROOM || width + page.widthM + WALL_GAP > MAX_ROOM_ITEMS_M)) {
+        starts.push(i);
+        count = 0;
+        width = 0;
+      }
+      count++;
+      width += page.widthM + WALL_GAP;
+      i++;
+    }
+  }
+  return starts;
 }
 
 function posterY(heightM: number): number {
@@ -150,10 +224,17 @@ function planRoom(
   prevLabel: string | undefined,
   hasBack: boolean,
   feature: FeaturePages = {},
+  /** Previous and next, either side of what's on the far wall. */
+  flank: { prev?: LinkTarget; next?: LinkTarget } = {},
 ): RoomPlan {
-  const { left, right, run } = splitWalls(interleave(pages, links));
-  const length = Math.max(MIN_ROOM_LENGTH, run + WALL_END_MARGIN * 2);
+  const hasFeature = !!(feature.text || feature.picture);
+  const hasNext = index < roomCount - 1;
   const halfW = ROOM_WIDTH / 2;
+  // With nothing of the page's own to show there, the far wall is for the middle of the reading, beside the way on.
+  const farLeft = -halfW + FEATURE_SIDE_MARGIN;
+  const farRight = hasNext ? halfW - FEATURE_SIDE_MARGIN - DOOR_WIDTH - FEATURE_GAP : halfW - FEATURE_SIDE_MARGIN;
+  const { left, far, right, run } = arrangeWalls(pages, links, hasFeature ? null : farRight - farLeft);
+  const length = Math.max(MIN_ROOM_LENGTH, run + WALL_END_MARGIN * 2);
   const halfL = length / 2;
   const posters: PlacedPoster[] = [];
   const doors: PlacedDoor[] = [];
@@ -171,6 +252,7 @@ function planRoom(
           ...(item.link.detail ? { detail: item.link.detail } : {}),
           href: item.link.href,
           imageSrc: item.link.imageSrc,
+          ...(item.link.pager ? { pager: item.link.pager } : {}),
           x,
           y: DOOR_HEIGHT / 2,
           z: center,
@@ -184,7 +266,9 @@ function planRoom(
   const rightX = halfW - WALL_OFFSET;
   // Left wall from the entrance to the far end, right wall from the far end back.
   placeRun(left, leftX, Math.PI / 2, halfL - WALL_END_MARGIN, -1);
+  const beforeRight = posters.length;
   placeRun(right, rightX, -Math.PI / 2, -halfL + WALL_END_MARGIN, 1);
+  const rightCount = posters.length - beforeRight;
 
   const entryZ = halfL - WALL_OFFSET;
   const farZ = -halfL + WALL_OFFSET;
@@ -199,19 +283,41 @@ function planRoom(
     doors.push({ ...door, x, y: DOOR_HEIGHT / 2, z: entryZ, rotationY: Math.PI });
   });
 
-  const hasFeature = !!(feature.text || feature.picture);
-  const hasNext = index < roomCount - 1;
-  const nextX = hasFeature ? halfW - FEATURE_SIDE_MARGIN - DOOR_WIDTH / 2 : 0;
+  const nextX = hasFeature || far.length ? halfW - FEATURE_SIDE_MARGIN - DOOR_WIDTH / 2 : 0;
   if (hasNext) doors.push({ kind: 'next', label: nextLabel ?? '→', targetRoom: index + 1, x: nextX, y: DOOR_HEIGHT / 2, z: farZ, rotationY: 0 });
-  const featureEnd = hasNext ? nextX - DOOR_WIDTH / 2 - FEATURE_GAP : halfW - FEATURE_SIDE_MARGIN;
+  let featureStart = -halfW + FEATURE_SIDE_MARGIN;
+  let featureEnd = hasNext ? nextX - DOOR_WIDTH / 2 - FEATURE_GAP : halfW - FEATURE_SIDE_MARGIN;
+  // Stepping back on the left of the page's picture, and on on the right, as in a book.
+  const flankDoor = (link: LinkTarget, x: number) =>
+    doors.push({ kind: 'link', label: link.label, href: link.href, ...(link.pager ? { pager: link.pager } : {}), x, y: DOOR_HEIGHT / 2, z: farZ, rotationY: 0 });
+  if (flank.prev) {
+    flankDoor(flank.prev, featureStart + DOOR_WIDTH / 2);
+    featureStart += DOOR_WIDTH + FEATURE_GAP;
+  }
+  if (flank.next) {
+    flankDoor(flank.next, featureEnd - DOOR_WIDTH / 2);
+    featureEnd -= DOOR_WIDTH + FEATURE_GAP;
+  }
   // First in reading order, as it's what the page opens with.
-  posters.unshift(...hangFeature(feature, -halfW + FEATURE_SIDE_MARGIN, featureEnd, farZ + WALL_OFFSET));
+  posters.unshift(...hangFeature(feature, featureStart, featureEnd, farZ + WALL_OFFSET));
+  if (far.length) {
+    // Centred in its span, in order, at the same height as the side walls'.
+    let x = farLeft + (farRight - farLeft - runOf(far.map((page) => ({ kind: 'poster', page, width: page.widthM }) as WallItem))) / 2;
+    const across = far.map((page) => {
+      const placed = { page, x: x + page.widthM / 2, y: posterY(page.heightM), z: farZ + WALL_OFFSET, rotationY: 0 };
+      x += page.widthM + WALL_GAP;
+      return placed;
+    });
+    // After the left wall's, before the right wall's.
+    posters.splice(posters.length - rightCount, 0, ...across);
+  }
 
+  const tallest = Math.max(0, ...posters.map((poster) => poster.y + poster.page.heightM / 2));
   return {
     index,
     width: ROOM_WIDTH,
     length,
-    height: ROOM_HEIGHT,
+    height: Math.max(ROOM_HEIGHT, tallest + HEADROOM),
     posters,
     doors,
     // On the podium in the middle of the room, facing you as you come in.
@@ -219,29 +325,44 @@ function planRoom(
   };
 }
 
-function directoryBlock(links: LinkTarget[], palette: Palette, model: SiteModel): ListBlock {
+/** Fewer than this many left-over menu entries make a line of links rather than a board, as in a page's own lists. */
+const MIN_OVERFLOW_BOARD = 3;
+
+/** The main menu's entries beyond what doors can hold: a board of hatches, or for one or two, a line of links. */
+function directoryBlock(links: LinkTarget[], palette: Palette, model: SiteModel): LinkGridBlock | ParagraphBlock {
+  if (links.length >= MIN_OVERFLOW_BOARD) {
+    return { kind: 'links', items: links.map((link) => ({ href: link.href, label: link.label, ...(link.detail ? { detail: link.detail } : {}) })) };
+  }
   const style = { color: palette.link, fontFamily: model.bodyFont, fontSizePx: model.baseFontPx, fontWeight: 400, italic: false };
-  return {
-    kind: 'list',
-    ordered: false,
-    markers: false,
-    start: 1,
-    items: links.map((link) => ({ runs: [{ text: link.label, style, href: link.href } as InlineRun], children: [] })),
-  };
+  const runs = links.flatMap((link, i) => [...(i ? [{ text: ' · ', style }] : []), { text: link.label, style, href: link.href }]);
+  return { kind: 'paragraph', runs, align: 'left' };
 }
 
 /**
  * What a room is about: its first heading or, when it opens partway through a section and has
  * none of its own, the heading of the section it continues.
  */
-function headingAt(pages: PosterPage[], room: number): string | undefined {
-  const start = room * MAX_POSTERS_PER_ROOM;
-  const own = pages.slice(start, start + MAX_POSTERS_PER_ROOM).find((p) => p.firstHeading);
+function headingAt(pages: PosterPage[], starts: number[], room: number): string | undefined {
+  const start = starts[room] ?? pages.length;
+  const end = starts[room + 1] ?? pages.length;
+  const own = pages.slice(start, end).find((p) => p.firstHeading);
   if (own) return own.firstHeading;
   for (let i = Math.min(start, pages.length) - 1; i >= 0; i--) {
     if (pages[i].firstHeading) return pages[i].firstHeading;
   }
   return undefined;
+}
+
+/** Boards of hatches are drawn at the size of a door's panel; hung larger, they read across the room. */
+const BOARD_ENLARGEMENT = 1.4;
+const MAX_ENLARGED_BOARD_W = 3.6;
+const MAX_ENLARGED_BOARD_H = 2.6;
+
+/** A board of hatches as large as reads well from across the room, within what a wall holds. */
+export function enlargeBoard(page: PosterPage): PosterPage {
+  if (!page.hatches?.length) return page;
+  const factor = Math.min(BOARD_ENLARGEMENT, MAX_ENLARGED_BOARD_W / page.widthM, MAX_ENLARGED_BOARD_H / page.heightM);
+  return factor > 1 ? scalePage(page, factor) : page;
 }
 
 export interface PlanOptions {
@@ -258,30 +379,40 @@ export function planBuilding(model: SiteModel, measure: Measure, options: PlanOp
   const { palette, baseFontPx } = model;
   const hasBack = options.hasBack ?? true;
   const nav = model.links.filter((l) => l.role === 'nav');
-  const doorLinks = nav.slice(0, MAX_DOORS_PER_ROOM);
-  const overflow = nav.slice(MAX_DOORS_PER_ROOM);
+  // Paging doors are named for the way they step, one of each, in order.
+  const pager = PAGER_ORDER.flatMap((kind) => model.links.filter((l) => l.role === 'pager' && l.pager === kind).slice(0, 1)).map((link) => ({ ...link, label: PAGER_LABEL[link.pager as PagerKind] }));
+  const flank = { prev: pager.find((l) => l.pager === 'prev'), next: pager.find((l) => l.pager === 'next') };
+  // The other paging doors come first among the doors, before the menu's.
+  const sideDoors = [...pager.filter((l) => l.pager !== 'prev' && l.pager !== 'next'), ...nav];
+  const doorLinks = sideDoors.slice(0, MAX_DOORS_PER_ROOM);
+  const overflow = sideDoors.slice(MAX_DOORS_PER_ROOM);
   const feature = pickFeature(overflow.length ? [...model.blocks, directoryBlock(overflow, palette, model)] : model.blocks);
   const flow = paginate(feature.rest, palette, baseFontPx, measure);
   // A last scrap of text belongs with the opening, not on a poster of its own.
   const scrapOnly = feature.blocks.length > 0 && flow.length === 1 && isThinPage(flow[0]);
   const [textPage, ...moreText] = feature.blocks.length ? paginate(scrapOnly ? [...feature.blocks, ...feature.rest] : feature.blocks, palette, baseFontPx, measure) : [];
   // A very long opening carries on as ordinary posters.
-  const pages = [...moreText, ...(scrapOnly ? [] : flow)];
+  // With a picture to show, a scrap of words with nothing to join is better left off, as on any page with more to it.
+  const scrapsBesideAPicture = !!feature.image && flow.length > 0 && flow.every(isScrapPage);
+  const pages = [...moreText, ...(scrapOnly || scrapsBesideAPicture ? [] : flow)].map(enlargeBoard);
 
-  const roomCount = Math.max(1, Math.ceil(pages.length / MAX_POSTERS_PER_ROOM));
+  const starts = roomStarts(pages);
+  const roomCount = starts.length;
+  const plaque = feature.image ? plaqueOf(feature.image, palette, baseFontPx, measure, { heading: model.headingFont, body: model.bodyFont }) : null;
   const sign = signPage(model, measure);
-  const pagesInRoom = (i: number) => pages.slice(i * MAX_POSTERS_PER_ROOM, (i + 1) * MAX_POSTERS_PER_ROOM);
+  const pagesInRoom = (i: number) => pages.slice(starts[i], starts[i + 1] ?? pages.length);
   const rooms: RoomPlan[] = [];
   for (let i = 0; i < roomCount; i++) {
-    const heading = (index: number) => headingAt(pages, index) ?? textPage?.firstHeading;
+    const heading = (index: number) => headingAt(pages, starts, index) ?? textPage?.firstHeading;
     const roomFeature: FeaturePages =
       i === 0
         ? {
             ...(textPage ? { text: textPage } : {}),
             ...(feature.image ? { picture: pictureOf(feature.image, palette.surface) } : {}),
+            ...(plaque ? { plaque } : {}),
           }
         : {};
-    rooms.push(planRoom(i, roomCount, pagesInRoom(i), i === 0 ? doorLinks : [], sign, heading(i + 1), heading(i - 1), hasBack, roomFeature));
+    rooms.push(planRoom(i, roomCount, pagesInRoom(i), i === 0 ? doorLinks : [], sign, heading(i + 1), heading(i - 1), hasBack, roomFeature, i === 0 ? flank : {}));
   }
   return { title: model.title, palette, rooms };
 }

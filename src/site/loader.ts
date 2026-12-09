@@ -9,7 +9,12 @@ import { prepareDocument } from './sanitize';
 
 const IFRAME_TIMEOUT_MS = 8000;
 
-export class SiteLoadError extends Error {}
+export class SiteLoadError extends Error {
+  /** The site's own HTTP status, when it answered with an error rather than not at all. */
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 export interface FetchedPage {
   body: string;
@@ -31,8 +36,24 @@ export async function fetchPage(url: string, fetchFn: typeof fetch = fetch): Pro
   if (response.headers.get('X-Proxy-Error')) throw new SiteLoadError(await response.text());
   const contentType = response.headers.get('Content-Type') ?? '';
   const final = response.headers.get('X-Final-URL');
-  if (!response.ok && !/html/i.test(contentType)) throw new SiteLoadError(`The site responded with ${response.status}`);
-  return { body: await response.text(), contentType, finalUrl: final ? decodeURI(final) : url, ok: response.ok, status: response.status };
+  if (!response.ok && !/html/i.test(contentType)) throw new SiteLoadError(`The site responded with ${response.status}`, response.status);
+  let body: string;
+  try {
+    body = await response.text();
+  } catch {
+    // The connection dropped part way through the page.
+    throw new SiteLoadError('The page stopped arriving part way through');
+  }
+  return { body, contentType, finalUrl: final ? decodeHeaderUrl(final) : url, ok: response.ok, status: response.status };
+}
+
+/** The proxy escapes the final address to keep the header ASCII; a malformed one is taken as it is. */
+function decodeHeaderUrl(value: string): string {
+  try {
+    return decodeURI(value);
+  } catch {
+    return value;
+  }
 }
 
 const escapeHtml = (text: string) =>
@@ -87,6 +108,10 @@ function blockText(block: Block): string {
       return block.text;
     case 'table':
       return block.rows.map((row) => row.cells.map(runsText).join('')).join('');
+    case 'definitions':
+      return block.entries.map((entry) => runsText(entry.term) + entry.details.map(runsText).join('')).join('');
+    case 'links':
+      return block.items.map((item) => item.label + (item.description ?? '')).join('');
     default:
       return '';
   }
@@ -104,6 +129,8 @@ function usedStacks(model: SiteModel): Set<string> {
     if (block.kind === 'list') addList(block);
     if (block.kind === 'code') stacks.add(block.style.fontFamily);
     if (block.kind === 'table') block.rows.forEach((row) => row.cells.forEach(addRuns));
+    if (block.kind === 'definitions') block.entries.forEach((entry) => [entry.term, ...entry.details].forEach(addRuns));
+    if (block.kind === 'image' && block.caption) addRuns(block.caption);
   }
   return stacks;
 }
@@ -125,7 +152,7 @@ export async function loadSite(url: string, fetchFn: typeof fetch = fetch.bind(g
   // Either the status says it's an error page, or the page does: some answer 200 with one.
   const failed = page.ok === false || isErrorTitle(model.title);
   const problem = failed ? (isErrorTitle(model.title) ? model.title : `Error ${page.status}`) : undefined;
-  return { ...model, logo, ...(problem ? { problem } : {}) };
+  return { ...model, logo, ...(problem ? { problem, ...(page.ok === false && page.status ? { problemStatus: page.status } : {}) } : {}) };
 }
 
 /** Memoises loads (including in-flight ones) and evicts the least recently used. */

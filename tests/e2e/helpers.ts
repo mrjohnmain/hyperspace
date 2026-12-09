@@ -12,8 +12,12 @@ export interface Debug {
   aimAtPodium(fx: number, fy: number): void;
   fireShootingStar(): void;
   setSkyTurning(on: boolean): void;
+  jumpTo(key: string): Promise<void>;
+  setEnvironment(name: string): Promise<void>;
+  setLayout(name: string): Promise<void>;
+  setTreeDensity(level: number): Promise<void>;
   crumbPoint(index: number): { x: number; y: number } | null;
-  doorPictures(): { title: string; hasPicture: boolean }[];
+  doorPictures(): { title: string; hasPicture: boolean; pictureSrc: string | null }[];
   sliderPoint(fraction: number): { x: number; y: number };
   hudBounds(): { left: number; top: number; right: number; bottom: number }[];
 }
@@ -28,7 +32,7 @@ declare global {
 /** Opens the app with the given bookmark list, and waits for the cabins to be dressed. */
 export async function openApp(page: Page, bookmarks: unknown[], options: { awaitPreviews?: boolean } = {}): Promise<void> {
   await page.route('**/bookmarks.json', (route) => route.fulfill({ json: bookmarks }));
-  await page.goto('/?debug');
+  await page.goto('/app/?debug');
   await page.waitForFunction(() => !!window.__vrb);
   if (options.awaitPreviews !== false) {
     await page.waitForFunction((n) => window.__vrb.state().previewsDone >= n, bookmarks.length, { timeout: 30_000 });

@@ -13,6 +13,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Store, User } from './store';
 import { SESSION_TTL_MS } from './store';
+import { APP_PATH } from './pages';
 import { clientAddress, cookies, isSameOrigin, redirect, sendJson, serializeCookie, type RequestContext } from './http';
 import { WindowLimit } from './throttle';
 
@@ -69,13 +70,35 @@ export function emailAllowed(email: string, allowed: readonly string[]): boolean
   });
 }
 
+/**
+ * Where to go back to after signing in, if it's somewhere of ours: a path on this site, not
+ * another site's address in disguise (`//evil.test`, `/\\evil.test`), and not back into sign-in.
+ */
+export function safeReturnPath(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.length > 2048) return null;
+  if (raw.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(raw)) return null;
+  let url: URL;
+  try {
+    url = new URL(raw, 'http://local.invalid');
+  } catch {
+    return null;
+  }
+  if (url.origin !== 'http://local.invalid' || url.pathname.startsWith('/auth/')) return null;
+  return url.pathname + url.search + url.hash;
+}
+
+/** The sign-in address that comes back to `path` afterwards. */
+export const signInPath = (path: string) => `/auth/login?return=${encodeURIComponent(path)}`;
+
 export interface Auth {
   /** Handles /auth/* routes; false for anything else. */
   handle(req: IncomingMessage, res: ServerResponse): boolean;
-  /** The signed-in user making this request, if any. */
-  userOf(req: IncomingMessage): User | null;
+  /** The signed-in user making this request, if any. Given the response, renews the cookie as the session is kept going. */
+  userOf(req: IncomingMessage, res?: ServerResponse): Promise<User | null>;
   /** The name the session cookie goes by. */
   readonly cookieName: string;
+  /** Tells the browser to forget the session cookie, as when the account has gone. */
+  clearCookie(res: ServerResponse): void;
 }
 
 export function createAuth(store: Store, options: AuthOptions): Auth {
@@ -98,12 +121,13 @@ export function createAuth(store: Store, options: AuthOptions): Auth {
   /** Back to the app, saying why: it didn't work, the account isn't allowed, they backed out, or too many tries. */
   const failed = (res: ServerResponse, reason: 'failed' | 'denied' | 'cancelled' | 'busy') => {
     res.setHeader('Set-Cookie', flowCookie('', 0));
-    redirect(res, `/?signin=${reason}`);
+    redirect(res, `${APP_PATH}?signin=${reason}`);
   };
 
   function start(req: IncomingMessage, res: ServerResponse): void {
     if (!attempts.allow(clientAddress(req, context))) return failed(res, 'busy');
     const [state, verifier, nonce] = [random(), random(), random()];
+    const back = safeReturnPath(new URL(req.url ?? '/', base).searchParams.get('return'));
     const url = new URL(options.authorizeUrl ?? GOOGLE_AUTHORIZE);
     url.search = new URLSearchParams({
       client_id: options.clientId,
@@ -116,13 +140,15 @@ export function createAuth(store: Store, options: AuthOptions): Auth {
       code_challenge_method: 'S256',
       prompt: 'select_account',
     }).toString();
-    res.setHeader('Set-Cookie', flowCookie(`${state}.${verifier}.${nonce}`, FLOW_TTL_S));
+    // Where to return to rides along in the flow cookie, so it can't be swapped on the way back from Google.
+    const flow = [state, verifier, nonce, ...(back ? [Buffer.from(back).toString('base64url')] : [])].join('.');
+    res.setHeader('Set-Cookie', flowCookie(flow, FLOW_TTL_S));
     redirect(res, url.href);
   }
 
   async function finish(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const query = new URL(req.url ?? '/', base).searchParams;
-    const [state, verifier, nonce] = (cookies(req)[FLOW_COOKIE] ?? '').split('.');
+    const [state, verifier, nonce, encodedBack] = (cookies(req)[FLOW_COOKIE] ?? '').split('.');
     const code = query.get('code');
     // Declining on Google's page comes back as an error, which isn't a failure of ours.
     if (query.get('error')) return failed(res, query.get('error') === 'access_denied' ? 'cancelled' : 'failed');
@@ -164,32 +190,39 @@ export function createAuth(store: Store, options: AuthOptions): Auth {
     if (!ok || !claims) return failed(res, 'failed');
     const email = claims.email as string;
     if (!emailAllowed(email, allowed)) return failed(res, 'denied');
-    const user = store.signedIn({
+    const user = await store.signedIn({
       sub: claims.sub as string,
       email,
       name: typeof claims.name === 'string' && claims.name.trim() ? claims.name.trim() : email,
       ...(typeof claims.picture === 'string' ? { picture: claims.picture } : {}),
     });
-    const token = store.createSession(user.id);
+    const token = await store.createSession(user.id);
     res.setHeader('Set-Cookie', [flowCookie('', 0), sessionCookie(token, SESSION_TTL_MS / 1000)]);
-    redirect(res, '/');
+    redirect(res, (encodedBack && safeReturnPath(Buffer.from(encodedBack, 'base64url').toString('utf8'))) || APP_PATH);
   }
 
-  function signOut(req: IncomingMessage, res: ServerResponse): void {
+  async function signOut(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // A POST from our own page only, so that another site can't sign people out.
     if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
     if (!isSameOrigin(req)) return sendJson(res, 403, { error: 'Cross-site requests are not allowed' });
     const token = cookies(req)[cookieName];
-    if (token) store.endSession(token);
+    if (token) await store.endSession(token);
     res.setHeader('Set-Cookie', sessionCookie('', 0));
     res.writeHead(204).end();
   }
 
   return {
     cookieName,
-    userOf(req) {
+    clearCookie(res) {
+      res.setHeader('Set-Cookie', sessionCookie('', 0));
+    },
+    async userOf(req, res) {
       const token = cookies(req)[cookieName];
-      return token ? store.sessionUser(token) : null;
+      if (!token) return null;
+      // The session lasts from when it was last used, so the cookie has to as well, or the browser drops it first.
+      return store.sessionUser(token, () => {
+        if (res && !res.headersSent) res.appendHeader('Set-Cookie', sessionCookie(token, SESSION_TTL_MS / 1000));
+      });
     },
     handle(req, res) {
       const { pathname } = new URL(req.url ?? '/', base);
@@ -202,7 +235,10 @@ export function createAuth(store: Store, options: AuthOptions): Auth {
         return true;
       }
       if (pathname === '/auth/logout') {
-        signOut(req, res);
+        signOut(req, res).catch(() => {
+          if (res.headersSent) res.destroy();
+          else sendJson(res, 500, { error: 'Server error' });
+        });
         return true;
       }
       return false;

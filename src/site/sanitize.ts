@@ -32,10 +32,26 @@ const REMOVED =
 const LAZY_ATTRS = ['data-src', 'data-lazy-src', 'data-original', 'data-lazy'];
 const LAZY_SRCSET_ATTRS = ['data-srcset', 'data-lazy-srcset'];
 
-const IFRAME_CSP = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:";
+/**
+ * The hidden page's policy: no scripts, nothing from anywhere but the app's own proxy. The app's
+ * address is named outright as well as 'self', because Firefox takes 'self' in a srcdoc frame to
+ * mean the frame's own address (about:srcdoc), which matches nothing, and so blocks every image
+ * and font. Chrome takes it as the app's address, which is what's meant.
+ */
+export function iframeCsp(appOrigin?: string): string {
+  const own = appOrigin && /^https?:\/\/[^\s;'",]+$/.test(appOrigin) ? `'self' ${appOrigin}` : "'self'";
+  return `default-src 'none'; img-src ${own} data:; style-src 'unsafe-inline'; font-src ${own} data:`;
+}
+
+/** Where the app is being served from, when it's in a browser. */
+function appOrigin(): string | undefined {
+  const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
+  return origin && origin !== 'null' ? origin : undefined;
+}
 
 function absolute(url: string | null | undefined, base: string): string | null {
-  if (!url) return null;
+  // A blank address would resolve to the page itself.
+  if (!url?.trim()) return null;
   try {
     return new URL(url.trim(), base).href;
   } catch {
@@ -43,15 +59,40 @@ function absolute(url: string | null | undefined, base: string): string | null {
   }
 }
 
+/**
+ * Splits a srcset into its candidates as browsers do: a URL runs to the next whitespace (so a
+ * data: URL keeps its commas), and its descriptors run to the next comma outside parentheses.
+ */
+export function parseSrcset(srcset: string): { url: string; descriptor: string }[] {
+  const out: { url: string; descriptor: string }[] = [];
+  let i = 0;
+  while (i < srcset.length) {
+    while (i < srcset.length && /[\s,]/.test(srcset[i])) i++;
+    const start = i;
+    while (i < srcset.length && !/\s/.test(srcset[i])) i++;
+    let url = srcset.slice(start, i);
+    let descriptor = '';
+    if (url.endsWith(',')) url = url.replace(/,+$/, '');
+    else {
+      const from = i;
+      let depth = 0;
+      for (; i < srcset.length && (srcset[i] !== ',' || depth > 0); i++) {
+        if (srcset[i] === '(') depth++;
+        else if (srcset[i] === ')') depth = Math.max(0, depth - 1);
+      }
+      descriptor = srcset.slice(from, i).trim();
+    }
+    if (url) out.push({ url, descriptor });
+  }
+  return out;
+}
+
 function rewriteSrcset(srcset: string, base: string): string {
-  return srcset
-    .split(/,\s+|,(?=[^\s,]+\s+\d)/)
-    .map((entry) => {
-      const [url, ...descriptor] = entry.trim().split(/\s+/);
-      if (!url) return '';
-      if (url.startsWith('data:')) return entry.trim();
+  return parseSrcset(srcset)
+    .map(({ url, descriptor }) => {
+      if (url.startsWith('data:')) return [url, descriptor].filter(Boolean).join(' ');
       const abs = absolute(url, base);
-      return abs ? [proxied(abs), ...descriptor].join(' ') : '';
+      return abs ? [proxied(abs), descriptor].filter(Boolean).join(' ') : '';
     })
     .filter(Boolean)
     .join(', ');
@@ -80,7 +121,8 @@ export function readMeta(doc: Document, base: string): PageMeta {
   icons.sort((a, b) => b.sizePx - a.sizePx);
   const og = absolute(content('meta[property="og:image"]'), base);
   return {
-    title: doc.querySelector('head > title, title')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    // As the browser reads it: the first HTML <title>, never an SVG icon's.
+    title: doc.title.replace(/\s+/g, ' ').trim(),
     description: content('meta[name="description"]') ?? content('meta[property="og:description"]'),
     siteName: content('meta[property="og:site_name"]'),
     themeColor: content('meta[name="theme-color"]'),
@@ -100,7 +142,9 @@ export async function prepareDocument(html: string, pageUrl: string, fetchText: 
   // Without scripts these would be the only copy of the content, so unwrap them.
   doc.querySelectorAll('noscript').forEach((el) => {
     const inner = new DOMParser().parseFromString(el.innerHTML || el.textContent || '', 'text/html');
-    el.replaceWith(...Array.from(inner.body.childNodes).map((n) => doc.importNode(n, true)));
+    // A <style> or <link> at its start is parsed into the head, so that's read as well.
+    const nodes = [...Array.from(inner.head.childNodes), ...Array.from(inner.body.childNodes)];
+    el.replaceWith(...nodes.map((n) => doc.importNode(n, true)));
   });
   doc.querySelectorAll(REMOVED).forEach((el) => el.remove());
 
@@ -184,7 +228,7 @@ export async function prepareDocument(html: string, pageUrl: string, fetchText: 
 
   const csp = doc.createElement('meta');
   csp.setAttribute('http-equiv', 'Content-Security-Policy');
-  csp.setAttribute('content', IFRAME_CSP);
+  csp.setAttribute('content', iframeCsp(appOrigin()));
   doc.head.prepend(csp);
 
   return { srcdoc: `<!doctype html>${doc.documentElement.outerHTML}`, meta, baseUrl, faces };

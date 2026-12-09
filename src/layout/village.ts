@@ -47,6 +47,8 @@ export interface VillagePlan {
   paths: PathEdge[];
   /** Radius beyond which no cabin stands. */
   radius: number;
+  /** Other open ground, such as another village's clearing and its sign, that nothing grows on. */
+  clearings?: { x: number; z: number; radius: number }[];
 }
 
 /** A gently meandering line, so paths look walked rather than ruled. */
@@ -157,29 +159,46 @@ export function layoutVillage(count: number): VillagePlan {
 }
 
 export interface WorldDimensions {
+  /** Level ground, out beyond every cabin. */
   flatRadius: number;
+  /** Where the boundary (mountains, sea, city, crater rim) begins and ends, whatever it's made of. */
   mountainInner: number;
   mountainOuter: number;
+  /** How far from the middle anyone can walk: a little beyond the furthest place, and no further. */
   walkRadius: number;
 }
 
-/** The land scales with the village, so mountains always encircle it at a distance. */
-export function worldDimensions(villageRadius: number): WorldDimensions {
-  const flatRadius = villageRadius + 8;
-  const mountainInner = Math.max(240, flatRadius * 3);
-  return {
-    flatRadius,
-    mountainInner,
-    mountainOuter: mountainInner + 320,
-    walkRadius: mountainInner - 40,
-  };
+/**
+ * The size of every world, whatever it's made of, follows what's in it. The level ground reaches
+ * `FLAT_MARGIN` beyond the furthest cabin (the village's radius already allows for the cabin
+ * itself), the walk ends `WALK_MARGIN` beyond it, or at `MIN_WALK_RADIUS` for a very small village,
+ * and the boundary starts close beyond the walk's end, `BOUNDARY_GAP` further out.
+ */
+export const FLAT_MARGIN = 6;
+export const WALK_MARGIN = 12;
+export const MIN_WALK_RADIUS = 40;
+export const BOUNDARY_GAP = 6;
+
+/** How far the level ground and the walk reach, for a village of this radius. Every environment sizes itself from this. */
+export function walkableReach(villageRadius: number): { flatRadius: number; walkRadius: number } {
+  return { flatRadius: villageRadius + FLAT_MARGIN, walkRadius: Math.max(MIN_WALK_RADIUS, villageRadius + WALK_MARGIN) };
 }
 
-/** Ground height: level around the village, rolling further out, rising to the foothills. */
+/** How wide the mountain ring is, from its foot to the far side of its peaks. */
+const MOUNTAIN_DEPTH = 300;
+
+/** The valley: the mountains' foot just beyond the furthest anyone can walk. */
+export function worldDimensions(villageRadius: number): WorldDimensions {
+  const { flatRadius, walkRadius } = walkableReach(villageRadius);
+  const mountainInner = walkRadius + BOUNDARY_GAP;
+  return { flatRadius, mountainInner, mountainOuter: mountainInner + MOUNTAIN_DEPTH, walkRadius };
+}
+
+/** Ground height: level around the village, rolling further out, rising to the foothills at the walk's end. */
 export function terrainHeight(x: number, z: number, dims: WorldDimensions): number {
   const r = Math.hypot(x, z);
   if (r <= dims.flatRadius) return 0;
   const rolling = smoothstep(dims.flatRadius, dims.flatRadius + 30, r);
-  const foothill = smoothstep(dims.mountainInner - 30, dims.mountainInner + 20, r);
-  return rolling * (fbm(x * 0.025, z * 0.025, 3, 17) - 0.35) * 5 + foothill * 8;
+  const foothill = smoothstep(Math.max(dims.flatRadius, dims.mountainInner - 24), dims.mountainInner + 30, r);
+  return rolling * (fbm(x * 0.025, z * 0.025, 3, 17) - 0.35) * 5 + foothill * 10;
 }

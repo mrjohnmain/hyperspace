@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, parseConfig, setConfig } from '../../src/config';
-import { cardinal, headingFromDirection, HUD_BUTTONS, hudLayout, layoutCrumbs, MAX_SPEED, MIN_SPEED, sliderPosition, speedAt, viewExtents } from '../../src/app/hud';
+import { cardinal, headingFromDirection, HUD_BUTTONS, hudLayout, layoutCrumbs, MIN_BUTTON_PX, MAX_SPEED, MIN_SPEED, sliderPosition, speedAt, viewExtents } from '../../src/app/hud';
 import { readMotion } from '../../src/app/motion';
 
 describe('headingFromDirection', () => {
@@ -61,12 +61,36 @@ describe('hudLayout', () => {
     for (const place of Object.values(buttons)) expect(right).toBeLessThanOrEqual(place.x - place.width / 2 + 1e-9);
   });
 
-  it.each(shapes)('keeps the speed slider on screen, below the buttons, in a %f x %f view', (halfW, halfH) => {
+  it.each(shapes)('keeps the speed slider on screen, below the buttons and above the settings, in a %f x %f view', (halfW, halfH) => {
     const { slider, buttons } = hudLayout(halfW, halfH);
     expect(slider.x + slider.width / 2).toBeLessThanOrEqual(halfW);
     expect(slider.x - slider.width / 2).toBeGreaterThanOrEqual(-halfW);
     expect(slider.y - slider.height / 2).toBeGreaterThanOrEqual(-halfH);
-    for (const place of Object.values(buttons)) expect(slider.y + slider.height / 2).toBeLessThan(place.y - place.size / 2);
+    // The settings and hide buttons stand below it; the arrow to bring the controls back is up in the corner.
+    const { settings, hide, restore: _restore, ...above } = buttons;
+    for (const place of Object.values(above)) expect(slider.y + slider.height / 2).toBeLessThan(place.y - place.size / 2);
+    for (const below of [settings, hide]) expect(below.y + below.size / 2).toBeLessThan(slider.y - slider.height / 2);
+  });
+
+  it('puts the way back to the start straight under the compass, the full width of the controls', () => {
+    const { compass, buttons } = hudLayout(1.24, 0.7);
+    const { origin, forward, settings } = buttons;
+    expect(origin.x).toBeCloseTo(compass.x);
+    expect(origin.width).toBeCloseTo(compass.radius * 2);
+    expect(origin.y + origin.size / 2).toBeLessThan(compass.y - compass.radius);
+    // Above everything else.
+    for (const [id, place] of Object.entries(buttons)) if (id !== 'origin' && id !== 'restore') expect(place.y).toBeLessThan(origin.y);
+    expect(forward.y).toBeLessThan(origin.y - origin.size);
+    // The settings stand by themselves at the bottom right.
+    expect(settings.x + settings.size / 2).toBeCloseTo(compass.x + compass.radius);
+  });
+
+  it('closes up the column round a button left out for now', () => {
+    const full = hudLayout(1.24, 0.7);
+    const without = hudLayout(1.24, 0.7, 1, new Set(['places']));
+    expect(without.slider.y).toBeGreaterThan(full.slider.y);
+    expect(without.buttons.settings.y).toBeGreaterThan(full.buttons.settings.y);
+    expect(without.buttons.bookmarks).toEqual(full.buttons.bookmarks);
   });
 
   it.each(shapes)('keeps all buttons on screen in a %f x %f view', (halfW, halfH) => {
@@ -79,9 +103,16 @@ describe('hudLayout', () => {
   });
 
   it('puts the buttons below the compass, without overlap', () => {
+    // All but the arrow that brings them back, which is shown only when they're put away.
     const { compass, buttons } = hudLayout(1.24, 0.7);
-    const list = Object.values(buttons);
+    const { restore, ...rest } = buttons;
+    const list = Object.values(rest);
     for (const place of list) expect(place.y + place.size / 2).toBeLessThan(compass.y - compass.radius);
+    // Small, in the very corner.
+    expect(restore.size).toBeLessThan(rest.forward.size);
+    expect(restore.x + restore.size / 2).toBeLessThanOrEqual(1.24);
+    expect(restore.y + restore.size / 2).toBeLessThanOrEqual(0.7);
+    expect(restore.y).toBeGreaterThan(compass.y);
     list.forEach((a, i) => {
       list.slice(i + 1).forEach((b) => {
         expect(Math.abs(a.x - b.x) >= a.size || Math.abs(a.y - b.y) >= a.size).toBe(true);
@@ -96,6 +127,38 @@ describe('hudLayout', () => {
 
   it('lays out every button', () => {
     expect(Object.keys(hudLayout(1, 1).buttons).sort()).toEqual(HUD_BUTTONS.map((b) => b.id).sort());
+  });
+});
+
+describe('hudLayout on small screens', () => {
+  // A phone held upright: 390 by 844 CSS pixels, seen at the HUD's distance with a 70° field of view.
+  const phone = viewExtents(390 / 844, 70);
+  const perPx = (phone.halfH * 2) / 844;
+
+  it('keeps buttons big enough to hit with a finger, however narrow the view', () => {
+    const plain = hudLayout(phone.halfW, phone.halfH);
+    const kept = hudLayout(phone.halfW, phone.halfH, 1, new Set(), { minSize: MIN_BUTTON_PX * perPx });
+    expect(plain.buttons.forward.size / perPx).toBeLessThan(MIN_BUTTON_PX);
+    expect(kept.buttons.forward.size / perPx).toBeCloseTo(MIN_BUTTON_PX);
+    for (const place of Object.values(kept.buttons)) {
+      expect(place.x + place.width / 2).toBeLessThanOrEqual(phone.halfW + 1e-9);
+      expect(place.y - place.size / 2).toBeGreaterThanOrEqual(-phone.halfH);
+    }
+  });
+
+  it('gives way when the column would otherwise run off the bottom, as on a phone on its side', () => {
+    const side = viewExtents(844 / 390, 70);
+    const sidePx = (side.halfH * 2) / 390;
+    const { buttons, slider } = hudLayout(side.halfW, side.halfH, 1, new Set(), { minSize: MIN_BUTTON_PX * sidePx });
+    expect(buttons.settings.y - buttons.settings.size / 2).toBeGreaterThanOrEqual(-side.halfH);
+    expect(slider.y - slider.height / 2).toBeGreaterThanOrEqual(-side.halfH);
+  });
+
+  it('leaves room above the compass for the name and logo, and none in a headset', () => {
+    const { compass } = hudLayout(1.24, 0.7, 1, new Set(), { brandRoom: 0.06 });
+    const bare = hudLayout(1.24, 0.7);
+    expect(compass.y).toBeCloseTo(bare.compass.y - 0.06);
+    expect(compass.x).toBeCloseTo(bare.compass.x);
   });
 });
 
@@ -122,7 +185,7 @@ describe('hudLayout sizing', () => {
 describe('HUD_BUTTONS', () => {
   it('holds the movement controls and fires the others once', () => {
     const once = HUD_BUTTONS.filter((b) => !b.hold).map((b) => b.id).sort();
-    expect(once).toEqual(['back', 'bookmarks', 'home', 'open', 'origin']);
+    expect(once).toEqual(['back', 'bookmarks', 'hide', 'home', 'open', 'origin', 'places', 'restore', 'settings']);
   });
   it('names the key each button stands in for', () => {
     for (const button of HUD_BUTTONS) expect(button.label).toMatch(/\(.+\)/);
@@ -134,26 +197,23 @@ describe('readMotion', () => {
   const keys = (...codes: string[]) => new Set(codes);
 
   it('is still by default', () => {
-    expect(readMotion(keys(), none)).toEqual({ forward: 0, strafe: 0, yaw: 0, pitch: 0, run: false });
+    expect(readMotion(keys(), none)).toEqual({ forward: 0, strafe: 0, yaw: 0, pitch: 0 });
   });
 
-  it('walks on W and S, and the up and down arrows', () => {
-    expect(readMotion(keys('KeyW'), none).forward).toBe(1);
-    expect(readMotion(keys('KeyS'), none).forward).toBe(-1);
+  it('walks on the up and down arrows, and leaves the letter keys for shortcuts', () => {
     expect(readMotion(keys('ArrowUp'), none)).toMatchObject({ forward: 1, pitch: 0 });
     expect(readMotion(keys('ArrowDown'), none)).toMatchObject({ forward: -1, pitch: 0 });
+    for (const letter of ['KeyW', 'KeyA', 'KeyS', 'KeyD']) expect(readMotion(keys(letter), none)).toEqual({ forward: 0, strafe: 0, yaw: 0, pitch: 0 });
   });
 
-  it.each([['ArrowLeft', 'ArrowRight'], ['KeyA', 'KeyD']])('turns on %s and %s, without moving', (left, right) => {
-    expect(readMotion(keys(left), none)).toMatchObject({ yaw: 1, strafe: 0, forward: 0 });
-    expect(readMotion(keys(right), none)).toMatchObject({ yaw: -1, strafe: 0, forward: 0 });
+  it('turns on the left and right arrows, without moving', () => {
+    expect(readMotion(keys('ArrowLeft'), none)).toMatchObject({ yaw: 1, strafe: 0, forward: 0 });
+    expect(readMotion(keys('ArrowRight'), none)).toMatchObject({ yaw: -1, strafe: 0, forward: 0 });
   });
 
   it.each(['ShiftLeft', 'ShiftRight'])('with %s, left and right step sideways, without turning', (shift) => {
-    for (const [left, right] of [['ArrowLeft', 'ArrowRight'], ['KeyA', 'KeyD']]) {
-      expect(readMotion(keys(shift, left), none)).toMatchObject({ strafe: -1, yaw: 0, forward: 0 });
-      expect(readMotion(keys(shift, right), none)).toMatchObject({ strafe: 1, yaw: 0, forward: 0 });
-    }
+    expect(readMotion(keys(shift, 'ArrowLeft'), none)).toMatchObject({ strafe: -1, yaw: 0, forward: 0 });
+    expect(readMotion(keys(shift, 'ArrowRight'), none)).toMatchObject({ strafe: 1, yaw: 0, forward: 0 });
   });
 
   it.each(['ShiftLeft', 'ShiftRight'])('with %s, up and down look, without moving', (shift) => {
@@ -161,18 +221,8 @@ describe('readMotion', () => {
     expect(readMotion(keys(shift, 'ArrowDown'), none)).toMatchObject({ pitch: -1, forward: 0 });
   });
 
-  it('runs with Shift and W or S', () => {
-    expect(readMotion(keys('ShiftLeft', 'KeyW'), none)).toMatchObject({ forward: 1, run: true });
-    expect(readMotion(keys('ShiftLeft', 'KeyS'), none)).toMatchObject({ forward: -1, run: true });
-  });
-
-  it('steps sideways at a walk, however Shift is being used', () => {
-    expect(readMotion(keys('ShiftLeft', 'ArrowLeft'), none).run).toBe(false);
-    expect(readMotion(keys('ShiftLeft'), none).run).toBe(false);
-  });
-
-  it('can run while stepping sideways', () => {
-    expect(readMotion(keys('ShiftLeft', 'KeyW', 'ArrowLeft'), none)).toMatchObject({ forward: 1, strafe: -1, yaw: 0, run: true });
+  it('can step sideways while a HUD button walks', () => {
+    expect(readMotion(keys('ShiftLeft', 'ArrowLeft'), new Set(['forward'] as const))).toEqual({ forward: 1, strafe: -1, yaw: 0, pitch: 0 });
   });
 
   it('can walk and turn together', () => {
@@ -180,11 +230,11 @@ describe('readMotion', () => {
   });
 
   it('cancels opposite keys', () => {
-    expect(readMotion(keys('KeyW', 'KeyS'), none).forward).toBe(0);
+    expect(readMotion(keys('ArrowUp', 'ArrowDown'), none).forward).toBe(0);
   });
 
-  it('does not double the speed when two keys agree', () => {
-    expect(readMotion(keys('KeyW', 'ArrowUp'), none).forward).toBe(1);
+  it('does not double the speed when a key and a HUD button agree', () => {
+    expect(readMotion(keys('ArrowUp'), new Set(['forward'] as const)).forward).toBe(1);
   });
 
   it('treats held HUD buttons like keys', () => {
@@ -264,5 +314,11 @@ describe('hudLayout with buttons left out', () => {
     const fewer = hudLayout(1.24, 0.7);
     expect(fewer.slider.y).toBeGreaterThan(full.slider.y);
     expect(fewer.buttons.back).toEqual(full.buttons.back);
+  });
+  it('moves Places up into the row Bookmarks leaves', () => {
+    const full = hudLayout(1.24, 0.7);
+    setConfig(parseConfig({ hud: { buttons: { bookmarks: false } } }).config);
+    const fewer = hudLayout(1.24, 0.7);
+    expect(fewer.buttons.places.y).toBeCloseTo(full.buttons.bookmarks.y);
   });
 });

@@ -13,6 +13,10 @@ export interface TreeMaterials {
   birchLeaves: THREE.Material;
   palmLeaves: THREE.Material;
   coconut: THREE.Material;
+  /** Dead wood, bleached grey by sun and dust. */
+  deadwood: THREE.Material;
+  /** Dry, dusty scrub. */
+  scrub: THREE.Material;
 }
 
 export function createTreeMaterials(): TreeMaterials {
@@ -27,6 +31,8 @@ export function createTreeMaterials(): TreeMaterials {
     birchLeaves: solid(0x6f8f3a),
     palmLeaves: new THREE.MeshLambertMaterial({ color: 0x4f7a2f, side: THREE.DoubleSide, flatShading: true }),
     coconut: solid(0x4a3524),
+    deadwood: solid(0x7a6e62),
+    scrub: solid(0x6e6a42),
   };
 }
 

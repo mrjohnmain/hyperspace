@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { HUT_DEPTH } from '../../../layout/village';
 import { defineCabin } from '../contract';
-import { buildRoofGeometry, ROOF_RISE, TIMBER_ROOF_COLOR, TIMBER_WALLS, WALL_HEIGHT } from '../parts';
+import { buildRoofGeometry, finishRoof, metricUVs, ROOF_RISE, WALL_HEIGHT } from '../parts';
 
 const RISE = ROOF_RISE * 1.25;
 const DORMER_WIDTH = 1;
@@ -19,7 +19,7 @@ const GLASS = { width: 0.62, height: 0.5 };
  * A small roofed window standing out of the front slope. Its front sits on the roof surface, and it
  * runs back up the slope until its cap is buried, so the whole window shows above the roof.
  */
-function addDormer(group: THREE.Group, x: number, roofDepth: number, wall: THREE.Material, roof: THREE.Material, pane: THREE.Material, bars: THREE.Material): void {
+function addDormer(group: THREE.Group, x: number, roofDepth: number, wall: THREE.Material, roof: THREE.Material[], pane: THREE.Material, bars: THREE.Material): void {
   const half = roofDepth / 2;
   // The roof's height above the walls at z, and where on the slope it reaches a height.
   const slopeAt = (z: number) => RISE * (1 - z / half);
@@ -35,13 +35,13 @@ function addDormer(group: THREE.Group, x: number, roofDepth: number, wall: THREE
   dormer.name = 'dormer';
   dormer.position.set(x, WALL_HEIGHT, (front + back) / 2);
 
-  const body = new THREE.Mesh(new THREE.BoxGeometry(DORMER_WIDTH, FACE_HEIGHT, depth), wall);
+  const body = new THREE.Mesh(metricUVs(new THREE.BoxGeometry(DORMER_WIDTH, FACE_HEIGHT, depth), WALL_HEIGHT + bottom + FACE_HEIGHT / 2), wall);
   body.position.y = bottom + FACE_HEIGHT / 2;
   dormer.add(body);
 
   // Ridge running back into the main roof, overhanging the front a little.
   const overhang = 0.12;
-  const cap = new THREE.Mesh(buildRoofGeometry(depth + overhang, DORMER_WIDTH + 0.2, CAP_RISE), roof);
+  const cap = new THREE.Mesh(finishRoof(buildRoofGeometry(depth + overhang, DORMER_WIDTH + 0.2, CAP_RISE), WALL_HEIGHT + top), roof);
   cap.name = 'dormer-roof';
   cap.rotation.y = Math.PI / 2;
   cap.position.set(0, top, overhang / 2);
@@ -65,10 +65,11 @@ function addDormer(group: THREE.Group, x: number, roofDepth: number, wall: THREE
 export default defineCabin({
   style: 'dormer',
   display: true,
-  walls: TIMBER_WALLS,
-  roof: { color: TIMBER_ROOF_COLOR, followsSite: true, shape: (width, depth) => buildRoofGeometry(width, depth, RISE) },
+  walls: {},
+  // Dormers want a roof that can be cut round them: no turf or thatch.
+  roof: { finishes: ['shingles', 'slate', 'pantiles', 'tin', 'copper'], shape: (width, depth) => buildRoofGeometry(width, depth, RISE) },
   windows: { width: 0.8, height: 0.8 },
   decorate({ group, materials, roof }) {
-    for (const x of [-1.5, 1.5]) addDormer(group, x, roof.depth, materials.wall, materials.roof, materials.window, materials.bars);
+    for (const x of [-1.5, 1.5]) addDormer(group, x, roof.depth, materials.wall, materials.roofFaces, materials.window, materials.bars);
   },
 });

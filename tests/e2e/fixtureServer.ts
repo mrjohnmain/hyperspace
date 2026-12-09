@@ -11,6 +11,7 @@ const TYPES: Record<string, string> = {
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
   '.woff2': 'font/woff2',
+  '.xml': 'application/rss+xml; charset=utf-8',
 };
 const port = Number(process.env.FIXTURE_PORT ?? 4610);
 let flakyHealthy = false;
@@ -27,6 +28,11 @@ createServer(async (req, res) => {
   }
   if (path === '/gateway-error') {
     res.writeHead(504, { 'Content-Type': 'text/html' }).end('<!doctype html><title>504 Gateway Timeout</title><h1>504 Gateway Time-out</h1>');
+    return;
+  }
+  if (path === '/refuses') {
+    // As eBay answers anything that isn't a person's own browser.
+    res.writeHead(403, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Error Page | Shop</title><h1>Access denied</h1>');
     return;
   }
   if (path === '/soft-error') {

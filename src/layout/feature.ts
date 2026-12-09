@@ -1,6 +1,8 @@
 /**
- * Picks what a page opens with, to hang on the wall you face as you walk in. It keeps to a run of
- * the page's blocks in their own order, so that a picture goes up with the words it belongs to.
+ * Picks what a page opens with, to hang on the wall you face as you walk in. A picture near the
+ * start hangs there on its own, as in a gallery, with its own words on a plaque beside it, and
+ * every word of the page stays on the side walls, in order. Without such a picture, the opening
+ * words hang there instead.
  */
 import type { Block, HeadingBlock, ImageBlock, InlineRun, ParagraphBlock } from '../site/model';
 
@@ -21,9 +23,9 @@ const LEAD_MAX_PARAGRAPHS = 3;
 const MAX_LINK_SHARE = 0.6;
 
 export interface Feature {
-  /** One poster's worth, in page order. May include a picture, when the words alone are slight. */
+  /** The opening words, one poster's worth, in page order, for a page with no picture to lead with. */
   blocks: Block[];
-  /** A large picture to hang right beside that poster. */
+  /** The page's main picture, to hang alone with its plaque. */
   image?: ImageBlock;
   /** Everything else, in page order. */
   rest: Block[];
@@ -45,8 +47,6 @@ function isProse(block: Block): block is ParagraphBlock {
   return linked.length / text.length < MAX_LINK_SHARE;
 }
 
-const isText = (block: Block | undefined) => block?.kind === 'paragraph' || block?.kind === 'heading';
-
 export function pickFeature(blocks: Block[]): Feature {
   const top = blocks.slice(0, HEADING_WINDOW);
   const isHeading = (b: Block, max: number): b is HeadingBlock => b.kind === 'heading' && b.level <= max && !!textOf(b.runs);
@@ -57,7 +57,8 @@ export function pickFeature(blocks: Block[]): Feature {
 
   const near = blocks.slice(start, start + NEAR);
   const image = near.filter(isFeatureImage).sort((a, b) => b.widthPx * b.heightPx - a.widthPx * a.heightPx)[0];
-  const imageAt = image ? near.indexOf(image) : -1;
+  // The picture goes up alone; its words, and the page's, stay on the walls in their own order.
+  if (image) return { blocks: [], image, rest: blocks.filter((block) => block !== image) };
 
   let chars = 0;
   let paragraphs = 0;
@@ -69,20 +70,9 @@ export function pickFeature(blocks: Block[]): Feature {
     leadEnd = i;
   });
 
-  // Enough words for a poster, with any picture beside it.
+  // Enough words for a poster.
   if (chars >= LEAD_ENOUGH_CHARS) {
-    const end = Math.max(leadEnd, imageAt);
-    const taken = near.slice(0, end + 1);
-    return {
-      blocks: taken.filter((block) => block !== image),
-      ...(image ? { image } : {}),
-      rest: [...blocks.slice(0, start), ...blocks.slice(start + end + 1)],
-    };
-  }
-  // A picture and the few words around it, together on one poster.
-  if (image) {
-    const end = isText(near[imageAt + 1]) ? imageAt + 1 : imageAt;
-    return { blocks: near.slice(0, end + 1), rest: [...blocks.slice(0, start), ...blocks.slice(start + end + 1)] };
+    return { blocks: near.slice(0, leadEnd + 1), rest: [...blocks.slice(0, start), ...blocks.slice(start + leadEnd + 1)] };
   }
   return nothing;
 }

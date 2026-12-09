@@ -5,7 +5,7 @@
  * adapter, or an array of them, is registered. See ./registry.ts.
  */
 import type { RGBA } from '../color';
-import type { Align, Block, BoxStyle, Edge, InlineRun, LinkRole, TextStyle } from '../model';
+import type { Align, Block, BoxStyle, Edge, InlineRun, LinkRole, PagerKind, TextStyle } from '../model';
 
 /** Where the walk is in the page, passed down to each element. */
 export interface WalkContext {
@@ -57,7 +57,7 @@ export interface ExtractionContext {
 
   /** The href to follow, or undefined for non-web schemes and links to this same page. */
   linkHref(a: Element): string | undefined;
-  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string): void;
+  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string, pager?: PagerKind): void;
   /** Classifies links in a finished block; returns whether the block is nothing but links. */
   classifyLinks(runs: InlineRun[], ctx: WalkContext): boolean;
   imageSource(img: HTMLImageElement): string | null;
@@ -85,6 +85,8 @@ export interface ExtractionContext {
   emit(block: Block): void;
   /** Runs `read` with what it emits going after the page's own content, as other menus do. */
   afterContent(read: () => void): void;
+  /** Runs `read` and hands back what it would have emitted, instead of emitting it, to be changed and emitted again. */
+  capture(read: () => void): Block[];
   /** Whether this is the page's principal menu, whose links become doors. */
   isMainNav(el: Element): boolean;
 }

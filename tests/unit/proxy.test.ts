@@ -183,7 +183,7 @@ describe('guardedFetch', () => {
     await guardedFetch(`${upstream.url}/ok`, allow);
     expect(seenHeaders[0].cookie).toBeUndefined();
     expect(seenHeaders[0].authorization).toBeUndefined();
-    expect(seenHeaders[0]['user-agent']).toMatch(/LogInn/);
+    expect(seenHeaders[0]['user-agent']).toMatch(/HyperSpace/);
   });
 
   describe('without allowPrivate', () => {

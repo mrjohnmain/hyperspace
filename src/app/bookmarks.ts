@@ -6,6 +6,8 @@ export interface Bookmark {
   title: string;
   /** The person chose this name, so it stays on the door instead of the site's own title. */
   custom?: boolean;
+  /** Friends can see it, when the owner shares only chosen bookmarks. */
+  shared?: boolean;
 }
 
 /** Validates a parsed JSON value, skipping unusable entries rather than failing outright. */
@@ -29,7 +31,8 @@ export function parseBookmarks(data: unknown): { bookmarks: Bookmark[]; rejected
     seen.add(url.href);
     const title = (entry as { title?: unknown })?.title;
     const custom = (entry as { custom?: unknown })?.custom === true;
-    bookmarks.push({ url: url.href, title: typeof title === 'string' && title.trim() ? title.trim() : url.hostname, ...(custom ? { custom } : {}) });
+    const shared = (entry as { shared?: unknown })?.shared === true;
+    bookmarks.push({ url: url.href, title: typeof title === 'string' && title.trim() ? title.trim() : url.hostname, ...(custom ? { custom } : {}), ...(shared ? { shared } : {}) });
   }
   return { bookmarks, rejected };
 }

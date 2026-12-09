@@ -4,6 +4,8 @@ import { parseBookmarks, type Bookmark } from './bookmarks';
 export interface AccountUser {
   name: string;
   email: string;
+  /** Google's picture of them, if there is one. */
+  picture?: string;
 }
 
 export interface Account {
@@ -19,8 +21,11 @@ export async function fetchAccount(fetchFn: typeof fetch = fetch.bind(globalThis
   try {
     const response = await fetchFn('/api/me', { credentials: 'same-origin' });
     if (!response.ok) return NO_ACCOUNTS;
-    const body = (await response.json()) as { authRequired?: unknown; user?: { name?: unknown; email?: unknown } | null };
-    const user = body.user && typeof body.user.email === 'string' ? { name: String(body.user.name ?? body.user.email), email: body.user.email } : null;
+    const body = (await response.json()) as { authRequired?: unknown; user?: { name?: unknown; email?: unknown; picture?: unknown } | null };
+    const user =
+      body.user && typeof body.user.email === 'string'
+        ? { name: String(body.user.name ?? body.user.email), email: body.user.email, ...(typeof body.user.picture === 'string' && body.user.picture ? { picture: body.user.picture } : {}) }
+        : null;
     return { authRequired: body.authRequired === true, user };
   } catch {
     return NO_ACCOUNTS;

@@ -5,6 +5,8 @@
  */
 import type { HudButtonId } from './app/hud';
 import { parseBookmarks, type Bookmark } from './app/bookmarks';
+import { ENVIRONMENT_NAMES } from './scene/environments/catalog';
+import { VILLAGE_LAYOUTS } from './layout/clusters';
 
 export interface AppConfig {
   app: {
@@ -17,7 +19,6 @@ export interface AppConfig {
   movement: {
     /** Metres a second. */
     walkSpeed: number;
-    runSpeed: number;
     /** Radians a second, turning and looking up and down. */
     lookSpeed: number;
     /** The speed slider's setting until someone moves it, as a multiple of normal: 0.25 to 4. */
@@ -47,14 +48,23 @@ export interface AppConfig {
     trees: number;
     /** Change it for a different arrangement of trees. */
     treeSeed: number;
+    /** About how many creatures live round the village (a few more in a big land). 0 for none. */
+    wildlife: number;
     /** How long the stars take to turn once round the sky. The moon goes a little faster. 0 keeps the sky still. */
     skyTurnMinutes: number;
+    /**
+     * What the village stands in: 'mountains', 'island', 'city', 'moon' or 'wasteland'. Someone's own choice, made in the
+     * app, takes over from this.
+     */
+    environment: string;
+    /** How each village's cabins stand: 'scattered' along branching paths, or in a 'wheel' round a hub. Someone's own choice takes over. */
+    layout: string;
   };
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
-  app: { name: 'Log Inn', logo: '/logo.svg', splash: true },
-  movement: { walkSpeed: 6.4, runSpeed: 13, lookSpeed: 1.7, defaultSpeed: 1 },
+  app: { name: 'HyperSpace', logo: '/logo.svg', splash: true },
+  movement: { walkSpeed: 6.4, lookSpeed: 1.7, defaultSpeed: 1 },
   hud: {
     compass: true,
     breadcrumbs: true,
@@ -75,6 +85,10 @@ export const DEFAULT_CONFIG: AppConfig = {
       origin: true,
       lookDown: true,
       bookmarks: true,
+      places: true,
+      settings: true,
+      hide: true,
+      restore: true,
     },
   },
   bookmarks: {
@@ -86,22 +100,34 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
   },
   rooms: { decorations: 6 },
-  world: { trees: 40, treeSeed: 7, skyTurnMinutes: 30 },
+  world: { trees: 40, treeSeed: 7, wildlife: 12, skyTurnMinutes: 30, environment: 'mountains', layout: 'scattered' },
 };
 
 const MAX_TREES = 400;
 const MAX_DECORATIONS = 12;
+/** Creatures are cheap, but a crowd of them isn't wildlife. */
+const MAX_WILDLIFE = 60;
+/** Faster than this is no use, and an enormous speed would take endless collision steps a frame. */
+const MAX_MOVE_SPEED = 100;
+/** Radians a second: several turns a second is already more than anyone could follow. */
+const MAX_LOOK_SPEED = 20;
 
 /** Limits that go beyond a value's type. Out of range is clamped rather than refused. */
 const LIMITS: Record<string, (value: number) => number> = {
-  'movement.walkSpeed': (v) => Math.max(0.1, v),
-  'movement.runSpeed': (v) => Math.max(0.1, v),
-  'movement.lookSpeed': (v) => Math.max(0.1, v),
+  'movement.walkSpeed': (v) => Math.min(MAX_MOVE_SPEED, Math.max(0.1, v)),
+  'movement.lookSpeed': (v) => Math.min(MAX_LOOK_SPEED, Math.max(0.1, v)),
   'movement.defaultSpeed': (v) => Math.min(4, Math.max(0.25, v)),
   'world.trees': (v) => Math.min(MAX_TREES, Math.max(0, Math.round(v))),
+  'world.wildlife': (v) => Math.min(MAX_WILDLIFE, Math.max(0, Math.round(v))),
   'rooms.decorations': (v) => Math.min(MAX_DECORATIONS, Math.max(0, Math.round(v))),
   'world.treeSeed': (v) => Math.round(v),
   'world.skyTurnMinutes': (v) => Math.max(0, v),
+};
+
+/** Settings that must be one of a few words. */
+const CHOICES: Record<string, readonly string[]> = {
+  'world.environment': ENVIRONMENT_NAMES,
+  'world.layout': VILLAGE_LAYOUTS,
 };
 
 /** Reads settings over the defaults, keeping each default the given value can't replace. */
@@ -136,6 +162,9 @@ export function parseConfig(data: unknown): { config: AppConfig; problems: strin
         out[key] = fallback;
       } else if (typeof value !== typeof fallback || (typeof value === 'number' && !Number.isFinite(value)) || (typeof value === 'string' && !value.trim())) {
         problems.push(`${at} should be a ${typeof fallback}`);
+        out[key] = fallback;
+      } else if (typeof value === 'string' && CHOICES[at] && !CHOICES[at].includes(value)) {
+        problems.push(`${at} should be one of ${CHOICES[at].join(', ')}`);
         out[key] = fallback;
       } else {
         out[key] = typeof value === 'number' && LIMITS[at] ? LIMITS[at](value) : value;

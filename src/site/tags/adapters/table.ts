@@ -2,6 +2,7 @@
 import { toHex } from '../../color';
 import type { InlineRun, TableCellStyle } from '../../model';
 import { defineTag, type ExtractionContext, type WalkContext } from '../contract';
+import { runsOf } from './dl';
 
 function isLayoutTable(el: Element): boolean {
   const role = el.getAttribute('role');
@@ -47,8 +48,8 @@ export default defineTag({
       for (const row of rows) layoutRow(row, ctx, page);
       return;
     }
-    const caption = el.querySelector(':scope > caption');
-    if (caption) page.walkChildren(caption, ctx);
+    const captionEl = el.querySelector(':scope > caption');
+    const caption = captionEl && !page.isHidden(captionEl) ? runsOf(captionEl, ctx, page) : [];
     const out: { header: boolean; cells: InlineRun[][]; cellStyles: TableCellStyle[] }[] = [];
     let ruleColor: string | undefined;
     const tableBackdrop = toHex(page.backgroundOf(el));
@@ -66,11 +67,14 @@ export default defineTag({
         cells.push(runs);
         const fill = toHex(page.backgroundOf(cell));
         const align = page.align(cell);
-        cellStyles.push({ ...(fill !== tableBackdrop ? { background: fill } : {}), ...(align !== 'left' ? { align } : {}) });
+        const rowHeader = cell.tagName === 'TH' && !header;
+        cellStyles.push({ ...(fill !== tableBackdrop ? { background: fill } : {}), ...(align !== 'left' ? { align } : {}), ...(rowHeader ? { rowHeader } : {}) });
         ruleColor ??= (page.edgeOf(cell, 'Bottom') ?? page.edgeOf(row, 'Bottom') ?? page.edgeOf(cell, 'Top'))?.color;
       });
       if (cells.some((c) => c.length)) out.push({ header, cells, cellStyles });
     }
-    if (out.length) page.emit({ kind: 'table', rows: out, ...(ruleColor ? { ruleColor } : {}), ...page.formatting(el) });
+    if (out.length) page.emit({ kind: 'table', rows: out, ...(caption.length ? { caption } : {}), ...(ruleColor ? { ruleColor } : {}), ...page.formatting(el) });
+    // Captions on their own, with nothing to caption, are still words on the page.
+    else if (caption.length) page.emit({ kind: 'paragraph', runs: caption, align: 'left' });
   },
 });

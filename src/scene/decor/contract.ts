@@ -26,6 +26,14 @@ export interface DecorAdapter {
   readonly radius: number;
   /** The smallest and largest it comes, as multiples of its full size. */
   readonly sizes: readonly [number, number];
+  /**
+   * How much shorter or taller it may be drawn than its size alone makes it, as multiples of its
+   * height: stretched upright only, so the floor it takes is the same. A plant can come squat or
+   * leggy; a lamp, only a little either way, so that it's still a lamp.
+   */
+  readonly stretch: readonly [number, number];
+  /** The tallest it's built at full size, in metres, so that nothing is made taller than a room allows. */
+  readonly height: number;
   /** Where it may stand. Tall things go in corners, where there's nothing on the walls to hide. */
   readonly places: readonly DecorPlace[];
   /** Makes it at full size, standing on the floor at the origin. */

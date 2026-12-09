@@ -35,6 +35,8 @@ export interface DoorHandle {
   paint(style: DoorStyle): void;
   /** Whether a picture has been painted on it. */
   readonly hasPicture: boolean;
+  /** Where the picture it shows came from: its own logo, a fallback, or the app's. */
+  readonly pictureSrc: string | null;
   dispose(): void;
 }
 
@@ -89,6 +91,7 @@ export function createDoor(initial: DoorStyle, width = DOOR_DEFAULTS.width, heig
 
   let token = 0;
   let hasPicture = false;
+  let pictureSrc: string | null = null;
   const paint = (style: DoorStyle) => {
     const mine = ++token;
     const ctx = context2d(canvas);
@@ -111,7 +114,9 @@ export function createDoor(initial: DoorStyle, width = DOOR_DEFAULTS.width, heig
       if (!candidate) return;
       loadImage(candidate.src).then(
         (image) => {
-          if (mine === token) draw(image, candidate.plaque);
+          if (mine !== token) return;
+          pictureSrc = candidate.src;
+          draw(image, candidate.plaque);
         },
         () => tryFrom(index + 1),
       );
@@ -132,6 +137,9 @@ export function createDoor(initial: DoorStyle, width = DOOR_DEFAULTS.width, heig
     paint,
     get hasPicture() {
       return hasPicture;
+    },
+    get pictureSrc() {
+      return pictureSrc;
     },
     dispose: () => {
       token++;

@@ -4,9 +4,11 @@ import type { Collider } from '../app/collision';
 import { config } from '../config';
 import { placeDecor, type DecorSpot } from '../layout/decor';
 import { hashString } from '../util/random';
-import { createDecorMaterials } from './decor/parts';
+import { createDecorFinishes } from './decor/parts';
 import { defaultDecorRegistry, type DecorRegistry } from './decor/registry';
 import { assembleModel } from './lowPoly';
+import { createHatch } from './hatch';
+import { PX_PER_M } from '../layout/scale';
 import { hitTestPage, type PosterPage } from '../layout/poster';
 import type { PlacedDoor, RoomPlan } from '../layout/rooms';
 import { blend } from '../site/color';
@@ -34,7 +36,9 @@ export type DoorAction =
   | { type: 'room'; index: number; arrive: 'entry' | 'far' }
   | { type: 'back' }
   | { type: 'home' }
-  | { type: 'searchKey'; key: string };
+  | { type: 'searchKey'; key: string }
+  /** To another village in the landscape, by its key: a feed's, a friend's, or 'home'. */
+  | { type: 'jump'; cluster: string };
 
 export interface Interactable {
   mesh: THREE.Object3D;
@@ -59,6 +63,8 @@ export interface BuiltRoom {
   occluders: THREE.Object3D[];
   /** Pot plants and ornaments around the edges, which can't be walked through. */
   decor: DecorSpot[];
+  /** The hatches on the room's boards, each a way on, and where they are. */
+  hatches: { label: string; href: string; x: number; y: number; z: number; rotationY: number }[];
   colliders: Collider[];
   dispose(): void;
 }
@@ -76,8 +82,8 @@ export interface RoomContext {
 }
 
 /**
- * Stands decorations round the room's edges, in the site's colours where they're glazed. Their
- * look depends on the room, so each room keeps its own on every visit.
+ * Stands decorations round the room's edges, each in its own colours and height, some glazed in
+ * the site's colour. Their look depends on the room, so each room keeps its own on every visit.
  */
 function furnish(plan: RoomPlan, context: RoomContext, res: Resources): { group: THREE.Group; spots: DecorSpot[]; colliders: Collider[] } {
   const registry = context.decor ?? defaultDecorRegistry;
@@ -87,16 +93,17 @@ function furnish(plan: RoomPlan, context: RoomContext, res: Resources): { group:
   group.name = 'decor';
   const colliders: Collider[] = [];
   if (!spots.length) return { group, spots, colliders };
-  const materials = createDecorMaterials(context.palette.accent);
-  Object.values(materials).forEach((material) => res.track(material));
+  // Shared by colour across the room, so meshes still merge per material; freed with the room.
+  const finishes = res.track(createDecorFinishes(context.palette.accent));
   for (const spot of spots) {
     const adapter = registry.byStyle(spot.style)!;
-    const model = assembleModel((builder) => adapter.build(builder), spot.seed, materials, 'decor');
+    const model = assembleModel((builder) => adapter.build(builder), spot.seed, finishes.finish(spot.seed), 'decor');
     model.name = `decor-${spot.style}`;
     model.userData.decorStyle = spot.style;
     model.position.set(spot.x, 0, spot.z);
     model.rotation.y = spot.rotationY;
-    model.scale.setScalar(spot.scale);
+    // Stretched upright only, so it takes the same floor.
+    model.scale.set(spot.scale, spot.scale * spot.stretch, spot.scale);
     model.traverse((child) => {
       if (child instanceof THREE.Mesh) res.track(child.geometry);
     });
@@ -106,6 +113,8 @@ function furnish(plan: RoomPlan, context: RoomContext, res: Resources): { group:
   return { group, spots, colliders };
 }
 
+/** How far a poster's face stands off the wall, in its frame; a board's hatches sit just in front of it. */
+const POSTER_FACE_Z = 0.046;
 const MAX_LAMPS = 3;
 const BEAM_SPACING = 2.4;
 const CARPET_WIDTH = 3;
@@ -306,7 +315,7 @@ function buildPoster(page: PosterPage, res: Resources, isLive: () => boolean, fr
   const group = new THREE.Group();
   const mesh = new THREE.Mesh(res.track(new THREE.PlaneGeometry(page.widthM, page.heightM)), res.track(new THREE.MeshBasicMaterial({ map: texture })));
   mesh.name = 'poster';
-  mesh.position.z = 0.046;
+  mesh.position.z = POSTER_FACE_Z;
   group.add(mesh);
 
   const frameMesh = new THREE.Mesh(res.track(new THREE.BoxGeometry(page.widthM + 0.09, page.heightM + 0.09, 0.04)), frame);
@@ -402,6 +411,18 @@ function doorStyleFor(kind: PlacedDoor['kind'], nav: NavStyle, palette: Palette)
 const HOME_LABEL = 'Back to the valley';
 const DOOR_DETAIL_MAX = 160;
 
+/**
+ * Whether a page's title is about what a link to it said: every word of the link that says much
+ * is in the title. A link of no real words, such as an arrow, leaves it to the title.
+ */
+export function titleMatches(pageTitle: string, linkLabel: string): boolean {
+  const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+  const said = words(linkLabel);
+  if (!said.length) return true;
+  const titled = new Set(words(pageTitle));
+  return said.every((word) => titled.has(word));
+}
+
 /** Trims a door's fine print to a size that suits a door. */
 export function clampDetail(detail: string | undefined, max = DOOR_DETAIL_MAX): string | undefined {
   if (!detail) return undefined;
@@ -448,6 +469,28 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
     }
   };
   plan.posters.forEach((poster) => addPoster(poster, true));
+
+  // Hatches on boards: little doors over the board's painted openings, opening on the same way on.
+  const hatches: BuiltRoom['hatches'] = [];
+  const hatchLook = doorStyleFor('link', style.nav, palette);
+  for (const poster of plan.posters) {
+    // The board's own scale, which is larger than painted when it's been enlarged to suit the room.
+    const pxPerM = poster.page.pxWidth / poster.page.widthM || PX_PER_M;
+    for (const placed of poster.page.hatches ?? []) {
+      const [width, height] = [placed.width / pxPerM, placed.height / pxPerM];
+      const handle = createHatch(placed, hatchLook, width, height);
+      // From the board's canvas, top left, to its middle, in metres; the hatch's origin is its bottom middle.
+      const local = new THREE.Vector3((placed.x + placed.width / 2) / pxPerM - poster.page.widthM / 2, poster.page.heightM / 2 - (placed.y + placed.height) / pxPerM, POSTER_FACE_Z + 0.004);
+      local.applyAxisAngle(new THREE.Vector3(0, 1, 0), poster.rotationY);
+      handle.group.position.set(poster.x + local.x, poster.y + local.y, poster.z + local.z);
+      handle.group.rotation.y = poster.rotationY;
+      group.add(handle.group);
+      doorDisposers.push(() => handle.dispose());
+      const label = placed.detail ? `${placed.label}: ${placed.detail}` : placed.label;
+      interactables.push({ mesh: handle.hitTarget, door: handle, resolve: () => ({ label: `${label} — ${placed.href}`, action: { type: 'open', url: placed.href } }) });
+      hatches.push({ label: placed.label, href: placed.href, x: handle.group.position.x, y: handle.group.position.y + height / 2, z: handle.group.position.z, rotationY: poster.rotationY });
+    }
+  }
   const podium = buildRoomPodium(plan.sign, res, isLive, frame);
   group.add(podium.group);
 
@@ -480,9 +523,16 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
         title,
         dress: (info) => {
           if (!live) return;
-          const name = info.title ?? title;
+          // A paging door keeps its name, and the page it steps to is its detail: "Previous", and
+          // the comic before. Random's page is different each time, so it says nothing of it.
+          // Another door takes its page's title only if that's evidently about what the link said:
+          // "Gear" becomes "Gear - Alpha", but "Archive" isn't renamed after the site's slogan.
+          const takesTitle = !door.pager && !!info.title && titleMatches(info.title, title);
+          const name = takesTitle ? (info.title as string) : title;
           // The link's own words win over the page's general summary.
-          const detail = door.detail ?? info.detail;
+          const detail = door.pager
+            ? door.pager === 'random' ? undefined : info.title
+            : door.detail ?? (takesTitle ? info.detail : info.title && info.title !== title ? info.title : info.detail);
           linkDoor.title = name;
           label = describe(name, detail);
           handle.paint({
@@ -505,6 +555,7 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
     linkDoors,
     occluders: podium.solid,
     decor: furnishings.spots,
+    hatches,
     colliders: furnishings.colliders,
     dispose: () => {
       live = false;

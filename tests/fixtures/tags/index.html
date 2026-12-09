@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tag Gallery</title>
+<style>
+body { font-family: Georgia, serif; margin: 0; background: #fbfaf6; color: #222; }
+header { background: #234; color: #fff; padding: 12px 24px; }
+header nav ul { list-style: none; display: flex; gap: 18px; margin: 0; padding: 0; }
+header a { color: #fff; text-decoration: none; }
+main { max-width: 900px; margin: 0 auto; padding: 24px; }
+table { border-collapse: collapse; }
+th, td { border-bottom: 1px solid #ccc; padding: 4px 8px; text-align: left; }
+td.num { text-align: right; }
+.cards { list-style: none; display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; padding: 0; }
+.card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
+dt { font-weight: bold; }
+footer { background: #222; color: #ddd; padding: 24px; display: flex; gap: 40px; }
+footer a { color: #ddd; }
+footer ul { list-style: none; padding: 0; }
+mark { background: #ff0; }
+</style></head>
+<body>
+<header><nav aria-label="Main"><ul><li><a href="/tags/about.html">About</a></li><li><a href="/tags/trips.html">Trips</a></li><li><a href="/tags/gear.html">Gear</a></li><li><a href="/tags/contact.html">Contact</a></li></ul></nav></header>
+<main>
+<h1>The Tag Gallery</h1>
+<p>A page with the kinds of markup sites use most, to see how each comes out on the walls. It goes on long enough to count as real content, with <a href="/tags/inline.html">a link in a sentence</a>, some <strong>bold</strong> and <em>italic</em> words, <code>inline code</code>, a key to press like <kbd>Ctrl</kbd>+<kbd>C</kbd>, <mark>highlighted words</mark>, an abbreviation such as <abbr title="HyperText Markup Language">HTML</abbr>, H<sub>2</sub>O and E = mc<sup>2</sup>, <del>struck out</del> <ins>and inserted</ins> text, a short quotation <q>like this one</q>, <small>small print</small>, and a date: <time datetime="2026-12-08">8 December 2026</time>.</p>
+
+<h2>What to pack</h2>
+<ul><li>Waterproof jacket</li><li>Map and compass</li><li>Water, at least two litres</li><li>Food for the day, and a little extra</li><li>First aid kit</li></ul>
+
+<h2>Getting there</h2>
+<ol><li>Take the train to Riverside.</li><li>Walk north along the river path.<ol><li>Cross the old bridge.</li><li>Keep the wall on your left.</li></ol></li><li>Climb the stile into the woods.</li><li>Follow the yellow markers to the top.</li></ol>
+
+<h2>Explore by landscape</h2>
+<ul class="topics"><li><a href="/tags/topic-1.html">Mountains</a></li><li><a href="/tags/topic-2.html">Rivers</a></li><li><a href="/tags/topic-3.html">Forests</a></li><li><a href="/tags/topic-4.html">Coasts</a></li><li><a href="/tags/topic-5.html">Deserts</a></li><li><a href="/tags/topic-6.html">Glaciers</a></li><li><a href="/tags/topic-7.html">Volcanoes</a></li><li><a href="/tags/topic-8.html">Caves</a></li><li><a href="/tags/topic-9.html">Lakes</a></li><li><a href="/tags/topic-10.html">Islands</a></li><li><a href="/tags/topic-11.html">Wetlands</a></li><li><a href="/tags/topic-12.html">Moors</a></li></ul>
+
+<h2>Guides</h2>
+<ul class="cards"><li class="card"><img src="/alpha/hero.svg" width="240" height="160" alt="Day hikes"><h3><a href="/tags/guide-1.html">Day hikes</a></h3><p>Short walks with big views, back by tea.</p></li><li class="card"><img src="/alpha/hero.svg" width="240" height="160" alt="Overnight trips"><h3><a href="/tags/guide-2.html">Overnight trips</a></h3><p>Pack light and sleep under the stars.</p></li><li class="card"><img src="/alpha/hero.svg" width="240" height="160" alt="Winter routes"><h3><a href="/tags/guide-3.html">Winter routes</a></h3><p>Snowshoes, crampons and short days.</p></li><li class="card"><img src="/alpha/hero.svg" width="240" height="160" alt="Family walks"><h3><a href="/tags/guide-4.html">Family walks</a></h3><p>Gentle paths with plenty to see.</p></li></ul>
+
+<h2>Train times</h2>
+<table><caption>Departures from Central, weekdays</caption>
+<thead><tr><th scope="col">Time</th><th scope="col">To</th><th scope="col">Platform</th><th scope="col">Journey</th><th scope="col">Status</th></tr></thead>
+<tbody><tr><th scope="row">07:05</th><td>Riverside</td><td>Platform 1</td><td class="num">12 min</td><td>Delayed</td></tr><tr><th scope="row">07:35</th><td>Riverside</td><td>Platform 2</td><td class="num">15 min</td><td>On time</td></tr><tr><th scope="row">08:05</th><td>Riverside</td><td>Platform 3</td><td class="num">18 min</td><td>On time</td></tr><tr><th scope="row">08:20</th><td>Riverside</td><td>Platform 4</td><td class="num">21 min</td><td>Delayed</td></tr><tr><th scope="row">08:50</th><td>Riverside</td><td>Platform 1</td><td class="num">24 min</td><td>On time</td></tr><tr><th scope="row">09:15</th><td>Riverside</td><td>Platform 2</td><td class="num">27 min</td><td>On time</td></tr><tr><th scope="row">09:45</th><td>Riverside</td><td>Platform 3</td><td class="num">30 min</td><td>Delayed</td></tr><tr><th scope="row">10:30</th><td>Riverside</td><td>Platform 4</td><td class="num">33 min</td><td>On time</td></tr></tbody></table>
+
+<h2>Rainfall by region</h2>
+<table><thead><tr><th>Region</th><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th><th>Q5</th><th>Q6</th><th>Q7</th><th>Q8</th><th>Q9</th><th>Q10</th></tr></thead><tbody><tr><th scope="row">North</th><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>7</td><td>8</td><td>9</td><td>10</td></tr><tr><th scope="row">South</th><td>2</td><td>4</td><td>6</td><td>8</td><td>10</td><td>12</td><td>14</td><td>16</td><td>18</td><td>20</td></tr><tr><th scope="row">East</th><td>3</td><td>6</td><td>9</td><td>12</td><td>15</td><td>18</td><td>21</td><td>24</td><td>27</td><td>30</td></tr><tr><th scope="row">West</th><td>4</td><td>8</td><td>12</td><td>16</td><td>20</td><td>24</td><td>28</td><td>32</td><td>36</td><td>40</td></tr><tr><th scope="row">Central</th><td>5</td><td>10</td><td>15</td><td>20</td><td>25</td><td>30</td><td>35</td><td>40</td><td>45</td><td>50</td></tr></tbody></table>
+
+<h2>Elements</h2>
+<table><thead><tr><th>Name</th><th>Number</th><th>State</th></tr></thead><tbody><tr><td>Element 1</td><td>7</td><td>Liquid</td></tr><tr><td>Element 2</td><td>14</td><td>Gas</td></tr><tr><td>Element 3</td><td>21</td><td>Solid</td></tr><tr><td>Element 4</td><td>28</td><td>Liquid</td></tr><tr><td>Element 5</td><td>35</td><td>Gas</td></tr><tr><td>Element 6</td><td>42</td><td>Solid</td></tr><tr><td>Element 7</td><td>49</td><td>Liquid</td></tr><tr><td>Element 8</td><td>56</td><td>Gas</td></tr><tr><td>Element 9</td><td>63</td><td>Solid</td></tr><tr><td>Element 10</td><td>70</td><td>Liquid</td></tr><tr><td>Element 11</td><td>77</td><td>Gas</td></tr><tr><td>Element 12</td><td>84</td><td>Solid</td></tr><tr><td>Element 13</td><td>91</td><td>Liquid</td></tr><tr><td>Element 14</td><td>98</td><td>Gas</td></tr><tr><td>Element 15</td><td>5</td><td>Solid</td></tr><tr><td>Element 16</td><td>12</td><td>Liquid</td></tr><tr><td>Element 17</td><td>19</td><td>Gas</td></tr><tr><td>Element 18</td><td>26</td><td>Solid</td></tr><tr><td>Element 19</td><td>33</td><td>Liquid</td></tr><tr><td>Element 20</td><td>40</td><td>Gas</td></tr><tr><td>Element 21</td><td>47</td><td>Solid</td></tr><tr><td>Element 22</td><td>54</td><td>Liquid</td></tr><tr><td>Element 23</td><td>61</td><td>Gas</td></tr><tr><td>Element 24</td><td>68</td><td>Solid</td></tr><tr><td>Element 25</td><td>75</td><td>Liquid</td></tr><tr><td>Element 26</td><td>82</td><td>Gas</td></tr><tr><td>Element 27</td><td>89</td><td>Solid</td></tr><tr><td>Element 28</td><td>96</td><td>Liquid</td></tr><tr><td>Element 29</td><td>3</td><td>Gas</td></tr><tr><td>Element 30</td><td>10</td><td>Solid</td></tr><tr><td>Element 31</td><td>17</td><td>Liquid</td></tr><tr><td>Element 32</td><td>24</td><td>Gas</td></tr><tr><td>Element 33</td><td>31</td><td>Solid</td></tr><tr><td>Element 34</td><td>38</td><td>Liquid</td></tr><tr><td>Element 35</td><td>45</td><td>Gas</td></tr><tr><td>Element 36</td><td>52</td><td>Solid</td></tr><tr><td>Element 37</td><td>59</td><td>Liquid</td></tr><tr><td>Element 38</td><td>66</td><td>Gas</td></tr><tr><td>Element 39</td><td>73</td><td>Solid</td></tr><tr><td>Element 40</td><td>80</td><td>Liquid</td></tr></tbody></table>
+
+<h2>Glossary</h2>
+<dl><dt>Cairn</dt><dd>A pile of stones marking a path or summit.</dd><dt>Col</dt><dd>The lowest point of a ridge between two peaks.</dd><dt>Scree</dt><dd>Loose stones covering a slope.</dd></dl>
+
+<h2>Questions</h2>
+<details><summary>Do I need boots?</summary><p>For anything rougher than a park path, yes: ankles are easily turned.</p></details>
+<details open><summary>Can I bring my dog?</summary><p>Dogs are welcome on a lead, especially near livestock.</p></details>
+
+<figure><img src="/alpha/hero.svg" width="600" height="300" alt="The ridge at dawn"><figcaption>The ridge at dawn, from the eastern col.</figcaption></figure>
+
+<blockquote><p>The mountains are calling and I must go.</p><footer>— <cite>John Muir</cite></footer></blockquote>
+
+<pre><code>route = plan(start="Riverside", end="Summit")
+route.pack(["jacket", "map", "water"])</code></pre>
+
+<address>Alpha Outfitters, 1 High Street, Riverside</address>
+<hr>
+<form role="search"><input type="search" placeholder="Search"><button>Go</button></form>
+<iframe src="https://example.com/embed"></iframe>
+</main>
+<aside><h2>Elsewhere</h2><ul><li><a href="/tags/blog.html">Blog</a></li><li><a href="/tags/events.html">Events</a></li><li><a href="/tags/shop.html">Shop</a></li></ul></aside>
+<footer><div class="col"><h4>Company</h4><ul><li><a href="/tags/company-1.html">Company link 1</a></li><li><a href="/tags/company-2.html">Company link 2</a></li><li><a href="/tags/company-3.html">Company link 3</a></li><li><a href="/tags/company-4.html">Company link 4</a></li><li><a href="/tags/company-5.html">Company link 5</a></li></ul></div><div class="col"><h4>Support</h4><ul><li><a href="/tags/support-1.html">Support link 1</a></li><li><a href="/tags/support-2.html">Support link 2</a></li><li><a href="/tags/support-3.html">Support link 3</a></li><li><a href="/tags/support-4.html">Support link 4</a></li><li><a href="/tags/support-5.html">Support link 5</a></li></ul></div><div class="col"><h4>Legal</h4><ul><li><a href="/tags/legal-1.html">Legal link 1</a></li><li><a href="/tags/legal-2.html">Legal link 2</a></li><li><a href="/tags/legal-3.html">Legal link 3</a></li><li><a href="/tags/legal-4.html">Legal link 4</a></li><li><a href="/tags/legal-5.html">Legal link 5</a></li></ul></div></footer>
+</body></html>

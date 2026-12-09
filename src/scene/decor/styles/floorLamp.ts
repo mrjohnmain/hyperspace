@@ -7,6 +7,8 @@ export default defineDecor({
   weight: 1,
   radius: 0.3,
   sizes: [0.95, 1.1],
+  stretch: [0.85, 1.15],
+  height: 1.66,
   places: ['corner'],
   build(decor) {
     decor.turned([[0, 0], [0.18, 0], [0.18, 0.03], [0.05, 0.05]], 'metal');

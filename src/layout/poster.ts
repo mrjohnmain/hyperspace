@@ -2,8 +2,8 @@
  * Paginates a page's blocks into posters. A poster is a list of absolute draw items on a
  * canvas, plus clickable hotspots. Pure: it needs only a text measuring function.
  */
-import { contrast, ensureContrast, readableOn } from '../site/color';
-import type { Block, BoxStyle, CodeBlock, Edge, ImageBlock, InlineRun, ListBlock, Palette, Shadow, SiteModel, Surface, TableBlock } from '../site/model';
+import { blend, contrast, ensureContrast, readableOn } from '../site/color';
+import type { Block, BoxStyle, CodeBlock, DefinitionsBlock, Edge, HeadingBlock, ImageBlock, InlineRun, LinkCard, LinkGridBlock, ListBlock, Palette, Shadow, SiteModel, Surface, TableBlock, TextStyle } from '../site/model';
 import {
   BODY_TEXT_PX,
   FLOW_IMAGE_MAX_PX,
@@ -17,7 +17,7 @@ import {
   PX_PER_M,
 } from './scale';
 import { compactBlocks } from './compact';
-import { fontCss, layoutPreformatted, layoutRuns, type Fragment, type Line, type Measure } from './text';
+import { fontCss, layoutPreformatted, layoutRuns, longestWord, type Fragment, type Line, type Measure } from './text';
 
 export type RectItem = { type: 'rect'; x: number; y: number; width: number; height: number; color: string };
 
@@ -49,6 +49,8 @@ export type TextItem = {
   background?: string;
   backgroundRadiusPx?: number;
   shadow?: Shadow;
+  /** Drawn as a key on a keyboard. */
+  keycap?: boolean;
 };
 
 export type ImageItem = {
@@ -90,12 +92,29 @@ export interface PosterPage {
   hotspots: Hotspot[];
   /** First heading on the poster, used to label doors into its room. */
   firstHeading?: string;
+  /** A board of hatches, which the room builds on top of the painted board, and the room opens like doors. */
+  hatches?: PlacedHatch[];
+  /** A board sized to what it holds, a table or hatches, rather than a poster of running text. */
+  board?: boolean;
+  /** Which of the page's sections, as its major headings divide it, this begins in. */
+  section?: number;
+  /** Begins with its section's heading, so that the walls and rooms can part there without splitting one. */
+  opensSection?: boolean;
+}
+
+/** A hatch on a board, in canvas pixels from the board's top left. */
+export interface PlacedHatch extends LinkCard {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 const CANVAS_W = Math.round(POSTER_W_M * PX_PER_M);
 const CANVAS_MAX_H = Math.round(POSTER_MAX_H_M * PX_PER_M);
-const INNER_W = CANVAS_W - POSTER_PADDING_PX * 2;
 const INDENT = 44;
+/** Lists nested deeper than this are indented no further. */
+const MAX_LIST_INDENTS = 8;
 const BACKDROP_OVERHANG = 8;
 /** How far a card's edge sits outside its text. */
 const BOX_INSET = 24;
@@ -120,9 +139,13 @@ interface PageBuilder {
   openItem?: RectItem | BoxItem;
   /** Bottom margin of the previous block, which collapses with the next one's top margin. */
   pendingMargin: number;
+  section: number;
+  opens: boolean;
 }
 
 interface PlaceOptions {
+  /** Rows that start every page after the first, such as a table's column headings. */
+  repeat?: () => Row[];
   background?: string;
   box?: BoxStyle;
   bar?: string;
@@ -131,22 +154,82 @@ interface PlaceOptions {
   marginBottom?: number;
 }
 
-/** Each column takes room according to what it holds, within limits, not an equal share. */
-export function columnWidths(block: TableBlock, inner: number, gap: number): number[] {
-  const columns = block.rows.reduce((max, row) => Math.max(max, row.cells.length), 1);
-  const weights = Array.from({ length: columns }, (_, c) => {
-    const longest = block.rows.reduce((max, row) => Math.max(max, textOf(row.cells[c] ?? []).length), 0);
-    return Math.max(MIN_COLUMN_WEIGHT, Math.min(MAX_COLUMN_WEIGHT, longest));
-  });
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
-  return weights.map((weight) => ((inner - gap * (columns - 1)) * weight) / total);
+const TABLE_GAP = 22;
+const TABLE_ROW_PAD = 7;
+/** Rather than break words, a table's text can shrink this far. */
+const MIN_TABLE_SCALE = 0.75;
+/** A table is at most this wide, on a board of its own. */
+export const MAX_BOARD_W_M = 3.6;
+/** And a board at most this tall, a table carrying on to the next with its headings repeated. */
+export const MAX_BOARD_H_M = 3;
+
+/** A cell's text on one line, and its longest word: as wide and as narrow as its column might be. */
+function cellWidths(runs: InlineRun[], measure: Measure, sizeFor: (style: TextStyle) => number): { natural: number; min: number } {
+  const natural = runs.reduce((sum, run) => sum + measure(run.text, fontCss(run.style, sizeFor(run.style))), 0);
+  // A little to spare: measured word by word, as lines are laid out, text can come out a hair wider than in one piece.
+  const slack = 3;
+  return { natural: natural ? natural + slack : 0, min: longestWord(runs, measure, sizeFor) + slack };
 }
 
-const MIN_COLUMN_WEIGHT = 10;
-const MAX_COLUMN_WEIGHT = 70;
+/**
+ * Column widths within `inner`, as a browser's automatic table layout would give them: every column
+ * at least as wide as its longest word, and the room to spare going to the columns that would
+ * otherwise wrap most. Where even the longest words won't all fit, the text shrinks a little;
+ * only past that are words broken. `inner` is what the table needs, at most `maxInner`; with
+ * `fill`, it takes all of `maxInner`, as on a board already sized for it.
+ */
+export function tableLayout(block: TableBlock, measure: Measure, sizeFor: (style: TextStyle) => number, maxInner: number, fill = false): { widths: number[]; scale: number; inner: number; gap: number } {
+  const columns = block.rows.reduce((max, row) => Math.max(max, row.cells.length), 1);
+  const bold = (runs: InlineRun[]) => runs.map((r) => ({ ...r, style: { ...r.style, fontWeight: Math.max(r.style.fontWeight, 700) } }));
+  const measureAt = (scale: number) => {
+    const natural = new Array<number>(columns).fill(0);
+    const min = new Array<number>(columns).fill(0);
+    for (const row of block.rows) {
+      row.cells.forEach((runs, c) => {
+        const cell = cellWidths(row.header || row.cellStyles?.[c]?.rowHeader ? bold(runs) : runs, measure, (style) => sizeFor(style) * scale);
+        natural[c] = Math.max(natural[c], cell.natural);
+        min[c] = Math.max(min[c], cell.min);
+      });
+    }
+    return { natural, min };
+  };
+  // Many columns close up, so that the gaps between them never take more than half the width.
+  const gap = Math.min(TABLE_GAP, maxInner / 2 / Math.max(1, columns - 1));
+  const gaps = gap * (columns - 1);
+  let scale = 1;
+  let { natural, min } = measureAt(1);
+  const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
+  if (sum(min) + gaps > maxInner) {
+    scale = Math.max(MIN_TABLE_SCALE, (maxInner - gaps) / sum(min));
+    ({ natural, min } = measureAt(scale));
+  }
+  const inner = fill ? maxInner : Math.min(maxInner, Math.max(sum(natural), sum(min)) + gaps);
+  const room = inner - gaps;
+  let widths: number[];
+  if (sum(natural) <= room) {
+    // Everything fits on one line: the spare is shared out in proportion.
+    widths = natural.map((w) => w + ((room - sum(natural)) * (w || 1)) / (sum(natural) || columns));
+  } else if (sum(min) <= room) {
+    const wants = natural.map((w, c) => w - min[c]);
+    widths = min.map((w, c) => w + ((room - sum(min)) * wants[c]) / (sum(wants) || 1));
+  } else {
+    // Too wide for any board, even smaller: words have to break, in proportion.
+    widths = min.map((w) => (room * w) / sum(min));
+  }
+  return { widths, scale, inner, gap };
+}
 
-/** An image can't take up more of a poster than this, to leave room for what goes with it. */
-const MAX_IMAGE_H = CANVAS_MAX_H * 0.62;
+/** Columns that are mostly numbers, amounts or measures, which read best right-aligned. */
+export function numericColumns(block: TableBlock): boolean[] {
+  const columns = block.rows.reduce((max, row) => Math.max(max, row.cells.length), 0);
+  // Times (07:05) count, as they line up like figures.
+  const number = /^[\s(+\-−]*[£$€¥]?\s*\d[\d,.:\s]*%?\s*[a-zA-Z]{0,4}\.?\)?$/;
+  return Array.from({ length: columns }, (_, c) => {
+    const cells = block.rows.filter((row) => !row.header && !row.cellStyles?.[c]?.rowHeader).map((row) => textOf(row.cells[c] ?? []).trim()).filter(Boolean);
+    return cells.length > 0 && cells.filter((text) => number.test(text)).length / cells.length >= 0.7;
+  });
+}
+
 const isWords = (block: Block | undefined) => !!block && (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'quote');
 /** Worth showing, unlike the file names that some pages put there. */
 const isUsefulAlt = (alt: string) => alt.trim().length >= 4 && !/\.(png|jpe?g|gif|webp|svg)$/i.test(alt.trim());
@@ -174,6 +257,10 @@ function toAlpha(n: number): string {
 
 /** The text of a list marker, following the site's list-style-type. */
 export function listMarker(type: string | undefined, ordered: boolean, n: number, depth: number): string {
+  // Letters start at 1 and roman numerals run 1 to 3999; outside that, browsers count in figures.
+  const lettered = /-(alpha|latin)$/.test(type ?? '');
+  const roman = /-roman$/.test(type ?? '');
+  if ((lettered && n < 1) || (roman && (n < 1 || n > 3999))) return `${n}.`;
   switch (type) {
     case 'disc':
       return '•';
@@ -205,7 +292,8 @@ function textItem(f: Fragment, x: number, y: number): TextItem {
     type: 'text',
     text: f.text,
     x,
-    y,
+    // Raised for superscript, lowered for subscript.
+    y: y - (f.raise ?? 0),
     font: f.font,
     color: f.color,
     width: f.width,
@@ -216,6 +304,7 @@ function textItem(f: Fragment, x: number, y: number): TextItem {
     ...(f.background ? { background: f.background } : {}),
     ...(f.backgroundRadiusPx ? { backgroundRadiusPx: f.backgroundRadiusPx } : {}),
     ...(f.shadow ? { shadow: f.shadow } : {}),
+    ...(f.keycap ? { keycap: true } : {}),
   };
 }
 
@@ -223,22 +312,37 @@ export class Paginator {
   /** For captions, so that they match the page. */
   captionFont = 'system-ui, sans-serif';
   readonly pages: PosterPage[] = [];
+  /** The section being read, counted from its major heading, and whether nothing of it is placed yet. */
+  private section = 0;
+  private sectionFresh = false;
   private page: PageBuilder = this.freshPage();
   private readonly posterBg: string;
   /** Canvas pixels per CSS pixel on this site. */
   private readonly scale: number;
 
+  /** Canvas size: a poster's, unless this is a board sized to what it holds. */
+  private readonly canvasW: number;
+  private readonly innerW: number;
+  private readonly maxH: number;
+  private readonly maxImageH: number;
+
   constructor(
     private readonly palette: Palette,
     private readonly basePx: number,
     private readonly measure: Measure,
+    size: { widthPx?: number; maxHeightPx?: number } = {},
   ) {
     this.posterBg = palette.surface;
     this.scale = BODY_TEXT_PX / (basePx || 16);
+    this.canvasW = size.widthPx ?? CANVAS_W;
+    this.innerW = this.canvasW - POSTER_PADDING_PX * 2;
+    this.maxH = size.maxHeightPx ?? CANVAS_MAX_H;
+    // An image can't take up more of a poster than this, to leave room for what goes with it.
+    this.maxImageH = this.maxH * 0.62;
   }
 
   private freshPage(): PageBuilder {
-    return { items: [], hotspots: [], y: POSTER_PADDING_PX, pendingMargin: 0 };
+    return { items: [], hotspots: [], y: POSTER_PADDING_PX, pendingMargin: 0, section: this.section, opens: false };
   }
 
   private isEmpty(): boolean {
@@ -246,21 +350,23 @@ export class Paginator {
   }
 
   private spaceLeft(): number {
-    return CANVAS_MAX_H - POSTER_PADDING_PX - this.page.y;
+    return this.maxH - POSTER_PADDING_PX - this.page.y;
   }
 
   private finishPage(): void {
     if (this.isEmpty()) return;
     const pxHeight = Math.round(Math.max(this.page.y + POSTER_PADDING_PX, 240));
     this.pages.push({
-      widthM: POSTER_W_M,
+      widthM: this.canvasW / PX_PER_M,
       heightM: pxHeight / PX_PER_M,
-      pxWidth: CANVAS_W,
+      pxWidth: this.canvasW,
       pxHeight,
       background: this.posterBg,
       items: this.page.items,
       hotspots: this.page.hotspots,
       firstHeading: this.page.firstHeading,
+      section: this.page.section,
+      ...(this.page.opens ? { opensSection: true } : {}),
     });
     this.page = this.freshPage();
   }
@@ -315,7 +421,7 @@ export class Paginator {
 
   private makeBackdrop(options: PlaceOptions, y: number, height: number): RectItem | BoxItem {
     const { box, background } = options;
-    if (!box) return { type: 'rect', x: 0, y, width: CANVAS_W, height, color: background as string };
+    if (!box) return { type: 'rect', x: 0, y, width: this.canvasW, height, color: background as string };
     const x = box.wide ? 0 : POSTER_PADDING_PX - BOX_INSET;
     const scaledEdge = (edge: Edge | undefined) => edge && { color: edge.color, width: Math.min(MAX_EDGE_PX, Math.max(1, edge.width * this.scale)) };
     const edges: BoxStyle['edges'] = {};
@@ -327,7 +433,7 @@ export class Paginator {
       type: 'box',
       x,
       y,
-      width: box.wide ? CANVAS_W : INNER_W + BOX_INSET * 2,
+      width: box.wide ? this.canvasW : this.innerW + BOX_INSET * 2,
       height,
       ...(box.filled ? { surface: box.surface } : {}),
       edges,
@@ -341,9 +447,14 @@ export class Paginator {
     if (!rows.length) return;
     const { background, box, bar, keepWithNext = 0, marginTop = DEFAULT_GAP, marginBottom = DEFAULT_GAP } = options;
     const key = box ? `box:${box.id}` : background ? `bg:${background}` : undefined;
+    const above = this.page.y;
     if (!this.isEmpty()) this.page.y += Math.max(marginTop, this.page.pendingMargin);
     const first = rows[0].height + keepWithNext;
-    if (first > this.spaceLeft() && !this.isEmpty()) this.finishPage();
+    if (first > this.spaceLeft() && !this.isEmpty()) {
+      // The margin goes with the block to the next poster, not left at the foot of this one.
+      this.page.y = above;
+      this.finishPage();
+    }
 
     const joins = !!key && !this.isEmpty() && this.page.openKey === key;
     let joined = joins ? this.page.openItem : undefined;
@@ -376,6 +487,12 @@ export class Paginator {
         segmentStart = this.page.y;
         segmentIndex = 0;
         joined = undefined;
+        for (const again of options.repeat?.() ?? []) {
+          const { items, hotspots } = again.draw(this.page.y);
+          this.page.items.push(...items);
+          this.page.hotspots.push(...hotspots);
+          this.page.y += again.height;
+        }
       }
       const { items, hotspots } = row.draw(this.page.y);
       this.page.items.push(...items);
@@ -397,12 +514,28 @@ export class Paginator {
     };
   }
 
+  /** A major heading: what follows is a section of its own, which a poster in progress, if it's barely started, carries on into. */
+  startSection(): void {
+    this.section++;
+    this.sectionFresh = true;
+    if (this.isEmpty()) {
+      this.page.section = this.section;
+      this.page.opens = true;
+    }
+  }
+
   add(block: Block, previous?: Block, next?: Block): void {
+    this.addBlock(block, previous, next);
+    this.sectionFresh = false;
+  }
+
+  private addBlock(block: Block, previous?: Block, next?: Block): void {
     switch (block.kind) {
       case 'heading': {
         // Major headings begin a new poster unless the current one has barely started.
-        if (block.level <= 2 && !this.isEmpty() && this.page.y > CANVAS_MAX_H * 0.3) this.finishPage();
-        const rows = this.textRows(block.runs, this.backdropFor(block), POSTER_PADDING_PX, INNER_W, block.align);
+        if (block.level <= 2 && !this.isEmpty() && this.page.y > this.maxH * 0.3) this.finishPage();
+        if (block.level <= 2) this.startSection();
+        const rows = this.textRows(block.runs, this.backdropFor(block), POSTER_PADDING_PX, this.innerW, block.align);
         const wasFirst = !this.page.firstHeading;
         // A heading goes with what follows it, and all of a picture has to fit if that's what it is.
         const keepWithNext = next?.kind === 'image' ? this.imageSize(next).height + BODY_TEXT_PX : BODY_TEXT_PX * 2.7;
@@ -411,14 +544,14 @@ export class Paginator {
         return;
       }
       case 'paragraph':
-        this.place(this.textRows(block.runs, this.backdropFor(block), POSTER_PADDING_PX, INNER_W, block.align), this.placement(block));
+        this.place(this.textRows(block.runs, this.backdropFor(block), POSTER_PADDING_PX, this.innerW, block.align), this.placement(block));
         return;
       case 'quote': {
         const backdrop = this.backdropFor(block);
         const indent = POSTER_PADDING_PX + 32;
         // A site's own left border stands for the bar. Otherwise a quote still needs marking out.
         const bar = block.box?.edges.left ? undefined : ensureContrast(this.palette.accent, backdrop ?? this.posterBg, 2);
-        this.place(this.textRows(block.runs, backdrop, indent, CANVAS_W - indent - POSTER_PADDING_PX, block.align), {
+        this.place(this.textRows(block.runs, backdrop, indent, this.canvasW - indent - POSTER_PADDING_PX, block.align), {
           ...this.placement(block),
           ...(bar ? { bar } : {}),
         });
@@ -438,7 +571,7 @@ export class Paginator {
           {
             height: 20,
             draw: (y) => ({
-              items: [{ type: 'rect', x: POSTER_PADDING_PX, y: y + 9, width: INNER_W, height: 2, color: ensureContrast(block.color, this.posterBg, 1.5) }],
+              items: [{ type: 'rect', x: POSTER_PADDING_PX, y: y + 9, width: this.innerW, height: 2, color: ensureContrast(block.color, this.posterBg, 1.5) }],
               hotspots: [],
             }),
           },
@@ -447,13 +580,20 @@ export class Paginator {
       case 'image':
         this.image(block, previous, next);
         return;
+      case 'definitions':
+        this.definitions(block);
+        return;
+      case 'links':
+        // A board of its own: paginate() hangs it, and nothing of it goes on a poster.
+        return;
     }
   }
 
   private listRows(list: ListBlock, depth: number, backdrop: string | null): Row[] {
     const rows: Row[] = [];
-    const left = POSTER_PADDING_PX + (list.markers ? INDENT : 0) + depth * INDENT;
-    const width = CANVAS_W - left - POSTER_PADDING_PX;
+    // Deep nesting stops indenting further, so that there's always room for words on the line.
+    const left = POSTER_PADDING_PX + (list.markers ? INDENT : 0) + Math.min(depth, MAX_LIST_INDENTS) * INDENT;
+    const width = this.canvasW - left - POSTER_PADDING_PX;
     list.items.forEach((item, index) => {
       const itemRows = this.textRows(item.runs, backdrop, left, width);
       if (list.markers) {
@@ -485,38 +625,52 @@ export class Paginator {
     const color = ensureContrast(block.style.color, backdrop, 3);
     const size = fontPx(block.style.fontSizePx, this.basePx);
     const font = fontCss(block.style, size);
-    const lines = layoutPreformatted(block.text, font, size, color, INNER_W, this.measure);
+    const lines = layoutPreformatted(block.text, font, size, color, this.innerW, this.measure);
     this.place(lines.map((l) => this.lineRow(l, POSTER_PADDING_PX)), { background: backdrop, ...this.placement(block) });
   }
 
+  /**
+   * A table, its column headings in bold on a tinted band, repeated at the top of each later
+   * board; body rows faintly striped where the site gives them no fill of their own; numbers
+   * right-aligned; and no word broken unless the table is too wide for any board.
+   */
   private table(block: TableBlock): void {
     const backdrop = this.backdropFor(block) ?? this.posterBg;
-    const gap = 16;
-    const widths = columnWidths(block, INNER_W, gap);
+    const sizeFor = (style: TextStyle) => fontPx(style.fontSizePx, this.basePx);
+    const { widths, scale, gap } = tableLayout(block, this.measure, sizeFor, this.innerW, true);
+    const scaled = (style: TextStyle) => sizeFor(style) * scale;
     const columnX = (c: number) => POSTER_PADDING_PX + widths.slice(0, c).reduce((sum, width) => sum + width + gap, 0);
     const rule = ensureContrast(block.ruleColor ?? this.palette.text, backdrop, 1.4);
-    const rows: Row[] = block.rows.map((row) => {
+    const headFill = blend(backdrop, this.palette.accent, 0.14);
+    const stripe = blend(backdrop, this.palette.text, 0.045);
+    const numeric = numericColumns(block);
+    const makeRow = (row: TableBlock['rows'][number], index: number): Row => {
+      const rowFill = row.header ? headFill : index % 2 ? stripe : undefined;
       const cells = row.cells.map((runs, c) => {
-        const cellBackdrop = row.cellStyles?.[c]?.background ?? backdrop;
-        return layoutRuns(row.header ? runs.map((r) => ({ ...r, style: { ...r.style, fontWeight: Math.max(r.style.fontWeight, 700) } })) : runs, {
+        const own = row.cellStyles?.[c];
+        const cellBackdrop = own?.background ?? rowFill ?? backdrop;
+        // Row headings, and the heading row, are bold.
+        const bold = row.header || own?.rowHeader;
+        return layoutRuns(bold ? runs.map((r) => ({ ...r, style: { ...r.style, fontWeight: Math.max(r.style.fontWeight, 700) } })) : runs, {
           width: widths[c],
           measure: this.measure,
-          sizeFor: (style) => fontPx(style.fontSizePx, this.basePx),
+          sizeFor: scaled,
           colorFor: this.colorOn(cellBackdrop),
-          align: row.cellStyles?.[c]?.align ?? 'left',
+          align: own?.align ?? (numeric[c] && !row.header ? 'right' : 'left'),
         });
       });
-      const height = Math.max(BODY_TEXT_PX * 1.35, ...cells.map((lines) => lines.reduce((sum, l) => sum + l.height, 0))) + 12;
+      const height = Math.max(BODY_TEXT_PX * scale * 1.35, ...cells.map((lines) => lines.reduce((sum, l) => sum + l.height, 0))) + TABLE_ROW_PAD * 2;
       return {
         height,
         draw: (y) => {
           const items: DrawItem[] = [];
           const hotspots: Hotspot[] = [];
+          if (rowFill) items.push({ type: 'rect', x: POSTER_PADDING_PX - gap / 2, y, width: this.innerW + gap, height, color: rowFill });
           cells.forEach((lines, c) => {
             const x = columnX(c);
             const fill = row.cellStyles?.[c]?.background;
             if (fill) items.push({ type: 'rect', x: x - gap / 2, y, width: widths[c] + gap, height, color: fill });
-            let lineY = y + 6;
+            let lineY = y + TABLE_ROW_PAD;
             for (const line of lines) {
               const drawn = this.lineRow(line, x).draw(lineY);
               items.push(...drawn.items);
@@ -524,24 +678,72 @@ export class Paginator {
               lineY += line.height;
             }
           });
-          items.push({ type: 'rect', x: POSTER_PADDING_PX, y: y + height - 1, width: INNER_W, height: 1, color: rule });
+          items.push({ type: 'rect', x: POSTER_PADDING_PX, y: y + height - (row.header ? 3 : 1), width: this.innerW, height: row.header ? 3 : 1, color: rule });
           return { items, hotspots };
         },
       };
+    };
+    const head = block.rows.filter((row) => row.header);
+    const body = block.rows.filter((row) => !row.header);
+    // Headings first, wherever the site put them, as a reader expects.
+    const rows = [...head.map((row) => makeRow(row, 0)), ...body.map((row, i) => makeRow(row, i))];
+    const title = this.continuedTitle;
+    const titleRows = () =>
+      title ? this.textRows([...title, { text: ' (continued)', style: { ...title[title.length - 1].style, fontWeight: 400 } }], backdrop, POSTER_PADDING_PX, this.innerW) : [];
+    if (block.caption) {
+      const muted = blend(this.palette.text, backdrop, 0.2);
+      this.place(this.textRows(block.caption.map((r) => ({ ...r, style: { ...r.style, italic: true, color: r.href ? r.style.color : muted } })), backdrop, POSTER_PADDING_PX, this.innerW), { marginTop: BODY_TEXT_PX * 0.3, keepWithNext: rows[0]?.height ?? 0 });
+    }
+    this.place(rows, { ...this.placement(block), repeat: () => [...titleRows(), ...head.map((row) => makeRow(row, 0))] });
+  }
+
+  /** Terms in bold, each with what it means set in beneath it, and kept with at least its first line. */
+  private definitions(block: DefinitionsBlock): void {
+    const backdrop = this.backdropFor(block);
+    const indent = POSTER_PADDING_PX + INDENT;
+    block.entries.forEach((entry, i) => {
+      const term = this.textRows(entry.term.map((r) => ({ ...r, style: { ...r.style, fontWeight: Math.max(r.style.fontWeight, 700) } })), backdrop, POSTER_PADDING_PX, this.innerW);
+      const details = entry.details.flatMap((runs, d) => {
+        const rows = this.textRows(runs, backdrop, indent, this.canvasW - indent - POSTER_PADDING_PX);
+        // A little space between paragraphs of one definition.
+        return d > 0 && rows.length ? [{ height: BODY_TEXT_PX * 0.35, draw: () => ({ items: [], hotspots: [] }) }, ...rows] : rows;
+      });
+      this.place(term, { ...this.placement(block), marginTop: i === 0 ? DEFAULT_GAP : BODY_TEXT_PX * 0.9, keepWithNext: details[0]?.height ?? 0 });
+      this.place(details, { ...this.placement(block), marginTop: BODY_TEXT_PX * 0.2 });
     });
-    this.place(rows, this.placement(block));
+  }
+
+  /** Words to head each later board of a table, with "(continued)". */
+  continuedTitle?: InlineRun[];
+
+  /** A row of fixed height, drawn by the caller: the grid of hatches on a board. */
+  addSpace(height: number, draw: (y: number) => DrawItem[]): void {
+    this.place([{ height, draw: (y) => ({ items: draw(y), hotspots: [] }) }], { marginTop: BODY_TEXT_PX * 0.6 });
+  }
+
+  /** Finishes the poster in progress, and hangs boards after it, in reading order. */
+  addBoards(boards: PosterPage[]): void {
+    this.finishPage();
+    // A board that the section's heading is on begins the section.
+    this.pages.push(...boards.map((board, i) => ({ ...board, section: this.section, ...(i === 0 && this.sectionFresh ? { opensSection: true } : {}) })));
+    this.sectionFresh = false;
   }
 
   /** The space an image takes on a poster. */
   private imageSize(block: ImageBlock): { width: number; height: number } {
     const small = block.widthPx > 0 && block.widthPx <= FLOW_IMAGE_MAX_PX && block.heightPx <= FLOW_IMAGE_MAX_PX;
-    return small ? flowImageSizePx(block.widthPx, block.heightPx, INNER_W) : posterImageSizePx(block.widthPx, block.heightPx, INNER_W, MAX_IMAGE_H);
+    return small ? flowImageSizePx(block.widthPx, block.heightPx, this.innerW) : posterImageSizePx(block.widthPx, block.heightPx, this.innerW, this.maxImageH);
   }
 
   /** Images stay in the flow of the page, next to the words that go with them. */
   private image(block: ImageBlock, previous: Block | undefined, next: Block | undefined): void {
     const size = this.imageSize(block);
-    const x = POSTER_PADDING_PX + (INNER_W - size.width) / 2;
+    // A caption is set smaller and in italic, centred under its picture, a little quieter than the text.
+    const muted = blend(this.palette.text, this.posterBg, 0.25);
+    const captionRows = block.caption
+      ? this.textRows(block.caption.map((r) => ({ ...r, style: { ...r.style, italic: true, fontSizePx: r.style.fontSizePx * 0.88, color: r.href ? r.style.color : muted } })), this.posterBg, POSTER_PADDING_PX, this.innerW, 'center')
+      : [];
+    const x = POSTER_PADDING_PX + (this.innerW - size.width) / 2;
     const followedByWords = isWords(next);
     this.place(
       [
@@ -565,13 +767,17 @@ export class Paginator {
           }),
         },
       ],
-      // Whatever text follows is probably its caption or story, so don't part them.
-      { keepWithNext: followedByWords ? BODY_TEXT_PX * 3 : 0 },
+      // Its caption, or whatever text follows, which is probably its story, isn't parted from it.
+      { keepWithNext: captionRows.length ? captionRows.reduce((sum, row) => sum + row.height, 0) + BODY_TEXT_PX * 0.4 : followedByWords ? BODY_TEXT_PX * 3 : 0 },
     );
+    if (captionRows.length) {
+      this.place(captionRows, { marginTop: BODY_TEXT_PX * 0.4 });
+      return;
+    }
     // With no words around it, its description is all the context it has.
     if (!followedByWords && !isWords(previous) && isUsefulAlt(block.alt)) {
       const style = { color: this.palette.text, fontFamily: this.captionFont, fontSizePx: this.basePx, fontWeight: 400, italic: true };
-      this.place(this.textRows([{ text: block.alt, style }], this.posterBg, POSTER_PADDING_PX, INNER_W, 'center'), { marginTop: BODY_TEXT_PX * 0.4 });
+      this.place(this.textRows([{ text: block.alt, style }], this.posterBg, POSTER_PADDING_PX, this.innerW, 'center'), { marginTop: BODY_TEXT_PX * 0.4 });
     }
   }
 
@@ -610,6 +816,47 @@ export function pictureOf(block: ImageBlock, background: string): PosterPage {
   };
 }
 
+/** A plaque is this wide, as a gallery's label is beside its picture. */
+export const PLAQUE_W_M = 1.25;
+/** Brushed brass, lighter where the light catches it, and engraved lettering in near-black. */
+export const BRASS = { face: '#b8924f', light: '#e0c27e', dark: '#8a6630', edge: '#5e4320', ink: '#2a1d0b' };
+
+/**
+ * The plaque beside a picture hung on its own: its description as a title, and its caption (a
+ * <figcaption>, or the words shown on hovering over it) beneath, engraved on brass. Null if it has
+ * no words worth showing. In the site's fonts, larger than its body text, to be read from a step back.
+ */
+export function plaqueOf(block: ImageBlock, palette: Palette, basePx: number, measure: Measure, fonts: { heading: string; body: string }): PosterPage | null {
+  const title = isUsefulAlt(block.alt) ? block.alt.replace(/\s+/g, ' ').trim() : '';
+  const caption = block.caption?.filter((run) => run.text.trim()) ?? [];
+  if (!title && !caption.length) return null;
+  // The brass is the plaque's own surface, whatever the site's colours, with its ink to match.
+  const brass: Palette = { ...palette, surface: BRASS.face, background: BRASS.face, text: BRASS.ink, heading: BRASS.ink, link: BRASS.ink };
+  const paginator = new Paginator(brass, basePx, measure, { widthPx: Math.round(PLAQUE_W_M * PX_PER_M), maxHeightPx: Math.round(MAX_BOARD_H_M * PX_PER_M) });
+  const style = (font: string, sizeScale: number, weight: number, italic: boolean): TextStyle => ({ color: BRASS.ink, fontFamily: font, fontSizePx: basePx * sizeScale, fontWeight: weight, italic });
+  if (title) paginator.add({ kind: 'heading', level: 3, runs: [{ text: title, style: style(fonts.heading, 2.4, 700, false) }], align: 'left' });
+  if (caption.length) {
+    paginator.add({ kind: 'paragraph', runs: caption.map((run) => ({ ...run, style: { ...style(fonts.body, 1.95, 400, true), ...(run.href ? { underline: true } : {}) } })), align: 'left' });
+  }
+  const [page] = paginator.finish();
+  if (!page) return null;
+  const edge = { width: 6, color: BRASS.edge };
+  const face: BoxItem = {
+    type: 'box',
+    x: 0,
+    y: 0,
+    width: page.pxWidth,
+    height: page.pxHeight,
+    surface: {
+      color: BRASS.face,
+      gradient: { type: 'linear', angleDeg: 115, stops: [{ color: BRASS.dark, at: 0 }, { color: BRASS.light, at: 0.35 }, { color: BRASS.face, at: 0.6 }, { color: BRASS.dark, at: 1 }] },
+    },
+    edges: { top: edge, right: edge, bottom: edge, left: edge },
+    radius: 10,
+  };
+  return { ...page, background: BRASS.face, items: [face, ...page.items], board: true };
+}
+
 /** The same page hung at a different size. Its painting and clickable areas are unaffected. */
 export function scalePage(page: PosterPage, factor: number): PosterPage {
   return { ...page, widthM: page.widthM * factor, heightM: page.heightM * factor };
@@ -637,7 +884,7 @@ const textLength = (page: PosterPage) => page.items.reduce((sum, item) => sum + 
 
 /** A page of text too slight to be a poster by itself. */
 export function isThinPage(page: PosterPage): boolean {
-  return !page.picture && !page.items.some((item) => item.type === 'image') && textLength(page) < THIN_POSTER_CHARS;
+  return !page.picture && !page.board && !page.items.some((item) => item.type === 'image') && textLength(page) < THIN_POSTER_CHARS;
 }
 
 /** So little text that, with anything else on show, it's better left off. */
@@ -664,14 +911,15 @@ export function foldThinPages(pages: PosterPage[]): PosterPage[] {
   const out: PosterPage[] = [];
   const fits = (a: PosterPage, b: PosterPage) => a.pxHeight + b.pxHeight - POSTER_PADDING_PX * 2 + MERGE_GAP_PX <= MERGED_MAX_H;
   pages.forEach((page) => {
-    const previous = [...out].reverse().find((p) => !p.picture);
+    // Boards are what they hold, and nothing joins on to them.
+    const previous = [...out].reverse().find((p) => !p.picture && !p.board);
     if (isThinPage(page) && previous && fits(previous, page)) {
       out[out.indexOf(previous)] = joinPages(previous, page);
       return;
     }
     // Nothing before it to join, so the next text page takes it.
     const lastJoined = out[out.length - 1];
-    if (lastJoined && isThinPage(lastJoined) && !page.picture && fits(lastJoined, page)) {
+    if (lastJoined && isThinPage(lastJoined) && !page.picture && !page.board && fits(lastJoined, page)) {
       out[out.length - 1] = joinPages(lastJoined, page);
       return;
     }
@@ -682,12 +930,139 @@ export function foldThinPages(pages: PosterPage[]): PosterPage[] {
   return scraps.length < out.length ? out.filter((page) => !scraps.includes(page)) : out;
 }
 
+const BOARD_PADDING_PX = POSTER_PADDING_PX;
+/** Narrower than a poster is fine for a small table, but not so narrow as to look like a label. */
+const MIN_BOARD_W_PX = Math.round(1.2 * PX_PER_M);
+
+/** A board for each part of a table that fits, wide enough for its columns, its headings repeated on each. */
+export function tableBoards(block: TableBlock, title: HeadingBlock | undefined, palette: Palette, basePx: number, measure: Measure, intro: Block[] = []): PosterPage[] {
+  const sizeFor = (style: TextStyle) => fontPx(style.fontSizePx, basePx);
+  const maxInner = Math.round(MAX_BOARD_W_M * PX_PER_M) - BOARD_PADDING_PX * 2;
+  const { inner } = tableLayout(block, measure, sizeFor, maxInner);
+  const widthPx = Math.max(MIN_BOARD_W_PX, Math.round(inner + BOARD_PADDING_PX * 2));
+  const paginator = new Paginator(palette, basePx, measure, { widthPx, maxHeightPx: Math.round(MAX_BOARD_H_M * PX_PER_M) });
+  if (title) {
+    paginator.add(title);
+    paginator.continuedTitle = title.runs;
+  }
+  for (const words of intro) paginator.add(words);
+  paginator.add(block);
+  return paginator.finish().map((page) => ({ ...page, board: true }));
+}
+
+/** Hatches for menu entries, and larger ones for cards with a picture or a blurb, in metres. */
+const MENU_HATCH = { width: 0.52, height: 0.3 };
+const CARD_HATCH = { width: 0.6, height: 0.68 };
+/** A card of words alone, such as a brand and its offer: a card's width, without its picture's height. */
+const WORDS_HATCH = { width: 0.6, height: 0.36 };
+const HATCH_GAP_M = 0.07;
+const MAX_HATCH_COLUMNS = { menu: 5, card: 4 };
+
+/** Columns for a grid of n: wider than tall, with as few gaps in the last row as can be. */
+export function gridColumns(n: number, maxColumns: number): number {
+  const target = Math.sqrt(n * 1.6);
+  let best = 1;
+  let bestScore = Infinity;
+  for (let columns = 1; columns <= Math.min(n, maxColumns); columns++) {
+    const empty = Math.ceil(n / columns) * columns - n;
+    const score = empty + Math.abs(columns - target) * 0.8;
+    if (score < bestScore) {
+      best = columns;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/**
+ * Boards of hatches, one to a link, under the heading that introduced them. A long menu goes on
+ * more than one board, so that no board is taller than a wall comfortably shows.
+ */
+export function hatchBoards(block: LinkGridBlock, title: HeadingBlock | undefined, palette: Palette, basePx: number, measure: Measure, intro: Block[] = []): PosterPage[] {
+  if (!block.items.length) return [];
+  const cards = block.items.some((item) => item.imageSrc || item.description);
+  const size = block.items.some((item) => item.imageSrc) ? CARD_HATCH : cards ? WORDS_HATCH : MENU_HATCH;
+  const [w, h, gap] = [size.width * PX_PER_M, size.height * PX_PER_M, HATCH_GAP_M * PX_PER_M].map(Math.round);
+  const titleRoom = title ? BODY_TEXT_PX * 2.6 : 0;
+  const maxRows = Math.max(1, Math.floor((MAX_BOARD_H_M * PX_PER_M - BOARD_PADDING_PX * 2 - titleRoom + gap) / (h + gap)));
+  const columns = gridColumns(Math.min(block.items.length, (cards ? MAX_HATCH_COLUMNS.card : MAX_HATCH_COLUMNS.menu) * maxRows), cards ? MAX_HATCH_COLUMNS.card : MAX_HATCH_COLUMNS.menu);
+  const perBoard = columns * maxRows;
+  const boards: PosterPage[] = [];
+  for (let start = 0; start < block.items.length; start += perBoard) {
+    const items = block.items.slice(start, start + perBoard);
+    const rows = Math.ceil(items.length / columns);
+    const gridW = columns * w + (columns - 1) * gap;
+    const widthPx = Math.max(gridW + BOARD_PADDING_PX * 2, Math.round(0.9 * PX_PER_M));
+    const paginator = new Paginator(palette, basePx, measure, { widthPx, maxHeightPx: Math.round(MAX_BOARD_H_M * PX_PER_M) * 2 });
+    if (title) paginator.add(start === 0 ? title : { ...title, runs: [...title.runs, { text: ' (continued)', style: { ...title.runs[title.runs.length - 1].style, fontWeight: 400 } }] });
+    // What the section says of itself before its board: a line of introduction, a "Shop all".
+    if (start === 0) for (const words of intro) paginator.add(words);
+    const hatches: PlacedHatch[] = [];
+    // The openings the hatches close, which show when one swings open.
+    const opening = blend(palette.surface, '#000000', 0.7);
+    paginator.addSpace(rows * h + (rows - 1) * gap, (y) => {
+      const left = (widthPx - gridW) / 2;
+      return items.map((item, i) => {
+        const [column, row] = [i % columns, Math.floor(i / columns)];
+        // A last row that isn't full is centred under the others.
+        const inRow = row === rows - 1 ? items.length - row * columns : columns;
+        const rowLeft = left + ((columns - inRow) * (w + gap)) / 2;
+        const placed = { ...item, x: rowLeft + column * (w + gap), y: y + row * (h + gap), width: w, height: h };
+        hatches.push(placed);
+        return { type: 'rect' as const, x: placed.x - 6, y: placed.y - 6, width: w + 12, height: h + 12, color: opening };
+      });
+    });
+    boards.push(...paginator.finish().map((page) => ({ ...page, board: true, hatches })));
+  }
+  return boards;
+}
+
+/** At most this many short paragraphs between a heading and its board go on the board with it. */
+const MAX_INTRO_BLOCKS = 2;
+/** Longer than this, a paragraph is content in its own right, not an introduction. */
+const MAX_INTRO_CHARS = 200;
+
+const isIntro = (block: Block) => block.kind === 'paragraph' && textOf(block.runs).length <= MAX_INTRO_CHARS;
+
+/**
+ * For each board, the heading that titles it and any short words between them, such as "Read,
+ * watch and be inspired" or "Shop all offers": they're about the board, so go on it.
+ */
+export function boardLeads(blocks: Block[]): Map<Block, { title: HeadingBlock; intro: Block[] }> {
+  const leads = new Map<Block, { title: HeadingBlock; intro: Block[] }>();
+  blocks.forEach((block, i) => {
+    if (block.kind !== 'links' && block.kind !== 'table') return;
+    let j = i - 1;
+    const intro: Block[] = [];
+    while (j >= 0 && intro.length < MAX_INTRO_BLOCKS && isIntro(blocks[j])) intro.unshift(blocks[j--]);
+    const title = blocks[j];
+    // Another board's title isn't this one's.
+    if (title?.kind === 'heading' && ![...leads.values()].some((lead) => lead.title === title)) leads.set(block, { title, intro });
+  });
+  return leads;
+}
+
 export function paginate(blocks: Block[], palette: Palette, basePx: number, measure: Measure): PosterPage[] {
   const paginator = new Paginator(palette, basePx, measure);
-  const compact = compactBlocks(blocks.filter((block) => block.kind !== 'image' || !isTooSmallToShow(block)));
+  // A grid whose links were all ignored has nothing to show, and mustn't take the heading before it.
+  const shown = blocks.filter((block) => (block.kind !== 'image' || !isTooSmallToShow(block)) && (block.kind !== 'links' || block.items.length > 0));
+  const compact = compactBlocks(shown);
   const firstRun = compact.flatMap((block) => (block.kind === 'paragraph' ? block.runs : []))[0];
   if (firstRun) paginator.captionFont = firstRun.style.fontFamily;
-  compact.forEach((block, i) => paginator.add(block, compact[i - 1], compact[i + 1]));
+  const leads = boardLeads(compact);
+  const onBoard = new Set([...leads.values()].flatMap((lead) => [lead.title, ...lead.intro]));
+  compact.forEach((block, i) => {
+    const [previous, next] = [compact[i - 1], compact[i + 1]];
+    // A heading just before a board is its title, and goes on it, with any words introducing it.
+    if (onBoard.has(block)) {
+      if (block.kind === 'heading' && block.level <= 2) paginator.startSection();
+      return;
+    }
+    const lead = leads.get(block);
+    if (block.kind === 'links') return paginator.addBoards(hatchBoards(block, lead?.title, palette, basePx, measure, lead?.intro));
+    if (block.kind === 'table') return paginator.addBoards(tableBoards(block, lead?.title, palette, basePx, measure, lead?.intro));
+    paginator.add(block, previous, next);
+  });
   return foldThinPages(paginator.finish());
 }
 

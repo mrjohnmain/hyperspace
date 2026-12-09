@@ -1,21 +1,33 @@
-/** Part definitions that cabin styles share: measurements, materials made once, roof shapes and fittings. */
+/** Part definitions that cabin styles share: measurements, materials and tiles made once, roof shapes and fittings. */
 import * as THREE from 'three';
 import { HUT_DEPTH } from '../../layout/village';
-import { blend } from '../../site/color';
 import { canvasTexture, context2d, createCanvas } from '../canvas';
+import type { CabinMaterials } from './contract';
+import { ROOF_TEXTURES, WALL_TEXTURES, type FinishTexture, type RoofTextureName, type WallTextureName } from './finishes';
+import { paintGlass, type GlassScene } from './paint';
 
 export const WALL_HEIGHT = 3;
 export const ROOF_RISE = 1.8;
 export const ROOF_OVERHANG = 0.45;
 export const DEFAULT_TIMBER = '#7a5a3c';
-/** Plank walls in plain timber, until the site's colours are known. */
-export const TIMBER_WALLS = { texture: 'planks', color: DEFAULT_TIMBER, lift: 0.3 } as const;
-/** A dark timber roof, before it takes on the site's colour. */
-export const TIMBER_ROOF_COLOR = blend(DEFAULT_TIMBER, '#000000', 0.6);
 
-/** Things all the cabins share, made once. */
+/** Things all the cabins share, made once, and the tiles their finishes are painted from, made as they're first wanted. */
 export interface CabinParts {
-  wallTextures: { planks: THREE.Texture; stripes: THREE.Texture };
+  /** A wall finish's tile, shared by every cabin in it. */
+  wallTexture(name: WallTextureName): THREE.Texture;
+  /** A roof finish's tile, shared by every cabin in it. */
+  roofTexture(name: RoofTextureName): THREE.Texture;
+  /** The lit room seen through a window. */
+  glass(scene: GlassScene): THREE.Material;
+  /** White paint, for window frames. */
+  white: THREE.Material;
+  /** Pale stone, for sills and lintels in masonry. */
+  stone: THREE.Material;
+  /** Rough stone, for chimneys. */
+  chimneyStone: THREE.Material;
+  chimneyCap: THREE.Material;
+  /** Flowers and leaves in window boxes, coloured by their vertices. */
+  flowers: THREE.Material;
   glow: THREE.Texture;
   flameOuter: THREE.BufferGeometry;
   flameInner: THREE.BufferGeometry;
@@ -23,18 +35,24 @@ export interface CabinParts {
   flameInnerMaterial: THREE.Material;
   handle: THREE.BufferGeometry;
   handleMaterial: THREE.Material;
+  /** Frees everything here, tiles included. Cabins' own geometry and materials go with the cabins. */
+  dispose(): void;
 }
 
-export function createCabinParts(planks: THREE.Texture): CabinParts {
-  const stripesCanvas = createCanvas(128, 64);
-  const stripesCtx = context2d(stripesCanvas);
-  stripesCtx.fillStyle = '#ffffff';
-  stripesCtx.fillRect(0, 0, 128, 64);
-  stripesCtx.fillStyle = '#8f8f8f';
-  for (let x = 0; x < 128; x += 32) stripesCtx.fillRect(x, 0, 16, 64);
-  const stripes = canvasTexture(stripesCanvas, 4);
-  stripes.wrapS = stripes.wrapT = THREE.RepeatWrapping;
-  stripes.repeat.set(3, 1);
+function finishTexture(finish: FinishTexture): THREE.Texture {
+  const canvas = createCanvas(finish.size, finish.size);
+  finish.paint(context2d(canvas), finish.size);
+  const texture = canvasTexture(canvas, 8);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  // The cabins' faces are mapped in metres (see metricUVs), so this sets the tile's size.
+  texture.repeat.set(1 / finish.tile[0], 1 / finish.tile[1]);
+  return texture;
+}
+
+export function createCabinParts(): CabinParts {
+  const walls = new Map<WallTextureName, THREE.Texture>();
+  const roofs = new Map<RoofTextureName, THREE.Texture>();
+  const glasses = new Map<GlassScene, THREE.Material>();
 
   const glowCanvas = createCanvas(64, 64);
   const glowCtx = context2d(glowCanvas);
@@ -44,8 +62,32 @@ export function createCabinParts(planks: THREE.Texture): CabinParts {
   glowCtx.fillStyle = glowFill;
   glowCtx.fillRect(0, 0, 64, 64);
 
-  return {
-    wallTextures: { planks, stripes },
+  const remember = <K, V>(cache: Map<K, V>, key: K, make: () => V): V => {
+    let value = cache.get(key);
+    if (!value) cache.set(key, (value = make()));
+    return value;
+  };
+  const chimneyStone = new THREE.MeshLambertMaterial({ color: 0xb8b2aa });
+  let chimneyTexture: THREE.Texture | null = null;
+
+  const parts: CabinParts = {
+    wallTexture: (name) => remember(walls, name, () => finishTexture(WALL_TEXTURES[name])),
+    roofTexture: (name) => remember(roofs, name, () => finishTexture(ROOF_TEXTURES[name])),
+    glass: (scene) =>
+      remember(glasses, scene, () => {
+        const canvas = createCanvas(128, 128);
+        paintGlass(context2d(canvas), 128, scene);
+        return new THREE.MeshBasicMaterial({ map: canvasTexture(canvas, 4) });
+      }),
+    white: new THREE.MeshLambertMaterial({ color: 0xe8e4da }),
+    stone: new THREE.MeshLambertMaterial({ color: 0xc4bcae }),
+    get chimneyStone() {
+      chimneyTexture ??= parts.wallTexture('rubble');
+      chimneyStone.map = chimneyTexture;
+      return chimneyStone;
+    },
+    chimneyCap: new THREE.MeshLambertMaterial({ color: 0x3f3b38 }),
+    flowers: new THREE.MeshLambertMaterial({ vertexColors: true }),
     glow: canvasTexture(glowCanvas, 1),
     flameOuter: new THREE.ConeGeometry(0.1, 0.36, 10),
     flameInner: new THREE.ConeGeometry(0.055, 0.22, 8),
@@ -53,7 +95,81 @@ export function createCabinParts(planks: THREE.Texture): CabinParts {
     flameInnerMaterial: new THREE.MeshBasicMaterial({ color: 0xffe08a, fog: false, toneMapped: false }),
     handle: new THREE.CylinderGeometry(0.03, 0.022, 0.62, 8),
     handleMaterial: new THREE.MeshLambertMaterial({ color: 0x3b2a1a }),
+    dispose() {
+      [...walls.values(), ...roofs.values(), parts.glow].forEach((texture) => texture.dispose());
+      for (const glass of glasses.values()) {
+        (glass as THREE.MeshBasicMaterial).map?.dispose();
+        glass.dispose();
+      }
+      [parts.white, parts.stone, chimneyStone, parts.chimneyCap, parts.flowers, parts.flameOuterMaterial, parts.flameInnerMaterial, parts.handleMaterial].forEach((material) => material.dispose());
+      [parts.flameOuter, parts.flameInner, parts.handle].forEach((geometry) => geometry.dispose());
+    },
   };
+  return parts;
+}
+
+/**
+ * Maps a geometry's faces in metres, so that a finish's tile is the same size on every face of
+ * every cabin: across each face horizontally, and up it (or up the slope). Flat faces, top or
+ * bottom, are mapped from above. `yOffset` lifts the geometry to where it stands on the cabin, so
+ * that a pattern tied to the wall's height (half-timbering) lines up from the ground.
+ * Each face must have corners of its own, as boxes and the roofs here do.
+ */
+export function metricUVs(geometry: THREE.BufferGeometry, yOffset = 0): THREE.BufferGeometry {
+  if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  const uv = new Float32Array(position.count * 2);
+  const [p, n, t, b] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  for (let i = 0; i < position.count; i++) {
+    p.fromBufferAttribute(position, i);
+    p.y += yOffset;
+    n.fromBufferAttribute(normal, i).normalize();
+    if (Math.abs(n.y) > 0.9) {
+      uv[i * 2] = p.x;
+      uv[i * 2 + 1] = p.z;
+      continue;
+    }
+    t.set(n.z, 0, -n.x).normalize();
+    b.crossVectors(n, t);
+    uv[i * 2] = p.dot(t);
+    uv[i * 2 + 1] = p.dot(b);
+  }
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  return geometry;
+}
+
+/** Which of a roof's materials each face takes: its slopes, the walls of its gables, its underside. */
+export const ROOF_FACE = { slope: 0, gable: 1, soffit: 2 } as const;
+
+/**
+ * Readies a roof for its finish: mapped in metres, and its faces grouped so that its slopes take the
+ * roof's finish, its upright gable ends the walls', and its underside the trim's.
+ */
+export function finishRoof(geometry: THREE.BufferGeometry, yOffset = WALL_HEIGHT): THREE.BufferGeometry {
+  metricUVs(geometry, yOffset);
+  const index = geometry.getIndex();
+  const position = geometry.getAttribute('position');
+  const count = index ? index.count : position.count;
+  const at = (i: number) => (index ? index.getX(i) : i);
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const triangle = new THREE.Triangle();
+  const normal = new THREE.Vector3();
+  geometry.clearGroups();
+  let start = 0;
+  let current = -1;
+  for (let i = 0; i < count; i += 3) {
+    triangle.set(a.fromBufferAttribute(position, at(i)), b.fromBufferAttribute(position, at(i + 1)), c.fromBufferAttribute(position, at(i + 2)));
+    triangle.getNormal(normal);
+    const face = normal.y < -0.9 ? ROOF_FACE.soffit : Math.abs(normal.y) < 0.1 ? ROOF_FACE.gable : ROOF_FACE.slope;
+    if (face !== current) {
+      if (current >= 0) geometry.addGroup(start, i - start, current);
+      start = i;
+      current = face;
+    }
+  }
+  if (current >= 0) geometry.addGroup(start, count - start, current);
+  return geometry;
 }
 
 /**
@@ -106,15 +222,13 @@ export function buildHipRoofGeometry(width: number, depth: number, rise: number)
   return geometry;
 }
 
-/** A stone chimney rising through the roof. */
-export function addChimney(group: THREE.Group, x: number, z: number, height: number): void {
-  const stone = new THREE.MeshLambertMaterial({ color: 0x6f6a66 });
-  const cap = new THREE.MeshLambertMaterial({ color: 0x3f3b38 });
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.72, height, 0.72), stone);
+/** A chimney rising through the roof: in the walls' brick if they're brick, otherwise in stone. */
+export function addChimney(group: THREE.Group, x: number, z: number, height: number, materials: Pick<CabinMaterials, 'chimney'>, parts: CabinParts): void {
+  const chimney = new THREE.Mesh(metricUVs(new THREE.BoxGeometry(0.72, height, 0.72)), materials.chimney);
   chimney.position.set(x, WALL_HEIGHT + height / 2 - 0.3, z);
   chimney.name = 'chimney';
   group.add(chimney);
-  const top = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.14, 0.88), cap);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.14, 0.88), parts.chimneyCap);
   top.position.set(x, WALL_HEIGHT + height - 0.23, z);
   group.add(top);
 }
@@ -125,21 +239,6 @@ export function addFrontBoard(group: THREE.Group, material: THREE.Material, widt
   board.position.set(0, y, HUT_DEPTH / 2 + 0.05);
   group.add(board);
   return board;
-}
-
-/** Windows either side of the door, softly lit from within. */
-export function addWindows(group: THREE.Group, size: { width: number; height: number }, pane: THREE.Material, bars: THREE.Material): void {
-  const { width, height } = size;
-  for (const side of [-1, 1]) {
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(width, height), pane);
-    glass.position.set(side * 2.05, 1.7, HUT_DEPTH / 2 + 0.01);
-    group.add(glass);
-    for (const [w, h] of [[0.07, height], [width, 0.07]]) {
-      const bar = new THREE.Mesh(new THREE.PlaneGeometry(w, h), bars);
-      bar.position.set(side * 2.05, 1.7, HUT_DEPTH / 2 + 0.02);
-      group.add(bar);
-    }
-  }
 }
 
 const TORCH_X = 1.03;

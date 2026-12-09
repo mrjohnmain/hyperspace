@@ -66,6 +66,10 @@ export interface TextStyle {
   background?: string;
   backgroundRadiusPx?: number;
   shadow?: Shadow;
+  /** Superscript or subscript: smaller, and raised or lowered from the line. */
+  baseline?: 'super' | 'sub';
+  /** Drawn as a key on a keyboard, for <kbd>. */
+  keycap?: boolean;
 }
 
 export interface InlineRun {
@@ -134,19 +138,51 @@ export interface ImageBlock {
   radiusPx?: number;
   /** object-fit: cover. */
   cover?: boolean;
+  /** The words that go with it, from a <figcaption>: kept with it, beneath it. */
+  caption?: InlineRun[];
 }
 export interface TableCellStyle {
   background?: string;
   align?: Align;
+  /** A <th> heading its row, such as the first column of a timetable. */
+  rowHeader?: boolean;
 }
 export interface TableBlock extends Formatted {
   kind: 'table';
+  /** From its <caption>: what the table is, shown above it. */
+  caption?: InlineRun[];
   rows: { header: boolean; cells: InlineRun[][]; cellStyles?: TableCellStyle[] }[];
   ruleColor?: string;
 }
 export interface RuleBlock {
   kind: 'rule';
   color: string;
+}
+
+/** One way on: a menu entry, or a card with its picture and blurb. */
+export interface LinkCard {
+  href: string;
+  label: string;
+  /** Extra words about the link, such as its title attribute. */
+  detail?: string;
+  /** A card's own words beneath its title. */
+  description?: string;
+  imageSrc?: string;
+}
+
+/**
+ * A list whose entries are each a link: a menu, a set of topics, a grid of cards. On the wall it's
+ * a board of hatches, one to each entry, that open like doors.
+ */
+export interface LinkGridBlock {
+  kind: 'links';
+  items: LinkCard[];
+}
+
+/** Terms and what they mean: a glossary (<dl>), or questions and answers (<details>). */
+export interface DefinitionsBlock extends Formatted {
+  kind: 'definitions';
+  entries: { term: InlineRun[]; details: InlineRun[][] }[];
 }
 
 export type Block =
@@ -157,14 +193,19 @@ export type Block =
   | CodeBlock
   | ImageBlock
   | TableBlock
-  | RuleBlock;
+  | RuleBlock
+  | LinkGridBlock
+  | DefinitionsBlock;
 
 /**
  * nav: part of the site's main navigation, and the only links to become doors.
  * standalone: a link that is the whole of its paragraph or list item, or in other menus.
  * inline: a link inside running text. Both stay clickable on the poster holding them.
  */
-export type LinkRole = 'nav' | 'standalone' | 'inline';
+export type LinkRole = 'nav' | 'pager' | 'standalone' | 'inline';
+
+/** Stepping through a series: a comic's first, previous, next and latest, or one at random. */
+export type PagerKind = 'first' | 'prev' | 'next' | 'last' | 'random';
 
 export interface LinkTarget {
   href: string;
@@ -173,6 +214,8 @@ export interface LinkTarget {
   detail?: string;
   role: LinkRole;
   imageSrc?: string;
+  /** For a paging link, which way it steps. */
+  pager?: PagerKind;
 }
 
 export interface Palette {
@@ -233,6 +276,8 @@ export interface SiteModel {
   title: string;
   /** Set when this is an error page, not the site itself: what went wrong, as in "504 Gateway Timeout". */
   problem?: string;
+  /** The HTTP status that came with an error page, such as 403 for a site that refuses us. */
+  problemStatus?: number;
   /** The page's own summary, from its meta description. */
   description?: string;
   logo?: LogoRef;

@@ -90,8 +90,9 @@ export class Splash {
 
     dialog.append(title, purpose, this.el('h3', 'Getting about'), controls, this.el('h3', 'Searching'), search, this.el('h3', 'In a headset'), headset, note, footer);
     this.backdrop.append(dialog);
-    // Keys typed here are for the dialog, not for walking about behind it.
+    // Keys typed here are for the dialog, not for walking about behind it, while it's open.
     this.backdrop.addEventListener('keydown', (event) => {
+      if (!this.isOpen) return;
       if (event.key === 'Escape') this.close();
       event.stopPropagation();
     });
@@ -122,6 +123,9 @@ export class Splash {
   /** Closes it, remembering whether to show it next time. */
   close(): void {
     if (!this.isOpen) return;
+    // Its button would keep the keyboard otherwise, hidden as it is, and keys would go nowhere.
+    const focused = this.backdrop.ownerDocument.activeElement;
+    if (focused instanceof HTMLElement && this.backdrop.contains(focused)) focused.blur();
     this.backdrop.hidden = true;
     try {
       if (this.dontShow.checked) this.storage?.setItem(SPLASH_KEY, HIDDEN);

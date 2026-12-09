@@ -12,11 +12,21 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${APP_PORT}`,
     viewport: { width: 1280, height: 720 },
-    launchOptions: {
-      // Software WebGL, so the suite runs without a GPU.
-      args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-    },
   },
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        browserName: 'chromium',
+        launchOptions: {
+          // Software WebGL, so the suite runs without a GPU.
+          args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+        },
+      },
+    },
+    // Only what's known to differ between browsers; `npx playwright install firefox` first.
+    { name: 'firefox', use: { browserName: 'firefox' }, testMatch: 'firefox.spec.ts' },
+  ],
   webServer: [
     {
       command: `FIXTURE_PORT=${FIXTURE_PORT} node tests/e2e/fixtureServer.ts`,

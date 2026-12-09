@@ -7,7 +7,9 @@ export default defineDecor({
   display: true,
   weight: 2,
   radius: 0.55,
-  sizes: [0.85, 1.15],
+  sizes: [0.8, 1.1],
+  stretch: [0.7, 1.05],
+  height: 2.25,
   places: ['corner'],
   build(decor) {
     const soil = pot(decor, 0.26, 0.45);

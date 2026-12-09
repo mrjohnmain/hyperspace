@@ -17,6 +17,9 @@ export interface Fragment {
   background?: string;
   backgroundRadiusPx?: number;
   shadow?: Shadow;
+  /** How far above the line's baseline it sits, for superscript (and below, for subscript). */
+  raise?: number;
+  keycap?: boolean;
 }
 
 export interface Line {
@@ -46,12 +49,20 @@ function spacingPx(style: TextStyle, sizePx: number): number {
   return (style.letterSpacingEm ?? 0) * sizePx;
 }
 
+const graphemes = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** The characters of a word as a reader sees them: a letter with its accents and marks, or a whole emoji. */
+function charactersOf(word: string): string[] {
+  return graphemes ? Array.from(graphemes.segment(word), (part) => part.segment) : Array.from(word);
+}
+
 /** Breaks a word wider than the column into pieces that fit. */
-function breakWord(word: string, font: string, width: number, measure: Measure): string[] {
+function breakWord(word: string, font: string, width: number, measure: Measure, spacing = 0): string[] {
   const pieces: string[] = [];
   let piece = '';
-  for (const ch of word) {
-    if (piece && measure(piece + ch, font) > width) {
+  for (const ch of charactersOf(word)) {
+    const tried = piece + ch;
+    if (piece && measure(tried, font) + spacing * tried.length > width) {
       pieces.push(piece);
       piece = ch;
     } else {
@@ -60,6 +71,26 @@ function breakWord(word: string, font: string, width: number, measure: Measure):
   }
   if (piece) pieces.push(piece);
   return pieces;
+}
+
+/** The widest single word among some runs, which is as narrow as a column holding them can be without breaking a word. */
+export function longestWord(runs: InlineRun[], measure: Measure, sizeFor: (style: TextStyle) => number): number {
+  let longest = 0;
+  let current = 0;
+  for (const run of runs) {
+    const sizePx = sizeFor(run.style);
+    const font = fontCss(run.style, sizePx);
+    for (const part of run.text.split(/(\s+)/)) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        current = 0;
+        continue;
+      }
+      current += measure(part, font) + spacingPx(run.style, sizePx) * part.length;
+      longest = Math.max(longest, current);
+    }
+  }
+  return longest;
 }
 
 /** Lays out runs into lines with fragment x-positions relative to the column. */
@@ -121,6 +152,8 @@ export function layoutRuns(runs: InlineRun[], options: InlineOptions): Line[] {
       ...(style.background ? { background: style.background } : {}),
       ...(style.backgroundRadiusPx ? { backgroundRadiusPx: style.backgroundRadiusPx * scale } : {}),
       ...(style.shadow ? { shadow: { ...style.shadow, x: style.shadow.x * scale, y: style.shadow.y * scale, blur: style.shadow.blur * scale } } : {}),
+      ...(style.baseline ? { raise: style.baseline === 'super' ? sizePx * 0.5 : -sizePx * 0.25 } : {}),
+      ...(style.keycap ? { keycap: true } : {}),
     };
     if (style.lineHeight) heights.set(fragment, style.lineHeight);
     current.push(fragment);
@@ -128,37 +161,66 @@ export function layoutRuns(runs: InlineRun[], options: InlineOptions): Line[] {
     cursor += w;
   };
 
+  // A word is everything between spaces, however many styles it's in, as "H<sub>2</sub>O" is: it
+  // only breaks where there's a space, unless it's too long for a line on its own.
+  type Piece = { run: InlineRun; text: string; font: string; sizePx: number; width: number };
+  type Token = { kind: 'word'; pieces: Piece[] } | { kind: 'space'; piece: Omit<Piece, 'text' | 'width'> } | { kind: 'break'; run: InlineRun; sizePx: number };
+  const tokens: Token[] = [];
+  let word: Piece[] | null = null;
+  const endWord = () => {
+    if (word) tokens.push({ kind: 'word', pieces: word });
+    word = null;
+  };
   for (const run of runs) {
     const sizePx = sizeFor(run.style);
     const font = fontCss(run.style, sizePx);
     if (run.text === '\n') {
+      endWord();
+      tokens.push({ kind: 'break', run, sizePx });
+      continue;
+    }
+    for (const part of run.text.split(/(\s+)/)) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        endWord();
+        tokens.push({ kind: 'space', piece: { run, font, sizePx } });
+        continue;
+      }
+      (word ??= []).push({ run, text: part, font, sizePx, width: widthOf(part, font, spacingPx(run.style, sizePx)) });
+    }
+  }
+  endWord();
+
+  for (const token of tokens) {
+    if (token.kind === 'break') {
       if (!current.length) {
-        lines.push({ fragments: [], width: 0, height: sizePx * (run.style.lineHeight ?? lineHeight), sizePx });
+        lines.push({ fragments: [], width: 0, height: token.sizePx * (token.run.style.lineHeight ?? lineHeight), sizePx: token.sizePx });
       } else {
         finishLine();
       }
       continue;
     }
-    for (const token of run.text.split(/(\s+)/)) {
-      if (!token) continue;
-      if (/^\s+$/.test(token)) {
-        if (current.length) append(' ', run, font, sizePx);
-        continue;
-      }
-      const w = widthOf(token, font, spacingPx(run.style, sizePx));
-      if (cursor + w <= width) {
-        append(token, run, font, sizePx);
+    if (token.kind === 'space') {
+      if (current.length) append(' ', token.piece.run, token.piece.font, token.piece.sizePx);
+      continue;
+    }
+    const total = token.pieces.reduce((sum, piece) => sum + piece.width, 0);
+    if (cursor + total > width && current.length) finishLine();
+    if (cursor + total <= width) {
+      for (const piece of token.pieces) append(piece.text, piece.run, piece.font, piece.sizePx);
+      continue;
+    }
+    // Too long for a line by itself: broken into pieces that fit.
+    for (const piece of token.pieces) {
+      if (cursor + piece.width <= width) {
+        append(piece.text, piece.run, piece.font, piece.sizePx);
         continue;
       }
       if (current.length) finishLine();
-      if (w <= width) {
-        append(token, run, font, sizePx);
-        continue;
-      }
-      const pieces = breakWord(token, font, width, measure);
-      pieces.forEach((piece, i) => {
-        append(piece, run, font, sizePx);
-        if (i < pieces.length - 1) finishLine();
+      const parts = piece.width <= width ? [piece.text] : breakWord(piece.text, piece.font, width, measure, spacingPx(piece.run.style, piece.sizePx));
+      parts.forEach((part, i) => {
+        append(part, piece.run, piece.font, piece.sizePx);
+        if (i < parts.length - 1) finishLine();
       });
     }
   }

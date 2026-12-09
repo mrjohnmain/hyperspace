@@ -1,6 +1,7 @@
 /** The bookmark editor. A page element, because typing needs real text fields. */
 import type { IgnoreRule } from '../site/ignoreRules';
 import type { Bookmark } from './bookmarks';
+import type { ShareMode } from './social';
 
 export interface BookmarkPanelCallbacks {
   list(): readonly Bookmark[];
@@ -18,9 +19,16 @@ export interface BookmarkPanelCallbacks {
   addIgnoreRule(fragment: string, site: string): string | null;
   removeIgnoreRule(rule: IgnoreRule): void;
   closed(): void;
-  /** Who's signed in, when the list is kept with their account. */
-  account?: { name: string; email: string };
-  signOut?(): void;
+  /** Whether a site turns HyperSpace away, so that it has no cabin. */
+  refused?(url: string): boolean;
+  /** Marks a bookmark shared with friends or not, through the store so that it's saved with the list. */
+  setShared?(url: string, shared: boolean): void;
+  /**
+   * What friends see: null when signed out (or without friends at all). Each bookmark has a
+   * Share pill only while it's 'chosen' and setShared is given. Read each time the list is drawn,
+   * so call refresh() when it changes.
+   */
+  shareMode?(): ShareMode | null;
 }
 
 export class BookmarkPanel {
@@ -42,6 +50,7 @@ export class BookmarkPanel {
   private readonly ignoreSite: HTMLInputElement;
   private readonly ignoreError: HTMLElement;
   private readonly ignoreList: HTMLUListElement;
+  private readonly shareHint: HTMLElement;
 
   constructor(
     parent: HTMLElement,
@@ -120,18 +129,11 @@ export class BookmarkPanel {
     tools.append(refresh, reset);
     this.manageOnly = [fields, hint, ignoreSection, tools];
 
+    this.shareHint = this.el('p', 'Mark the bookmarks friends may see with the Share button beside each.');
+    this.shareHint.className = 'hint share-list-hint';
+
     this.root.tabIndex = -1;
-    const parts: HTMLElement[] = [head];
-    const { account, signOut } = this.callbacks;
-    if (account && signOut) {
-      const who = this.el('p');
-      who.className = 'account';
-      const name = this.el('span', `Signed in as ${account.name}`);
-      name.title = account.email;
-      who.append(name, this.button('Sign out', () => signOut(), 'sign-out'));
-      parts.push(who);
-    }
-    this.root.append(...parts, fields, this.error, hint, this.list, ignoreSection, tools);
+    this.root.append(head, fields, this.error, hint, this.shareHint, this.list, ignoreSection, tools);
     this.root.addEventListener('submit', (event) => {
       event.preventDefault();
       this.submit();
@@ -179,6 +181,13 @@ export class BookmarkPanel {
     return !this.root.hidden;
   }
 
+  /** Draws the list again, as when something about a site has changed. */
+  refresh(): void {
+    // A row being edited would be drawn afresh, losing what's been typed into it. Finishing the
+    // edit draws the list again anyway.
+    if (this.editing === null) this.renderList();
+  }
+
   open(): void {
     this.root.hidden = false;
     this.justOpened = true;
@@ -196,6 +205,7 @@ export class BookmarkPanel {
     this.managing = on;
     this.editing = null;
     this.confirmingRemoval = null;
+    this.disarmReset();
     this.manageButton.textContent = on ? 'Done' : 'Manage';
     this.manageOnly.forEach((part) => {
       part.hidden = !on;
@@ -254,16 +264,27 @@ export class BookmarkPanel {
       button.textContent = 'Really reset?';
       return;
     }
-    if (button) {
-      delete button.dataset.armed;
-      button.textContent = 'Reset list';
-    }
+    this.disarmReset();
     this.callbacks.reset();
     this.editing = null;
     this.renderList();
   }
 
+  /** A first press of Reset that wasn't followed up doesn't stay waiting for a second. */
+  private disarmReset(): void {
+    const button = this.root.querySelector<HTMLButtonElement>('.reset-list');
+    if (!button) return;
+    delete button.dataset.armed;
+    button.textContent = 'Reset list';
+  }
+
+  /** Each bookmark has a share button when only chosen ones are shared. */
+  private get choosingShared(): boolean {
+    return !!this.callbacks.setShared && this.callbacks.shareMode?.() === 'chosen';
+  }
+
   private renderList(): void {
+    this.shareHint.hidden = !this.choosingShared;
     this.list.replaceChildren(...this.callbacks.list().map((bookmark, index, all) => {
       if (bookmark.url === this.editing) return this.editRow(bookmark);
       if (bookmark.url === this.confirmingRemoval) return this.removalRow(bookmark);
@@ -275,15 +296,26 @@ export class BookmarkPanel {
     const item = this.el('li');
     const text = this.el('div');
     text.className = 'site';
-    const title = this.el('strong', bookmark.title);
+    const refused = !!this.callbacks.refused?.(bookmark.url);
+    const title = this.el('strong', refused ? `${bookmark.title} *` : bookmark.title);
     const url = this.el('small', bookmark.url);
     text.title = bookmark.url;
     text.append(title, url);
+    if (refused) {
+      const note = this.el('small', '* This site turns HyperSpace away (403 Forbidden), so it has no cabin. It will be tried again tomorrow.');
+      note.className = 'refused-note';
+      text.append(note);
+    }
     const rerender = (action: () => void) => () => {
       action();
       this.renderList();
     };
-    item.append(text, this.button('Move to', () => this.callbacks.moveTo(bookmark.url), 'move-to', `Move to ${bookmark.title}`));
+    const moveTo = this.button('Move to', () => this.callbacks.moveTo(bookmark.url), 'move-to', `Move to ${bookmark.title}`);
+    // There's no cabin to go to.
+    moveTo.disabled = refused;
+    item.append(text);
+    if (this.choosingShared) item.append(this.shareToggle(bookmark));
+    item.append(moveTo);
     if (this.managing) {
       const up = this.button('↑', rerender(() => this.callbacks.reorder(bookmark.url, -1)), 'up', `Move ${bookmark.title} up, nearer the start`);
       up.disabled = index === 0;
@@ -303,6 +335,20 @@ export class BookmarkPanel {
       );
     }
     return item;
+  }
+
+  /** A pill that's pressed while the bookmark is shared. */
+  private shareToggle(bookmark: Bookmark): HTMLButtonElement {
+    const shared = !!bookmark.shared;
+    const toggle = this.button(shared ? 'Shared' : 'Share', () => {
+      this.callbacks.setShared?.(bookmark.url, !shared);
+      this.renderList();
+      // The row was drawn afresh, so focus goes to its new button.
+      [...this.list.querySelectorAll<HTMLButtonElement>('.share-toggle')].find((button) => button.dataset.url === bookmark.url)?.focus();
+    }, 'share-toggle', `Share ${bookmark.title} with friends`);
+    toggle.dataset.url = bookmark.url;
+    toggle.setAttribute('aria-pressed', String(shared));
+    return toggle;
   }
 
   private removalRow(bookmark: Bookmark): HTMLLIElement {

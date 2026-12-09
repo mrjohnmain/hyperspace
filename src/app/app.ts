@@ -4,27 +4,39 @@ import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { config } from '../config';
 import { planBuilding, ROOM_PODIUM_HALF, type BuildingPlan, type RoomPlan } from '../layout/rooms';
 import { applyFaceKey, BOX, SUBMIT } from '../layout/searchKeys';
-import { PODIUM, terrainHeight, type HutPlacement } from '../layout/village';
+import { PODIUM, type HutPlacement } from '../layout/village';
+import type { ClusterSpec } from '../layout/clusters';
 import { buildRoom, clampDetail, type BuiltRoom, type DoorAction, type Interactable } from '../scene/interior';
 import { context2d, createCanvas } from '../scene/canvas';
 import { measureWith } from '../scene/painter';
 import type { DoorStyle } from '../scene/door';
 import { buildWorld, disposeWorld, type Hut, type World } from '../scene/world';
+import { ENVIRONMENTS, isEnvironmentName, type EnvironmentName } from '../scene/environments/catalog';
+import type { SocialState } from './social';
+import { villageOf, type Cabin, type OtherVillage } from './villages';
+import { saveEnvironmentChoice, startingEnvironment } from '../scene/environments/choice';
 import { loadSite, SiteCache, SiteLoadError } from '../site/loader';
 import { logoForCache } from '../site/logoCheck';
 import { isErrorTitle } from '../site/errorTitle';
 import { applyIgnoreRules, IgnoreRules } from '../site/ignoreRules';
+import { BlockedSites, REFUSED_STATUS } from '../site/blockedSites';
 import type { SiteModel } from '../site/model';
 import { pageInfoFor, pageTitleFor } from '../site/pageInfo';
 import type { DoorLook, PageInfo, PageInfoCache } from '../site/pageInfoCache';
 import { loadSearch, searchCabinLook, searchQueryOf, searchUrl } from '../site/search';
 import { signOut, type Account } from './account';
 import { BookmarkPanel } from './bookmarkPanel';
+import { PlacesPanel } from './placesPanel';
+import { SettingsPanel } from './settingsPanel';
+import { DEFAULT_TREE_DENSITY, isTreeDensity, type TreeDensity } from '../layout/treeDensity';
+import { saveTreeDensity, startingTreeDensity } from './treeChoice';
+import { isVillageLayout, LAYOUT_LABELS, saveLayoutChoice, startingLayout } from './layoutChoice';
+import { VILLAGE_LAYOUTS, type VillageLayout } from '../layout/clusters';
 import { Splash, splashWanted } from './splash';
 import type { Bookmark } from './bookmarks';
-import { browserStorage, normalizeSiteInput, type BookmarkStore } from './bookmarkStore';
+import { browserStorage, normalizeSiteInput, type BookmarkStore, type KeyValueStore } from './bookmarkStore';
 import { clampToDisc, clampToRect, collideAll } from './collision';
-import { cardinal, headingFromDirection, Hud, HUD_BUTTONS, hudLayout, sliderPosition, speedAt, viewExtents, type HudButtonId } from './hud';
+import { cardinal, headingFromDirection, Hud, HUD_BUTTONS, sliderPosition, speedAt, viewExtents, type HudButtonId } from './hud';
 import { KeyState } from './keyState';
 import { readMotion } from './motion';
 import { loadSession, SessionWriter, type Session } from './session';
@@ -32,7 +44,7 @@ import { Navigator, type Location, type Pose } from './navigator';
 import { ButtonEdge, SnapTurn, stickToMovement, thumbstick } from './xrInput';
 
 const OPEN_KEYS = new Set(['Space', 'KeyE', 'Enter']);
-const MOVEMENT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const MOVEMENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const EYE_HEIGHT = 1.6;
 const PITCH_LIMIT = 1.4;
 /** A press that moves less than this is a click rather than a drag. */
@@ -47,6 +59,8 @@ const CONCURRENT_PREVIEWS = 3;
 const DEFAULT_DOOR_FONT = 'Georgia, serif';
 const DEFAULT_DOOR_COLOUR = '#6b4a2e';
 /** Just off-centre: paths meet exactly at the origin, and a vertex on the camera plane clips badly. */
+/** Where someone's choice to hide the keyboard help is kept. */
+const HELP_KEY = 'vr-browser.help';
 const SPAWN: Pose = { x: 0.2, z: 2.1, yaw: 0 };
 /** Where you stand to use the podium. */
 const AT_PODIUM: Pose = { x: 0, z: PODIUM.z + 1.5, yaw: 0 };
@@ -59,7 +73,7 @@ const CABIN_RISE_FROM = -5.5;
 const CONCURRENT_DOOR_LOOKUPS = 3;
 const SPEED_KEY = 'vr-browser.speed';
 const ARRIVAL_X = 0.2;
-const BRAND_GAP_PX = 10;
+const BRAND_GAP_PX = 6;
 const SESSION_SAVE_MS = 1000;
 
 interface Tween {
@@ -82,17 +96,33 @@ export class App {
   private readonly hud: Hud;
   private world: World;
   private bookmarks: Bookmark[];
+  /** The other villages: a feed's latest items, a friend's shared links. */
+  private others: OtherVillage[] = [];
+  /** Feeds or friends were changed in the panel: the other villages are fetched again when it closes. */
+  private villagesChanged = false;
+  /** Every cabin in the landscape, in the order the world builds them: yours, then each other village's. */
+  private cabins: Cabin[] = [];
   private readonly skySeed = Math.floor(Math.random() * 2 ** 32);
+  /** What the village stands in: someone's own choice, or else the settings'. */
+  private environmentName: EnvironmentName;
+  private layoutName: VillageLayout;
+  /** How thickly the trees grow, from 0 (none) to 4 (dense). */
+  private treeDensityValue: TreeDensity = DEFAULT_TREE_DENSITY;
   private readonly panel: BookmarkPanel;
+  private readonly placesPanel: PlacesPanel;
+  /** The landscape, friends and feeds, from the cog. Only with somewhere to keep them. */
+  private readonly settingsPanel: SettingsPanel | null;
   private readonly splash: Splash;
   private readonly searchInput: HTMLInputElement;
-  private readonly ignoreRules = new IgnoreRules(browserStorage());
+  private readonly ignoreRules: IgnoreRules;
+  /** Sites that turn us away, which get no cabin. A cache, so always this browser's. */
+  private readonly refused = new BlockedSites(browserStorage());
   private ignoreChanged = false;
   private searchStatus: string | undefined;
   private searching = false;
   /** The latest search, whose results stand in the search cabin. */
   private searchCabinState: { url: string; query: string; detail?: string; style: DoorStyle } | null = null;
-  private readonly sessionWriter = new SessionWriter(browserStorage());
+  private readonly sessionWriter: SessionWriter;
   private lastSessionSave = 0;
   /** Nothing is saved until the last visit has been put back, or it would be overwritten. */
   private resumed = false;
@@ -110,7 +140,7 @@ export class App {
   private tweens: Tween[] = [];
   private lastTime = 0;
   private readonly keys = new KeyState();
-  /** Multiplies walking and running, set with the slider on the HUD. */
+  /** Multiplies the walking speed, set with the slider on the HUD. */
   private speed = config().movement.defaultSpeed;
   private draggingSlider = false;
   private readonly controllerOnSlider = new Set<THREE.Group>();
@@ -147,7 +177,16 @@ export class App {
     private readonly store: BookmarkStore,
     private readonly pageInfo: PageInfoCache,
     private readonly account: Account = { authRequired: false, user: null },
+    /** Feeds, friends and settings kept with the account (or, for feeds, in this browser). */
+    private readonly social: SocialState | null = null,
+    /** Where your own things are kept (where you were, speed, ignored links, the welcome): the account's when signed in. */
+    private readonly storage: KeyValueStore | null = browserStorage(),
   ) {
+    this.environmentName = startingEnvironment(storage, config().world.environment);
+    this.layoutName = startingLayout(storage, config().world.layout);
+    this.treeDensityValue = startingTreeDensity(social?.signedIn ? social.settings.treeDensity : undefined, storage);
+    this.ignoreRules = new IgnoreRules(storage);
+    this.sessionWriter = new SessionWriter(storage);
     this.bookmarks = [...store.list];
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -157,7 +196,8 @@ export class App {
     this.renderer.xr.setFoveation(0.5);
     container.appendChild(this.renderer.domElement);
 
-    this.hutTitles = this.bookmarks.map((b) => b.title);
+    this.cabins = this.allCabins();
+    this.hutTitles = this.cabins.map((b) => b.title);
     this.world = this.createWorld();
     this.scene.add(this.world.group);
     this.scene.background = new THREE.Color(0x03040c);
@@ -168,7 +208,7 @@ export class App {
     this.rig.add(this.camera);
     this.scene.add(this.rig);
     this.hud = new Hud(this.camera);
-    this.hud.setViewport(this.camera.aspect, this.camera.fov);
+    this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
     this.hud.setSpeed(this.speed);
     this.restoreSpeed();
     this.applyPageSettings();
@@ -194,29 +234,84 @@ export class App {
         this.ignoreChanged = true;
       },
       reset: () => this.editBookmarks(() => this.store.reset()),
-      ...(this.account.user
-        ? {
-            account: this.account.user,
-            signOut: () => {
-              void signOut().finally(() => location.reload());
-            },
-          }
-        : {}),
+      refused: (url) => this.refused.has(url),
       clearCache: () => {
         this.pageInfo.clear();
+        // Every site gets another chance, sites that turned us away included.
+        this.refused.clear();
         this.sites.clear();
         this.bookmarksChanged = true;
         this.hud.flash('Titles and logos will be fetched afresh', 4000);
       },
       closed: () => void this.panelClosed(),
+      // No rebuild: the cabin is the same, only who else can see it changes.
+      setShared: (url, shared) => {
+        this.store.setShared(url, shared);
+        this.settingsPanel?.refresh();
+      },
+      shareMode: () => (this.social?.signedIn ? this.social.settings.shareMode : null),
+    });
+    const socialState = this.social;
+    this.settingsPanel = socialState
+      ? new SettingsPanel(container, {
+          state: socialState,
+          environments: ENVIRONMENTS.map(({ name, label }) => ({ name, label, thumbnail: `/environments/${name}.jpg` })),
+          layouts: VILLAGE_LAYOUTS.map((name) => ({ name, label: LAYOUT_LABELS[name] })),
+          currentLayout: () => this.layoutName,
+          currentTreeDensity: () => this.treeDensityValue,
+          ...(config().hud.help
+            ? {
+                showHelp: () => this.helpWanted(),
+                onShowHelp: (shown: boolean) => this.setHelpWanted(shown),
+              }
+            : {}),
+          // The settings save it, to the account or this browser; this grows the trees.
+          onTreeDensity: (level: number) => {
+            if (isTreeDensity(level)) void this.setTreeDensity(level);
+          },
+          onLayout: (name: string) => {
+            if (isVillageLayout(name)) void this.setLayout(name);
+          },
+          currentEnvironment: () => this.environmentName,
+          onEnvironment: (name: string) => {
+            if (isEnvironmentName(name)) void this.setEnvironment(name);
+          },
+          onFeedsChanged: () => {
+            this.villagesChanged = true;
+          },
+          onFriendsChanged: () => {
+            this.villagesChanged = true;
+          },
+          onShareChanged: () => this.panel.refresh(),
+          bookmarks: () => this.store.list,
+          ...(this.account.user
+            ? {
+                account: this.account.user,
+                signOut: () => {
+                  void signOut()
+                    .catch((err) => console.warn('Signing out failed:', err))
+                    .finally(() => location.reload());
+                },
+              }
+            : {}),
+          closed: () => void this.panelClosed(),
+        })
+      : null;
+    this.placesPanel = new PlacesPanel(container, {
+      places: () => this.world.land.clusters.map((c) => ({ key: c.key, kind: c.kind, title: c.title, cabins: c.village.huts.length })),
+      go: (key) => {
+        this.renderer.domElement.focus();
+        void this.jumpTo(key);
+      },
+      closed: () => this.renderer.domElement.focus(),
     });
     this.searchInput = this.createSearchInput(container);
     window.addEventListener('pagehide', () => {
       this.pageInfo.flush();
       this.saveSession();
     });
-    this.splash = new Splash(container, browserStorage(), () => this.renderer.domElement.focus());
-    if (splashWanted(browserStorage())) this.splash.open();
+    this.splash = new Splash(container, this.storage, () => this.renderer.domElement.focus());
+    if (splashWanted(this.storage)) this.splash.open();
     this.bindDesktopInput();
     this.bindXr();
     void this.loadPreviews(this.world);
@@ -227,9 +322,21 @@ export class App {
     this.hud.flash(message, 6000);
   }
 
+  /** The browser's Back: closes whatever is open over the view, or else goes back a page. */
+  browserBack(): void {
+    if (this.splash.isOpen) this.splash.close();
+    else if (this.openOverlay) this.openOverlay.close();
+    else void this.goBack();
+  }
+
   start(): void {
     this.renderer.setAnimationLoop((time) => this.frame(time));
     void this.resume();
+    if (this.social) {
+      void this.refreshVillages();
+      // Feeds move on, and a friend sharing everything adds cabins without telling anyone.
+      setInterval(() => void this.refreshVillages(), VILLAGE_REFRESH_MS);
+    }
   }
 
   // --- Picking up where you left off ----------------------------------------------------
@@ -251,7 +358,7 @@ export class App {
 
   /** Puts everything back as it was before the page was reloaded. */
   private async resume(): Promise<void> {
-    const saved = loadSession(browserStorage());
+    const saved = loadSession(this.storage);
     try {
       if (!saved) return;
       this.searchInput.value = saved.searchText;
@@ -261,7 +368,7 @@ export class App {
       await this.exclusive(() =>
         this.faded(async () => {
           await this.restore({ location: this.nav.current, pose: saved.pose });
-          this.pitch = saved.pitch;
+          this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, saved.pitch));
           this.applyOrientation();
           // The village may have changed, and something may now stand here.
           this.moveBy(0, 0);
@@ -274,10 +381,25 @@ export class App {
 
   // --- Bookmarks ------------------------------------------------------------------------
 
+  /** Yours first, so that your cabins keep their places whatever else comes and goes. */
+  private allCabins(): Cabin[] {
+    return [...this.bookmarks, ...this.others.flatMap((village) => village.cabins)];
+  }
+
+  private clusterSpecs(): ClusterSpec[] {
+    return [
+      { key: 'home', kind: 'home', title: 'Your cabins', count: this.bookmarks.length },
+      ...this.others.map((village) => ({ key: village.key, kind: village.kind, title: village.title, count: village.cabins.length })),
+    ];
+  }
+
   private createWorld(): World {
-    const styles = this.bookmarks.map((b) => ({ title: b.title, background: DEFAULT_DOOR_COLOUR, font: DEFAULT_DOOR_FONT }));
+    const styles = this.cabins.map((b) => ({ title: b.title, background: DEFAULT_DOOR_COLOUR, font: DEFAULT_DOOR_FONT }));
     // A rebuilt world carries on with the sky where the old one had got to. (On the first build there's none.)
-    return buildWorld(styles, this.skySeed, { skyTime: (this.world as World | undefined)?.skyTime });
+    const world = buildWorld(styles, this.skySeed, { skyTime: (this.world as World | undefined)?.skyTime, environment: this.environmentName, clusters: this.clusterSpecs(), layout: this.layoutName, treeDensity: this.treeDensityValue });
+    // Before anything is drawn, so that a cabin known to be refused never appears at all.
+    this.hideRefused(world);
+    return world;
   }
 
   /** Dresses a cabin as its site looks. */
@@ -321,9 +443,23 @@ export class App {
    * all, and otherwise by loading the site in the background.
    */
   private async loadPreviews(world: World): Promise<void> {
-    const bookmarks = this.bookmarks;
+    const bookmarks = this.cabins;
     const pending: number[] = [];
+    /** Cabins dressed as another site, by that site. */
+    const wearing = new Map<string, number[]>();
+    for (const village of this.others) if (village.logo) world.setVillageLogo(village.key, village.logo);
     bookmarks.forEach((bookmark, index) => {
+      // A feed's item is named by the feed, and its door shows the feed's site rather than each article fetched in turn.
+      if (bookmark.preview === false) {
+        if (bookmark.site) (wearing.get(bookmark.site) ?? wearing.set(bookmark.site, []).get(bookmark.site)!).push(index);
+        this.previewsDone++;
+        return;
+      }
+      // Known to turn us away: no cabin, and nothing to fetch until it's tried again tomorrow.
+      if (this.refused.has(bookmark.url)) {
+        this.previewsDone++;
+        return;
+      }
       const cached = this.pageInfo.get(bookmark.url);
       // Older versions could remember an error page as if it were the site.
       if (cached?.look && !isErrorTitle(cached.title)) {
@@ -337,6 +473,10 @@ export class App {
       for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
         try {
           const model = await this.sites.get(bookmarks[index].url);
+          if (model.problemStatus === REFUSED_STATUS) {
+            this.refuse(world, index, bookmarks[index].url);
+            continue;
+          }
           // An error page says nothing about the site. It keeps its name, and isn't remembered.
           if (model.problem) {
             if (world === this.world) world.huts[index].door.paint({ title: bookmarks[index].title, detail: `Not available just now: ${model.problem}`, background: DEFAULT_DOOR_COLOUR, font: DEFAULT_DOOR_FONT });
@@ -348,6 +488,10 @@ export class App {
           if (world !== this.world) return;
           this.dressCabin(world.huts[index], index, bookmarks[index], info);
         } catch (err) {
+          if (err instanceof SiteLoadError && err.status === REFUSED_STATUS) {
+            this.refuse(world, index, bookmarks[index].url);
+            continue;
+          }
           // The cabin keeps its bookmark name, and opening it will report the problem.
           console.warn(`Preview failed for ${bookmarks[index].url}:`, err);
         } finally {
@@ -355,7 +499,34 @@ export class App {
         }
       }
     };
-    await Promise.all(Array.from({ length: CONCURRENT_PREVIEWS }, worker));
+    await Promise.all([...Array.from({ length: CONCURRENT_PREVIEWS }, worker), this.dressAsSites(world, wearing)]);
+  }
+
+  /** Dresses each feed's cabins as the feed's site: its logo and colours, each keeping its own title, with the site named beneath. */
+  private async dressAsSites(world: World, wearing: Map<string, number[]>): Promise<void> {
+    for (const [site, indices] of wearing) {
+      let info: (PageInfo & { look: DoorLook }) | null = null;
+      const cached = this.pageInfo.get(site);
+      if (cached?.look && !isErrorTitle(cached.title)) info = { ...cached, look: cached.look };
+      else {
+        try {
+          const model = await this.sites.get(site);
+          if (model.problem) continue;
+          info = await this.describeSite(model);
+          this.pageInfo.set(site, info);
+        } catch (err) {
+          console.warn(`Could not dress cabins as ${site}:`, err);
+          continue;
+        }
+      }
+      if (world !== this.world) return;
+      // The feed's village floats its site's logo beside its name.
+      if (info.logoSrc) for (const village of this.others) if (village.cabins.some((cabin) => cabin.site === site)) world.setVillageLogo(village.key, info.logoSrc, info.logoBackground);
+      for (const index of indices) {
+        const cabin = this.cabins[index];
+        this.dressCabin(world.huts[index], index, { url: cabin.url, title: cabin.title, custom: true }, { ...info, ...(info.title ? { description: info.title } : {}) });
+      }
+    }
   }
 
   /** Relabels a room's doors from what the pages behind them say about themselves. */
@@ -396,7 +567,8 @@ export class App {
     const remembered = this.store.add(bookmark);
     this.bookmarksChanged = true;
     this.afterPanelClose = () => {
-      const hut = this.world.huts[this.world.huts.length - 1].placement;
+      // Yours come first, so the newest of yours is the last of them.
+      const hut = this.world.huts[this.bookmarks.length - 1].placement;
       const bearing = headingFromDirection(hut.x - this.rig.position.x, hut.z - this.rig.position.z);
       const where = `${bookmark.title}: its cabin is to the ${cardinal(bearing)}`;
       this.hud.flash(remembered ? where : `${where}, but it can't be saved in this browser`, 6000);
@@ -428,24 +600,28 @@ export class App {
     this.afterPanelClose = null;
     if (this.bookmarksChanged) {
       this.bookmarksChanged = false;
-      this.bookmarks = [...this.store.list];
       await this.rebuildWorld();
     }
     if (this.ignoreChanged) {
       this.ignoreChanged = false;
       await this.replanCurrentRoom();
     }
+    if (this.villagesChanged) {
+      this.villagesChanged = false;
+      await this.refreshVillages();
+    }
     await next?.();
   }
 
   /** Redraws the room you're standing in, for when what it should show has changed. */
   private async replanCurrentRoom(): Promise<void> {
+    // Whatever was under way finishes first, and may have taken you somewhere else.
+    while (this.busy) await this.animate(50, () => undefined);
     const building = this.building;
     if (!building) return;
     const location = this.nav.current;
     const room = location.kind === 'site' ? location.room : 0;
     const pose = this.pose();
-    while (this.busy) await this.animate(50, () => undefined);
     await this.exclusive(() =>
       this.faded(async () => {
         this.enterBuilding(building.url, building.model, room, 'entry');
@@ -454,16 +630,71 @@ export class App {
     );
   }
 
+  /** What the village stands in. See ENVIRONMENTS in scene/environments/catalog for the choices. */
+  get environment(): EnvironmentName {
+    return this.environmentName;
+  }
+
+  /**
+   * Moves the village to another environment, rebuilding the world round you where you stand, and
+   * remembers the choice for next time. Resolves once the new world is in place.
+   */
+  async setEnvironment(name: string): Promise<void> {
+    if (!isEnvironmentName(name)) throw new Error(`There is no environment called "${name}".`);
+    if (name === this.environmentName) return;
+    this.environmentName = name;
+    saveEnvironmentChoice(this.storage, name);
+    await this.rebuildWorld();
+  }
+
+  /** How thickly the trees grow, from 0 (none) to 4 (dense). */
+  get treeDensity(): TreeDensity {
+    return this.treeDensityValue;
+  }
+
+  /**
+   * Grows more or fewer trees, rebuilding the world round you. Signed in, the account keeps the
+   * choice (the settings save it there); otherwise this browser does.
+   */
+  async setTreeDensity(level: number): Promise<void> {
+    if (!isTreeDensity(level)) throw new Error(`Tree density goes from 0 to 4, not ${level}.`);
+    if (level === this.treeDensityValue) return;
+    this.treeDensityValue = level;
+    if (!this.social?.signedIn) saveTreeDensity(this.storage, level);
+    await this.rebuildWorld();
+  }
+
+  /** How the cabins stand: scattered, or in a wheel. */
+  get layout(): VillageLayout {
+    return this.layoutName;
+  }
+
+  /** Stands the cabins another way, rebuilding the world round you, and remembers the choice. */
+  async setLayout(name: string): Promise<void> {
+    if (!isVillageLayout(name)) throw new Error(`There is no layout called "${name}".`);
+    if (name === this.layoutName) return;
+    this.layoutName = name;
+    saveLayoutChoice(this.storage, name);
+    // Signed in, it's an account setting, kept wherever you sign in next.
+    if (this.social?.signedIn) void this.social.setLayout(name).catch((err) => this.hud.flash(`Your cabins moved, but that couldn’t be saved: ${err instanceof Error ? err.message : String(err)}`, 6000));
+    await this.rebuildWorld();
+  }
+
   /** Replaces the landscape to fit the current bookmarks. */
   private async rebuildWorld(): Promise<void> {
     while (this.busy) await this.animate(50, () => undefined);
+    // Out of sight, inside a building, there's nothing to fade.
+    const fade = this.world.group.visible ? (change: () => Promise<void>) => this.faded(change) : (change: () => Promise<void>) => change();
     await this.exclusive(() =>
-      this.faded(async () => {
+      fade(async () => {
         const previous = this.world;
         const wasVisible = previous.group.visible;
         this.scene.remove(previous.group);
         disposeWorld(previous);
-        this.hutTitles = this.bookmarks.map((b) => b.title);
+        // Only now, with the world they describe: until then the cabins standing are the old list's.
+        this.bookmarks = [...this.store.list];
+        this.cabins = this.allCabins();
+        this.hutTitles = this.cabins.map((b) => b.title);
         this.previewsDone = 0;
         this.world = this.createWorld();
         if (this.searchCabinState) this.world.searchCabin(this.searchCabinState.style);
@@ -481,6 +712,102 @@ export class App {
         void this.loadPreviews(this.world);
       }),
     );
+  }
+
+  // --- Other villages ------------------------------------------------------------------
+
+  /**
+   * The villages beside your own: each feed's latest items and each friend's shared links. The
+   * landscape is rebuilt round you to match, unless nothing about them has changed.
+   */
+  async setOtherVillages(villages: OtherVillage[]): Promise<void> {
+    const same = (a: OtherVillage[], b: OtherVillage[]) => JSON.stringify(a) === JSON.stringify(b);
+    if (same(villages, this.others)) return;
+    this.others = villages.map((village) => ({ ...village, cabins: [...village.cabins] }));
+    await this.rebuildWorld();
+  }
+
+  /** Fetches each feed's latest and each friend's shared links, and puts up their villages. */
+  async refreshVillages(): Promise<void> {
+    if (!this.social) return;
+    const { clusters, errors } = await this.social.clusters();
+    if (errors.length) console.warn('Some villages could not be fetched:', errors);
+    // A village that couldn't be fetched just now keeps what it had, rather than vanishing.
+    const fetched = clusters.map(villageOf);
+    const failed = new Set(errors.map((error) => `${error.kind}:${error.id}`));
+    const kept = this.others.filter((village) => failed.has(village.key) && !fetched.some((f) => f.key === village.key));
+    const order = [...this.social.feeds.map((feed) => `feed:${feed.id}`), ...this.social.friends.map((friend) => `friend:${friend.id}`)];
+    const villages = [...fetched, ...kept].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    await this.setOtherVillages(villages);
+  }
+
+  /** The villages there are to jump to, yours first. */
+  get places(): { key: string; title: string }[] {
+    return this.world.land.clusters.map((cluster) => ({ key: cluster.key, title: cluster.title }));
+  }
+
+  /** Fades across to another village's clearing, facing its first cabin. */
+  async jumpTo(key: string): Promise<void> {
+    const cluster = this.world.land.clusters.find((c) => c.key === key);
+    if (!cluster) return;
+    if (key === 'home') {
+      await this.travelTo(SPAWN);
+    } else {
+      const { x, z, facing } = cluster.arrival;
+      await this.travelTo({ x, z, yaw: Math.atan2(-(facing.x - x), -(facing.z - z)) });
+    }
+    this.hud.flash(cluster.kind === 'home' ? 'Your cabins' : cluster.title, 2500);
+  }
+
+  /** The list of places to go, when there's anywhere other than your own cabins. */
+  private openPlaces(): void {
+    if (this.renderer.xr.isPresenting || this.openOverlay || this.world.land.clusters.length < 2) return;
+    this.releaseEverything();
+    if (this.pointerLocked()) document.exitPointerLock();
+    this.placesPanel.open();
+  }
+
+  /**
+   * Puts the controls away for a clear view, leaving a small arrow at the top right to bring them
+   * back; the name and the help line go with them. The keys work either way.
+   */
+  private setHudHidden(hidden: boolean): void {
+    this.hud.setCollapsed(hidden);
+    for (const id of ['brand', 'help']) document.getElementById(id)?.classList.toggle('hud-away', hidden);
+    this.hovered = null;
+  }
+
+  /** Whether this person wants the line of keyboard help, kept with their account or in this browser. */
+  private helpWanted(): boolean {
+    try {
+      return this.storage?.getItem(HELP_KEY) !== 'hidden';
+    } catch {
+      return true;
+    }
+  }
+
+  private setHelpWanted(shown: boolean): void {
+    try {
+      if (shown) this.storage?.removeItem(HELP_KEY);
+      else this.storage?.setItem(HELP_KEY, 'hidden');
+    } catch {
+      // Not kept: it lasts this visit.
+    }
+    const help = document.getElementById('help');
+    if (help) help.hidden = !config().hud.help || !shown;
+  }
+
+  /** The landscape, friends and feeds. */
+  private openSettings(): void {
+    if (!this.settingsPanel || this.renderer.xr.isPresenting || this.openOverlay) return;
+    this.releaseEverything();
+    if (this.pointerLocked()) document.exitPointerLock();
+    this.settingsPanel.open();
+  }
+
+  /** Whichever panel is open over the view, if any. */
+  private get openOverlay(): { close(): void } | null {
+    return [this.panel, this.placesPanel, this.settingsPanel].find((panel) => panel?.isOpen) ?? null;
   }
 
   // --- Moving to places -----------------------------------------------------------------
@@ -514,6 +841,10 @@ export class App {
     const index = this.bookmarks.findIndex((b) => b.url === url);
     const hut = this.world.huts[index];
     if (!hut) return;
+    if (this.world.hiddenHuts.has(index)) {
+      this.hud.flash(`${this.hutTitles[index]} turns HyperSpace away, so it has no cabin`, 5000);
+      return;
+    }
     await this.travelTo(this.poseAtDoor(hut.placement));
     this.hud.flash(this.hutTitles[index], 3000);
   }
@@ -617,24 +948,45 @@ export class App {
   }
 
   private openPanel(): void {
-    if (this.renderer.xr.isPresenting || this.panel.isOpen) return;
+    if (this.renderer.xr.isPresenting || this.openOverlay) return;
     this.releaseEverything();
     if (this.pointerLocked()) document.exitPointerLock();
     this.panel.open();
   }
 
+  /** Takes away the cabins of sites known to turn us away. */
+  private hideRefused(world: World): void {
+    this.cabins.forEach((bookmark, index) => {
+      if (this.refused.has(bookmark.url)) world.hideHut(index);
+    });
+  }
+
+  /** A site has turned us away: its cabin goes, and the bookmarks list says why. */
+  private refuse(world: World, index: number, url: string): void {
+    // The url comes with it, as the bookmarks may have changed since the world was built.
+    this.refused.add(url);
+    if (world !== this.world) return;
+    world.hideHut(index);
+    this.setWorldInteractables();
+    if (this.panel.isOpen) this.panel.refresh();
+  }
+
   private setWorldInteractables(): void {
-    this.interactables = this.world.huts.map((hut, index) => ({
+    const shown = this.world.huts.flatMap((hut, index) => (this.world.hiddenHuts.has(index) ? [] : [{ hut, index }]));
+    this.interactables = shown.map(({ hut, index }) => ({
       mesh: hut.door.hitTarget,
       door: hut.door,
       resolve: () => ({
-        label: `${this.hutTitles[index]} — ${this.bookmarks[index].url}`,
-        action: { type: 'open', url: this.bookmarks[index].url },
+        label: `${this.hutTitles[index]} — ${this.cabins[index].url}`,
+        action: { type: 'open', url: this.cabins[index].url },
       }),
     }));
     this.interactables.push(this.world.podium.interactable);
+    for (const sign of this.world.signs) {
+      this.interactables.push({ mesh: sign.mesh, resolve: () => ({ label: sign.label, action: { type: 'jump', cluster: sign.cluster } }) });
+    }
     const cabin = this.world.existingSearchCabin();
-    this.occluders = [...this.world.huts, ...(cabin ? [cabin] : [])].flatMap((hut) => hut.solid);
+    this.occluders = [...shown.map(({ hut }) => hut), ...(cabin ? [cabin] : [])].flatMap((hut) => hut.solid);
     const results = this.searchCabinState;
     if (cabin && results) {
       this.interactables.push({
@@ -688,6 +1040,7 @@ export class App {
     if (action.type === 'open') void this.openPage(action.url, hit.interactable);
     else if (action.type === 'back') void this.goBack(hit.interactable);
     else if (action.type === 'home') void this.goHome(hit.interactable);
+    else if (action.type === 'jump') void this.jumpTo(action.cluster);
     else void this.switchRoom(action.index, action.arrive, hit.interactable);
   }
 
@@ -850,7 +1203,7 @@ export class App {
 
   private settleHeight(): void {
     const { x, z } = this.rig.position;
-    this.rig.position.y = this.world.group.visible ? terrainHeight(x, z, this.world.dims) : 0;
+    this.rig.position.y = this.world.group.visible ? this.world.heightAt(x, z) : 0;
   }
 
   private moveBy(dx: number, dz: number): void {
@@ -881,8 +1234,8 @@ export class App {
     }
     if (motion.yaw || motion.pitch) this.applyOrientation();
     if (!motion.forward && !motion.strafe) return;
-    const { runSpeed, walkSpeed } = config().movement;
-    const speed = (motion.run ? runSpeed : walkSpeed) * this.speed * dt;
+    const { walkSpeed } = config().movement;
+    const speed = walkSpeed * this.speed * dt;
     const norm = Math.hypot(motion.forward, motion.strafe);
     const heading = presenting ? this.headYaw() : this.yaw;
     const sin = Math.sin(heading);
@@ -906,23 +1259,25 @@ export class App {
       brand.querySelector('img')?.setAttribute('src', app.logo);
     }
     const help = document.getElementById('help');
-    if (help) help.hidden = !hud.help;
+    // The settings can leave it out for everyone; each person can then leave it out for themselves.
+    if (help) help.hidden = !hud.help || !this.helpWanted();
   }
 
-  /** Sits the app's name in the top-right corner, just left of the compass, or in its place. */
+  /** Sits the app's name and logo in the top-right corner, straight above the compass, its right edge in line. */
   private placeBrand(): void {
     const brand = document.getElementById('brand');
     if (!brand) return;
     const { halfW, halfH } = viewExtents(this.camera.aspect, this.camera.fov);
-    const { compass } = hudLayout(halfW, halfH);
-    const edge = this.hud.hasCompass ? compass.x - compass.radius : compass.x + compass.radius;
-    const fromRight = ((halfW - edge) / (halfW * 2)) * window.innerWidth;
-    brand.style.right = `${Math.round(fromRight + BRAND_GAP_PX)}px`;
+    const { compass } = this.hud.layout;
+    const fromRight = ((halfW - (compass.x + compass.radius)) / (halfW * 2)) * window.innerWidth;
+    const compassTop = ((halfH - (compass.y + compass.radius)) / (halfH * 2)) * window.innerHeight;
+    brand.style.right = `${Math.round(fromRight)}px`;
+    brand.style.top = `${Math.max(4, Math.round(compassTop - brand.offsetHeight - BRAND_GAP_PX))}px`;
   }
 
   private restoreSpeed(): void {
     try {
-      const saved = Number(browserStorage()?.getItem(SPEED_KEY));
+      const saved = Number(this.storage?.getItem(SPEED_KEY));
       // Going through the slider's own scale keeps out-of-range values out.
       if (saved > 0) this.setSpeed(speedAt(sliderPosition(saved)));
     } catch {
@@ -935,7 +1290,7 @@ export class App {
     this.speed = speed;
     this.hud.setSpeed(speed);
     try {
-      browserStorage()?.setItem(SPEED_KEY, String(speed));
+      this.storage?.setItem(SPEED_KEY, String(speed));
     } catch {
       // It just won't be remembered.
     }
@@ -959,7 +1314,10 @@ export class App {
     else if (id === 'home') void this.goHome();
     else if (id === 'open') this.activate();
     else if (id === 'bookmarks') this.openPanel();
-    else if (id === 'origin') void this.travelTo(SPAWN);
+    else if (id === 'origin' && !this.busy) void this.travelTo(SPAWN);
+    else if (id === 'places') this.openPlaces();
+    else if (id === 'settings') this.openSettings();
+    else if (id === 'hide' || id === 'restore') this.setHudHidden(id === 'hide');
     return false;
   }
 
@@ -1019,7 +1377,7 @@ export class App {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
-      if (!this.renderer.xr.isPresenting) this.hud.setViewport(this.camera.aspect, this.camera.fov);
+      if (!this.renderer.xr.isPresenting) this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
       this.placeBrand();
     });
     window.addEventListener('keydown', (event) => {
@@ -1028,14 +1386,17 @@ export class App {
         if (event.key === 'Escape') this.splash.close();
         return;
       }
-      // While the panel or the search box is open, the keyboard is for typing.
-      if (this.panel.isOpen) {
-        if (event.code === 'Escape') this.panel.close();
+      // While a panel or the search box is open, the keyboard is for typing.
+      const overlay = this.openOverlay;
+      if (overlay) {
+        if (event.code === 'Escape') overlay.close();
         return;
       }
       if (this.typingSearch) return;
       if (event.key === '?' && !this.renderer.xr.isPresenting) {
-        this.keys.clear();
+        this.releaseEverything();
+        // A captured mouse would go on looking and clicking behind it.
+        if (this.pointerLocked()) document.exitPointerLock();
         this.splash.open();
         return;
       }
@@ -1050,13 +1411,17 @@ export class App {
         event.preventDefault();
         void this.goBack();
       }
-      if (event.code === 'KeyH') void this.goHome();
-      if (event.code === 'KeyO') void this.travelTo(SPAWN);
+      // Each shortcut is the first letter of what it does: Home, Valley, Places, Settings, Bookmarks, Mouse look.
+      if (event.code === 'KeyV') void this.goHome();
+      if (event.code === 'KeyH' && !this.busy) void this.travelTo(SPAWN);
+      if (event.code === 'KeyU') this.setHudHidden(!this.hud.collapsed);
       if (event.code === 'KeyM') this.togglePointerLock();
-      if (event.code === 'KeyN') {
-        // Without this, the N would land in the address field that's about to get focus.
+      if (event.code === 'KeyP' || event.code === 'KeyS' || event.code === 'KeyB') {
+        // Without this, the letter would land in the field that's about to get focus.
         event.preventDefault();
-        this.openPanel();
+        if (event.code === 'KeyP') this.openPlaces();
+        else if (event.code === 'KeyS') this.openSettings();
+        else this.openPanel();
       }
     });
     window.addEventListener('keyup', (event) => this.keys.up(event));
@@ -1069,13 +1434,16 @@ export class App {
     });
 
     canvas.addEventListener('mousedown', (event) => {
+      // Only the main button. A right-click is for the context menu, and on Windows its menu only
+      // comes up after the button is released, which would otherwise have opened a door first.
+      if (event.button !== 0) return;
       if (this.pointerLocked()) {
         this.activate();
         return;
       }
       this.setPointerFrom(event);
-      // The press that dismisses the bookmarks does nothing else.
-      if (this.panel.isOpen) {
+      // The press that dismisses a panel does nothing else.
+      if (this.openOverlay) {
         event.preventDefault();
         return;
       }
@@ -1132,7 +1500,8 @@ export class App {
       }
       if (!locked && !this.dragging) return;
       this.dragDistance += Math.abs(event.movementX) + Math.abs(event.movementY);
-      this.yaw -= event.movementX * 0.0022;
+      // Dragging pulls the view round, as if taking hold of the scene: right turns you left. Captured mouse look turns the way the mouse goes.
+      this.yaw += (locked ? -1 : 1) * event.movementX * 0.0022;
       this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch - event.movementY * 0.0022));
       this.applyOrientation();
     });
@@ -1193,11 +1562,15 @@ export class App {
     });
     this.renderer.xr.addEventListener('sessionend', () => {
       this.releaseAllHudButtons();
+      // A trigger held as the session ended never reports its release, and would otherwise swallow
+      // the next press in another session, or keep dragging the slider.
+      this.controllerOnSlider.clear();
+      this.controllerOnHud.clear();
       this.camera.position.set(0, EYE_HEIGHT, 0);
       this.camera.rotation.set(0, 0, 0);
       this.camera.fov = 70;
       this.camera.updateProjectionMatrix();
-      this.hud.setViewport(this.camera.aspect, this.camera.fov);
+      this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
       document.getElementById('help')?.removeAttribute('hidden');
     });
   }
@@ -1399,6 +1772,11 @@ export class App {
     this.hud.setEnabled('home', this.nav.depth > 0);
     // Typing needs the page, which can't be seen in a headset.
     this.hud.setEnabled('bookmarks', !this.renderer.xr.isPresenting);
+    // Somewhere to go only with a feed or a friend; in a headset, the fingerpost does it.
+    this.hud.setShown('places', this.world.land.clusters.length > 1);
+    this.hud.setEnabled('places', !this.renderer.xr.isPresenting);
+    this.hud.setShown('settings', !!this.settingsPanel);
+    this.hud.setEnabled('settings', !this.renderer.xr.isPresenting);
     const head = this.headDirection();
     this.hud.setHeading(headingFromDirection(head.x, head.z));
   }
@@ -1414,7 +1792,7 @@ export class App {
     this.updateHud();
     this.updateHover();
     this.hud.update(performance.now());
-    if (this.world.group.visible) this.world.tick(now / 1000, { shootingStars: this.shootingStars, skyTurns: this.skyTurns });
+    if (this.world.group.visible) this.world.tick(now / 1000, { shootingStars: this.shootingStars, skyTurns: this.skyTurns, player: this.rig.position });
     if (now - this.lastSessionSave > SESSION_SAVE_MS) {
       this.lastSessionSave = now;
       this.saveSession();
@@ -1432,6 +1810,23 @@ export class App {
       setSkyTurning: (on: boolean) => {
         this.skyTurns = on;
       },
+      /** Moves the village to another environment, as a picker would. */
+      setEnvironment: (name: string) => this.setEnvironment(name),
+      setLayout: (name: string) => this.setLayout(name),
+      setTreeDensity: (level: number) => this.setTreeDensity(level),
+      /** What's drawn at a point on the canvas, in CSS pixels from its top left: each hit's name and its parents', nearest first. */
+      objectsAt: (px: number, py: number) => {
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1), this.camera);
+        return ray.intersectObjects(this.scene.children, true).slice(0, 5).map((hit) => {
+          const names: string[] = [];
+          for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) names.push(o.name || o.type);
+          return { distance: hit.distance, point: hit.point.toArray(), path: names.join(' < ') };
+        });
+      },
+      /** Fades across to another village, by its key, as an arm of the fingerpost does. */
+      jumpTo: (key: string) => this.jumpTo(key),
       /** Sends a shooting star across the sky now. */
       fireShootingStar: () => this.world.shootingStar.fire(this.lastTime / 1000),
       state: () => ({
@@ -1441,6 +1836,10 @@ export class App {
         message: this.hud.currentMessage,
         previewsDone: this.previewsDone,
         panelOpen: this.panel.isOpen,
+        placesOpen: this.placesPanel.isOpen,
+        layout: this.layoutName,
+        treeDensity: this.treeDensityValue,
+        settingsOpen: this.settingsPanel?.isOpen ?? false,
         splashOpen: this.splash.isOpen,
         occluders: this.occluders.length,
         speed: this.speed,
@@ -1448,8 +1847,12 @@ export class App {
           shootingStar: { active: this.world.shootingStar.active, count: this.world.shootingStar.count, y: this.world.shootingStar.mesh.position.y },
           moon: this.world.group.getObjectByName('moon')?.getWorldPosition(new THREE.Vector3()).toArray(),
         },
+        places: this.world.land.clusters.map((c) => ({ key: c.key, kind: c.kind, title: c.title, cabins: c.village.huts.length, centre: c.centre })),
+        signs: this.world.signs.map((sign) => ({ cluster: sign.cluster, label: sign.label })),
         cabinStyles: this.world.huts.map((hut) => hut.group.userData.cabinStyle),
         trees: this.world.trees,
+        wildlife: this.world.wildlife.map((c) => ({ style: c.style, x: c.x, y: c.y, z: c.z, mode: c.mode, airborne: c.airborne })),
+        environment: this.environmentName,
         crumbs: this.hud.crumbLabels,
         heldKeys: [...this.keys.held],
         search: {
@@ -1468,6 +1871,8 @@ export class App {
         pitch: this.pitch,
         compass: { heading: this.hud.heading, label: this.hud.headingLabel, cardRotation: this.hud.cardRotation },
         hud: Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])),
+        hudHidden: this.hud.collapsed,
+        hudShown: Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])),
         cursor: this.renderer.domElement.style.cursor,
         huts: this.world.huts.map((hut, i) => ({
           title: this.hutTitles[i],
@@ -1475,15 +1880,17 @@ export class App {
           z: hut.placement.z,
           doorstep: hut.placement.doorstep,
           rotationY: hut.placement.rotationY,
+          hidden: this.world.hiddenHuts.has(i),
         })),
         pathCount: this.world.village.paths.length,
         linkDoors: this.room?.linkDoors.map((door) => ({ href: door.href, title: door.title })) ?? [],
         decor: this.room?.decor ?? [],
+        hatches: this.room?.hatches ?? [],
         room: this.roomPlan && {
           index: this.roomPlan.index,
           width: this.roomPlan.width,
           length: this.roomPlan.length,
-          doors: this.roomPlan.doors.map((d) => ({ kind: d.kind, label: d.label, detail: d.detail, href: d.href, x: d.x, y: d.y, z: d.z, rotationY: d.rotationY })),
+          doors: this.roomPlan.doors.map((d) => ({ kind: d.kind, label: d.label, detail: d.detail, href: d.href, pager: d.pager, x: d.x, y: d.y, z: d.z, rotationY: d.rotationY })),
           surfaces: this.building?.model.style,
           posters: this.roomPlan.posters.map((p) => ({
             x: p.x,
@@ -1543,7 +1950,7 @@ export class App {
         });
       },
       /** Whether each door in view of the player has its picture painted on. */
-      doorPictures: () => this.interactables.flatMap((i) => (i.door ? [{ title: i.resolve(null)?.label ?? '', hasPicture: i.door.hasPicture }] : [])),
+      doorPictures: () => this.interactables.flatMap((i) => (i.door ? [{ title: i.resolve(null)?.label ?? '', hasPicture: i.door.hasPicture, pictureSrc: i.door.pictureSrc }] : [])),
       /** Stands in front of the podium looking at a point on its face, given in fractions from top-left. */
       aimAtPodium: (fx: number, fy: number) => {
         const point = this.world.podium.face.localToWorld(new THREE.Vector3((fx - 0.5) * 1.25, (0.5 - fy) * 1.25 * (760 / 1024), 0));
@@ -1593,3 +2000,7 @@ export class App {
     };
   }
 }
+
+/** How often other villages are fetched again: feeds' new items, friends' new links. */
+const VILLAGE_REFRESH_MS = 5 * 60 * 1000;
+

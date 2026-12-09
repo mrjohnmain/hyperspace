@@ -71,6 +71,8 @@ const ADMIN_PATH = new RegExp(
 const ADMIN_TARGET = /Special:|[?&]action=(edit|login|logout|register|submit)\b/i;
 const ADMIN_HOST = /^(login|logon|signin|signup|auth|sso|accounts?|donate|checkout)\./i;
 const FILE_PATH = /\.(pdf|zip|gz|tgz|rar|7z|exe|dmg|msi|pkg|deb|rpm|apk|iso|docx?|xlsx?|pptx?|csv|mp3|mp4|mov|avi|rss|atom)$/i;
+/** Feeds are for feed readers, not pages to walk into: atom.xml, rss.xml, /feed/ and the like. */
+const FEED_PATH = /(^|\/)(atom|rss|feed|index)\.xml$|\/(feed|rss|atom)\/?$/i;
 
 /** True for a link to an account, form or file, rather than a page of content. */
 export function isNonContentLink(href: string, label = ''): boolean {
@@ -87,5 +89,5 @@ export function isNonContentLink(href: string, label = ''): boolean {
   } catch {
     // Keep the raw path.
   }
-  return ADMIN_PATH.test(path) || ADMIN_TARGET.test(path + url.search) || ADMIN_HOST.test(url.hostname) || FILE_PATH.test(path);
+  return ADMIN_PATH.test(path) || ADMIN_TARGET.test(path + url.search) || ADMIN_HOST.test(url.hostname) || FILE_PATH.test(path) || FEED_PATH.test(path);
 }
