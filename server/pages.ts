@@ -1,6 +1,6 @@
 /**
  * The site's pages, and what each may do. The app lives at /app/; around it are the plain pages
- * that say what it is: the landing page at /, /about/ and /contact/. The build (vite.config.ts)
+ * that say what it is: the landing page at /, /about/, /contact/, /privacy/ and /terms/. The build (vite.config.ts)
  * and the packaged server (app.ts) both read this, so the two can't disagree.
  */
 
@@ -8,10 +8,10 @@
 export const APP_PATH = '/app/';
 
 /** The pages built, by their source file, which is also where they're served from. */
-export const PAGES = ['index.html', 'about/index.html', 'contact/index.html', 'app/index.html'] as const;
+export const PAGES = ['index.html', 'about/index.html', 'contact/index.html', 'privacy/index.html', 'terms/index.html', 'app/index.html'] as const;
 
 /** The pages a visitor can reach without the trailing slash, sent on to the address with it. */
-export const PAGE_DIRECTORIES = ['/app', '/about', '/contact'] as const;
+export const PAGE_DIRECTORIES = ['/app', '/about', '/contact', '/privacy', '/terms'] as const;
 
 /**
  * The app's policy. Pictures and fonts come through the proxy (or as data: and blob: URLs made

@@ -469,3 +469,16 @@ p code, li code, span code { overflow-wrap: anywhere; }
 .shot-phone { display: grid; grid-template-columns: minmax(0, 170px) 1fr; gap: 18px; align-items: center; margin: 4px 0 18px; }
 .shot-phone figcaption { margin-top: 0; }
 .shot-phone img { aspect-ratio: 390 / 844; }
+
+
+/* Legal pages share a readable measure while keeping the site's existing visual language. */
+.policy-updated { margin: 14px 0 0; color: var(--muted, #aab2d0); font-size: .9rem; }
+.legal-copy { max-width: 850px; }
+.legal-copy h2 { margin: 2.2em 0 .65em; font-size: clamp(1.25rem, 1.05rem + .8vw, 1.65rem); }
+.legal-copy h2:first-of-type { margin-top: 0; }
+.legal-copy p, .legal-copy li { color: var(--text-2, #c0c7df); line-height: 1.8; }
+.legal-copy p { margin: 0 0 1.1em; }
+.legal-copy ul { padding-left: 1.35rem; margin: 0 0 1.3em; }
+.legal-copy li { padding-left: .25rem; margin: .45em 0; }
+.legal-copy a { color: var(--gold, #ffd166); text-decoration: underline; text-underline-offset: .2em; }
+.legal-copy strong { color: var(--text, #fff); }

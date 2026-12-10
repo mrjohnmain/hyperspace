@@ -12,6 +12,15 @@
   /* ---------- Responsive navigation ---------- */
   var toggle = document.querySelector('.nav-toggle');
   var nav = document.getElementById('site-nav');
+  if (nav) {
+    var currentPath = window.location.pathname.replace(/\/$/, '') || '/';
+    nav.querySelectorAll('a[href]').forEach(function (link) {
+      try {
+        var linkPath = new URL(link.href, window.location.href).pathname.replace(/\/$/, '') || '/';
+        if (linkPath === currentPath) link.setAttribute('aria-current', 'page');
+      } catch (_) { /* Ignore malformed navigation URLs. */ }
+    });
+  }
   if (toggle && nav) {
     var setOpen = function (open) {
       toggle.setAttribute('aria-expanded', String(open));

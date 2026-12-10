@@ -31,19 +31,26 @@ the project and built by Vite as a page of its own:
 | `/` | The landing page | `index.html` |
 | `/about/` | About | `about/index.html` |
 | `/contact/` | Contact, with a form that posts to `/api/contact` | `contact/index.html` |
+| `/privacy/` | Privacy Policy | `privacy/index.html` |
+| `/terms/` | Terms of Service | `terms/index.html` |
 | `/app/` | The app | `app/index.html` (its code starts at `src/main.ts`) |
 
-`/app`, `/about` and `/contact` are sent on (`301`) to the same address with a slash, query and
+`/app`, `/about`, `/contact`, `/privacy` and `/terms` are sent on (`301`) to the same address with a slash, query and
 all, so the page's relative addresses read from the right place. Sign-in, invitations and
 signing in again after a problem all come back to `/app/`.
 
 Each page has its own Content Security Policy, set in `server/pages.ts`, sent as a header by the
 server and also written into the built page:
 
+The public pages share their common head elements, navigation header and footer from
+`site/partials/`. Vite expands the `shared:head`, `shared:header` and `shared:footer` markers
+for both development and production, keeping the page files focused on their own content.
+
+
 - **The app**: `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline';
   font-src 'self' data:; script-src 'self'; connect-src 'self'; frame-src 'self' about:;
   object-src 'none'`, since it reads other sites through the proxy into same-origin frames.
-- **The landing, about and contact pages**: `default-src 'self'; img-src 'self' data:; style-src
+- **The public pages** (landing, about, contact, privacy and terms): `default-src 'self'; img-src 'self' data:; style-src
   'self'; font-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-src
   'none'; object-src 'none'; base-uri 'self'`. Their own stylesheets, scripts, pictures and fonts
   (under `/site/` and the build's `/assets/`) and requests to this server only: no inline scripts

@@ -99,7 +99,7 @@ const MAX_CONTACT_BYTES = 32 * 1024;
 const CONTACT_PATH = '/api/contact';
 const HOUR_MS = 60 * 60 * 1000;
 /** The landing, about and contact pages may be indexed, with what they're drawn with; nothing else. */
-const ROBOTS = ['User-agent: *', 'Allow: /$', 'Allow: /about/', 'Allow: /contact/', 'Allow: /site/', 'Allow: /assets/', 'Allow: /logo.svg', 'Disallow: /', ''].join('\n');
+const ROBOTS = ['User-agent: *', 'Allow: /$', 'Allow: /about/', 'Allow: /contact/', 'Allow: /privacy/', 'Allow: /terms/', 'Allow: /site/', 'Allow: /assets/', 'Allow: /logo.svg', 'Disallow: /', ''].join('\n');
 const CONFIRM_PATH = '/friends/confirm';
 
 export interface Api {

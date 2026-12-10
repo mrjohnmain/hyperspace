@@ -1483,8 +1483,8 @@ test.describe('page-level hardening', () => {
     expect(csp).toContain("connect-src 'self'");
   });
 
-  test('the app is at /app/, among the landing, about and contact pages', async ({ page, request }) => {
-    for (const path of ['/', '/about/', '/contact/']) {
+  test('the app is at /app/, among the landing, about, contact, privacy and terms pages', async ({ page, request }) => {
+    for (const path of ['/', '/about/', '/contact/', '/privacy/', '/terms/']) {
       const response = await request.get(path);
       expect(response.status()).toBe(200);
       const csp = response.headers()['content-security-policy'];

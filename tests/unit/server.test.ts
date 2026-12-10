@@ -38,7 +38,7 @@ describe('the packaged server', () => {
     mkdirSync(join(root, 'assets'), { recursive: true });
     mkdirSync(join(root, 'empty'));
     writeFileSync(join(root, 'index.html'), '<title>Home</title>');
-    for (const page of ['app', 'about', 'contact']) {
+    for (const page of ['app', 'about', 'contact', 'privacy', 'terms']) {
       mkdirSync(join(root, page));
       writeFileSync(join(root, page, 'index.html'), `<title>${page}</title>`);
     }
@@ -74,6 +74,8 @@ describe('the packaged server', () => {
     ['/app/', 'app'],
     ['/about/', 'about'],
     ['/contact/', 'contact'],
+    ['/privacy/', 'privacy'],
+    ['/terms/', 'terms'],
     ['/app/index.html', 'app'],
   ])('serves the page %s', async (path, title) => {
     const res = await fetch(app.url + path);
@@ -85,6 +87,8 @@ describe('the packaged server', () => {
     ['/app', '/app/'],
     ['/about', '/about/'],
     ['/contact', '/contact/'],
+    ['/privacy', '/privacy/'],
+    ['/terms', '/terms/'],
     ['/app?debug&splash', '/app/?debug&splash'],
   ])('sends %s on to %s, so the page\'s relative addresses work', async (path, location) => {
     const res = await fetch(app.url + path, { redirect: 'manual' });
@@ -96,7 +100,7 @@ describe('the packaged server', () => {
     expect(appPolicy).toContain("img-src 'self' data: blob:");
     expect(appPolicy).toContain("frame-src 'self' about:");
     expect(appPolicy).toContain("frame-ancestors 'self'");
-    for (const path of ['/', '/about/', '/contact/']) {
+    for (const path of ['/', '/about/', '/contact/', '/privacy/', '/terms/']) {
       const policy = (await fetch(app.url + path)).headers.get('content-security-policy')!;
       expect(policy).toContain("default-src 'self'");
       expect(policy).toContain("script-src 'self'");
@@ -110,7 +114,7 @@ describe('the packaged server', () => {
     expect((await fetch(`${app.url}/logo.svg`)).headers.get('content-security-policy')).toBeNull();
   });
   it('lets search engines index the plain pages, but not the app or anything else', async () => {
-    for (const path of ['/', '/about/', '/contact/']) expect((await fetch(app.url + path)).headers.get('x-robots-tag')).toBeNull();
+    for (const path of ['/', '/about/', '/contact/', '/privacy/', '/terms/']) expect((await fetch(app.url + path)).headers.get('x-robots-tag')).toBeNull();
     for (const path of ['/app/', '/logo.svg', '/nope', '/api/me']) expect((await fetch(app.url + path)).headers.get('x-robots-tag')).toBe('noindex, nofollow');
   });
   it.each([

@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import type { Connect } from 'vite';
 import { defineConfig, type Plugin } from 'vitest/config';
 import basicSsl from '@vitejs/plugin-basic-ssl';
@@ -44,8 +45,15 @@ function siteProxy(): Plugin {
     transformIndexHtml: {
       order: 'pre',
       handler(html, ctx) {
-        if (ctx.server) return html;
-        return html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${cspFor(ctx.path)}" />`);
+        // Shared page chrome is expanded for both the dev server and production build, so
+        // navigation and footer content have one source of truth.
+        const shared = (name: string) => readFileSync(resolve(import.meta.dirname, 'site/partials', `${name}.html`), 'utf8').trimEnd();
+        let output = html
+          .replace('<!-- shared:head -->', shared('head'))
+          .replace('<!-- shared:header -->', shared('header'))
+          .replace('<!-- shared:footer -->', shared('footer'));
+        if (ctx.server) return output;
+        return output.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${cspFor(ctx.path)}" />`);
       },
     },
   };
