@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { config } from '../config';
 import { planBuilding, ROOM_PODIUM_HALF, type BuildingPlan, type RoomPlan } from '../layout/rooms';
+import type { PosterPage } from '../layout/poster';
 import { applyFaceKey, BOX, SUBMIT } from '../layout/searchKeys';
 import { PODIUM, type HutPlacement } from '../layout/village';
 import type { ClusterSpec } from '../layout/clusters';
@@ -15,7 +16,8 @@ import { ENVIRONMENTS, isEnvironmentName, type EnvironmentName } from '../scene/
 import type { SocialState } from './social';
 import { villageOf, type Cabin, type OtherVillage } from './villages';
 import { saveEnvironmentChoice, startingEnvironment } from '../scene/environments/choice';
-import { loadSite, SiteCache, SiteLoadError } from '../site/loader';
+import { loadFetchedPage, loadSite, SiteCache, SiteLoadError } from '../site/loader';
+import { siteJarToken, withSiteJar, SITE_JAR_HEADER } from './siteJar';
 import { logoForCache } from '../site/logoCheck';
 import { isErrorTitle } from '../site/errorTitle';
 import { applyIgnoreRules, IgnoreRules } from '../site/ignoreRules';
@@ -36,12 +38,29 @@ import { Splash, splashWanted } from './splash';
 import type { Bookmark } from './bookmarks';
 import { browserStorage, normalizeSiteInput, type BookmarkStore, type KeyValueStore } from './bookmarkStore';
 import { clampToDisc, clampToRect, collideAll } from './collision';
-import { cardinal, headingFromDirection, Hud, HUD_BUTTONS, sliderPosition, speedAt, viewExtents, type HudButtonId } from './hud';
+import { cardinal, headingFromDirection, Hud, HUD_BUTTONS, sliderPosition, speedAt, viewExtents, type HudControlId, DEVELOPMENT_HUD_BUTTONS, isDevelopmentHudButton } from './hud';
+import { HudOverlay, domOverlayUsable, vrSessionInit, type DevelopmentPanelKind } from './hudOverlay';
+import { hudKeyboardModel, isFormTextControl } from './hudKeyboard';
+import { originalPageView, decisionView } from './development';
 import { KeyState } from './keyState';
 import { readMotion } from './motion';
 import { loadSession, SessionWriter, type Session } from './session';
 import { Navigator, type Location, type Pose } from './navigator';
 import { ButtonEdge, SnapTurn, stickToMovement, thumbstick } from './xrInput';
+import { FormController, type FormOutcome, type SiteRequest, type SiteResponse } from './formController';
+import { formKeyboardKeys } from '../layout/formKeyboard';
+import { classifyFormNavigationOutcome, formNavigationFailureMessage } from './formOutcome';
+import type { FormBlock, FormControl } from '../site/model';
+import type { FetchedPage } from '../site/loader';
+import { FormExecutorClient } from './formExecutorClient';
+
+function inputModeFor(type: string): string {
+  if (type === 'number' || type === 'range') return 'decimal';
+  if (type === 'email') return 'email';
+  if (type === 'url') return 'url';
+  if (type === 'tel') return 'tel';
+  return 'text';
+}
 
 const OPEN_KEYS = new Set(['Space', 'KeyE', 'Enter']);
 const MOVEMENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
@@ -114,6 +133,14 @@ export class App {
   private readonly settingsPanel: SettingsPanel | null;
   private readonly splash: Splash;
   private readonly searchInput: HTMLInputElement;
+  private readonly formInput: HTMLInputElement;
+  private readonly formTextarea: HTMLTextAreaElement;
+  /** Which podium text control, if any, is being edited, and whether it is a textarea. */
+  private formEntry?: { formId: string; controlId: string; area: boolean };
+  /** Per-entered-building form state/behaviour/submission. */
+  private forms: FormController | null = null;
+  /** One-time confirmations for forms that send somewhere else, by destination. */
+  private readonly formConfirmations = new Map<string, number>();
   private readonly ignoreRules: IgnoreRules;
   /** Sites that turn us away, which get no cabin. A cache, so always this browser's. */
   private readonly refused = new BlockedSites(browserStorage());
@@ -130,7 +157,15 @@ export class App {
   private bookmarksChanged = false;
   private afterPanelClose: (() => void | Promise<void>) | null = null;
   private readonly nav = new Navigator();
-  private readonly sites = new SiteCache((url) => (searchQueryOf(url) === null ? loadSite(url) : loadSearch(url)));
+  /**
+   * Building entries and form navigations use a per-browser cookie jar. Cabin previews/search don't:
+   * a preview must never put an item in a basket or make its title personal just by being looked at.
+   */
+  private readonly sites = new SiteCache((url) => (searchQueryOf(url) === null ? loadSite(url, this.jarFetch) : loadSearch(url, this.publicFetch)));
+  private readonly previewSites = new SiteCache((url) => (searchQueryOf(url) === null ? loadSite(url, this.publicFetch) : loadSearch(url, this.publicFetch)));
+  private jarTokenValue = '';
+  private readonly publicFetch: typeof fetch = (input, init) => fetch(input, init);
+  private readonly jarFetch: typeof fetch = (input, init) => fetch(input, withSiteJar(init, this.jarTokenValue));
   private readonly raycaster = new THREE.Raycaster();
   private readonly measure = measureWith(context2d(createCanvas(4, 4)));
 
@@ -152,21 +187,28 @@ export class App {
   private dragDistance = 0;
   /** Where the mouse is, in device coordinates; null when aiming by the ring instead. */
   private pointer: THREE.Vector2 | null = null;
+  /** Debug captures can hide the aiming ring without using a pointer, for clean screenshots. */
+  private reticleHidden = false;
+  /** Test/debug seam: drive text activation down the headset branch while keeping desktop aim/rendering. */
+  private headsetTextEntryOverride = false;
   /** HUD buttons being held down, by whatever is holding them. */
-  private readonly heldButtons = new Set<HudButtonId>();
-  private readonly mouseHeld = new Set<HudButtonId>();
-  private readonly controllerHeld = new Map<THREE.Group, HudButtonId>();
+  private readonly heldButtons = new Set<HudControlId>();
+  private readonly mouseHeld = new Set<HudControlId>();
+  private readonly controllerHeld = new Map<THREE.Group, HudControlId>();
   private readonly controllerOnHud = new Set<THREE.Group>();
   private previewsDone = 0;
   private hutTitles: string[];
 
-  private building: { url: string; model: SiteModel; plan: BuildingPlan } | null = null;
+  private building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null } | null = null;
   private room: BuiltRoom | null = null;
   private roomPlan: RoomPlan | null = null;
   private interactables: Interactable[] = [];
   private occluders: THREE.Object3D[] = [];
   private hovered: RayHit | null = null;
 
+  private readonly hudOverlay: HudOverlay;
+  /** DOM overlay reported by the current immersive session, if it supports one. */
+  private domOverlayState: string | null = null;
   private readonly xrControllers: THREE.Group[] = [];
   private readonly xrSources = new Map<THREE.Group, XRInputSource>();
   private readonly snapTurn = new SnapTurn();
@@ -182,6 +224,7 @@ export class App {
     /** Where your own things are kept (where you were, speed, ignored links, the welcome): the account's when signed in. */
     private readonly storage: KeyValueStore | null = browserStorage(),
   ) {
+    this.jarTokenValue = siteJarToken(storage);
     this.environmentName = startingEnvironment(storage, config().world.environment);
     this.layoutName = startingLayout(storage, config().world.layout);
     this.treeDensityValue = startingTreeDensity(social?.signedIn ? social.settings.treeDensity : undefined, storage);
@@ -240,6 +283,7 @@ export class App {
         // Every site gets another chance, sites that turned us away included.
         this.refused.clear();
         this.sites.clear();
+        this.previewSites.clear();
         this.bookmarksChanged = true;
         this.hud.flash('Titles and logos will be fetched afresh', 4000);
       },
@@ -306,9 +350,16 @@ export class App {
       closed: () => this.renderer.domElement.focus(),
     });
     this.searchInput = this.createSearchInput(container);
+    const entries = this.createFormEntries(container);
+    this.formInput = entries.input;
+    this.formTextarea = entries.textarea;
     window.addEventListener('pagehide', () => {
       this.pageInfo.flush();
       this.saveSession();
+    });
+    this.hudOverlay = new HudOverlay(container, {
+      development: config().development.enabled,
+      onKeyboardKey: (key) => { void this.pressHudKeyboardKey(key); },
     });
     this.splash = new Splash(container, this.storage, () => this.renderer.domElement.focus());
     if (splashWanted(this.storage)) this.splash.open();
@@ -472,7 +523,7 @@ export class App {
     const worker = async () => {
       for (let index = pending.shift(); index !== undefined; index = pending.shift()) {
         try {
-          const model = await this.sites.get(bookmarks[index].url);
+          const model = await this.previewSites.get(bookmarks[index].url);
           if (model.problemStatus === REFUSED_STATUS) {
             this.refuse(world, index, bookmarks[index].url);
             continue;
@@ -510,7 +561,7 @@ export class App {
       if (cached?.look && !isErrorTitle(cached.title)) info = { ...cached, look: cached.look };
       else {
         try {
-          const model = await this.sites.get(site);
+          const model = await this.previewSites.get(site);
           if (model.problem) continue;
           info = await this.describeSite(model);
           this.pageInfo.set(site, info);
@@ -852,6 +903,157 @@ export class App {
   // --- Search ---------------------------------------------------------------------------
 
   /** A real text field behind the podium's box, for typing, pasting and moving the caret. */
+  /** Hidden but real fields, so typing/*IME/selection in a room use the browser's own editing. */
+  /** Puts the browser's caret in a form's text control, with the field labelled for assistive tech. */
+  private focusFormText(form: FormController, formId: string, controlId: string): void {
+    const f = form.getForm(formId); const control = f && form.getControl(f, controlId); const state = f?.runtime?.controls[controlId];
+    if (!f || !control || !state || state.disabled || control.readOnly) return;
+    // One field at a time, across forms and across desktop/headset entry modes. This commits nothing by itself;
+    // text already lives in the form controller until Done, Enter, blur or submission performs its change behaviour.
+    this.leaveFormEditing(true);
+    // Headset: no system keyboard, so editing is delegated to the HUD and (where there is no DOM overlay) the podium's painted keys.
+    if (this.renderer.xr.isPresenting || this.headsetTextEntryOverride) {
+      form.setFocus(formId, controlId, Array.isArray(state.value) ? 0 : state.value.length, true);
+      if (f.runtime) f.runtime.keyboardLayer = 'letters';
+      this.room?.repaintForms();
+      this.refreshHudKeyboard();
+      return;
+    }
+    this.keys.clear(); this.releaseAllHudButtons(); this.dragging = false;
+    if (this.pointerLocked()) document.exitPointerLock();
+    const area = control.tag === 'textarea';
+    const entry = area ? this.formTextarea : this.formInput;
+    this.formTextarea.hidden = !area; this.formInput.hidden = area;
+    if (area) {
+      const ta = this.formTextarea;
+      ta.rows = Math.min(6, Math.max(2, control.rows ?? 3));
+      ta.cols = Math.min(80, Math.max(12, control.cols ?? 32));
+      if (control.maxLength != null) ta.maxLength = control.maxLength; else ta.removeAttribute('maxlength');
+      ta.value = typeof state.value === 'string' ? state.value : '';
+    } else {
+      const input = this.formInput;
+      input.type = 'text';
+      if (control.maxLength != null) input.maxLength = control.maxLength; else input.removeAttribute('maxlength');
+      input.inputMode = inputModeFor(control.type);
+      input.autocomplete = (control.autocomplete || 'off') as HTMLInputElement['autocomplete'];
+      input.value = typeof state.value === 'string' ? state.value : '';
+    }
+    entry.setAttribute('aria-label', `${control.label}${control.required ? ', required' : ''}. ${f.label} form.`);
+    this.formEntry = { formId, controlId, area };
+    entry.focus();
+    const length = entry.value.length;
+    try { entry.setSelectionRange(length, length); } catch { /* Some field types refuse selection; text ones don't. */ }
+    form.setFocus(formId, controlId, length, false);
+    this.room?.repaintForms();
+    this.refreshHudKeyboard();
+  }
+
+  /** The text field the HUD keyboard should be showing, if any: the hidden desktop field, else a headset typing layer. */
+  private hudKeyboardField(): { form: FormBlock; control: FormControl; state: NonNullable<FormBlock['runtime']>['controls'][string]; caret?: number; layer?: unknown } | null {
+    const controller = this.forms; if (!controller) return null;
+    const entry = this.formEntry;
+    if (entry) {
+      const form = controller.getForm(entry.formId); const control = form && controller.getControl(form, entry.controlId); const state = form?.runtime?.controls[entry.controlId];
+      if (!form || !control || !state || !isFormTextControl(control)) return null;
+      return { form, control, state, caret: form.runtime?.caret, layer: form.runtime?.keyboardLayer };
+    }
+    if (!(this.renderer.xr.isPresenting || this.headsetTextEntryOverride)) return null;
+    for (const form of controller.forms.values()) {
+      if (!form.runtime?.keyboard || !form.runtime.focus) continue;
+      const control = form.controls.find((candidate) => candidate.id === form.runtime!.focus); const state = control && form.runtime.controls[control.id];
+      if (control && state && isFormTextControl(control)) return { form, control, state, caret: form.runtime.caret, layer: form.runtime.keyboardLayer };
+    }
+    return null;
+  }
+
+  /** Paints the HUD keyboard from the form controller's live state, or hides it when editing is over. */
+  private refreshHudKeyboard(): void {
+    const current = this.hudKeyboardField();
+    if (!current) this.hudOverlay.hideKeyboard();
+    else {
+      const model = hudKeyboardModel(current.form.label, current.control, current.state, current.caret, current.layer);
+      if (model) this.hudOverlay.showKeyboard(model);
+      else this.hudOverlay.hideKeyboard();
+    }
+    this.syncHelpVisibility();
+  }
+
+  /** The keyboard help is keyboard shortcuts, not typing keys; keep it from showing through/around the HUD keyboard. */
+  private syncHelpVisibility(): void {
+    const help = document.getElementById('help'); if (!help) return;
+    help.hidden = this.hudOverlay.keyboardVisible || !config().hud.help || !this.helpWanted();
+  }
+
+  /** After room-affecting form work, keep the HUD editing surfaces and development report true to it. */
+  private refreshFormEditingViews(): void {
+    this.room?.repaintForms();
+    this.refreshHudKeyboard();
+    this.refreshDevelopmentPanel();
+  }
+
+  /** Current cabin as the development overlay sees it, including packets supplied by Stream A if present. */
+  private developmentBuilding(): ({ url: string; model: SiteModel & { source?: unknown }; formsModel: SiteModel; plan?: BuildingPlan & { intelligence?: unknown } }) | null {
+    return this.building;
+  }
+
+  /** Re-renders only an open decisions panel; a source document is fixed for the cabin's lifetime. */
+  private refreshDevelopmentPanel(): void {
+    if (this.hudOverlay.developmentPanel !== 'decisions') return;
+    this.hudOverlay.setDecisions(decisionView(this.developmentBuilding(), this.ignoreRules.list));
+  }
+
+  private formEntryChanged(): void {
+    const entry = this.formEntry; if (!entry || !this.forms) return;
+    const el = entry.area ? this.formTextarea : this.formInput;
+    this.forms.setText(entry.formId, entry.controlId, el.value, el.selectionStart ?? el.value.length);
+    this.refreshHudKeyboard();
+  }
+
+  private formEntryFocusChanged(focused: boolean): void {
+    const entry = this.formEntry; if (!entry || !this.forms) return;
+    if (focused) { this.refreshHudKeyboard(); return; }
+    // Focus can move directly from one podium field into another; the new field already owns editing/state.
+    if (this.formEntry !== entry) return;
+    this.forms.setFocus(entry.formId, undefined);
+    void this.forms.commitText(entry.formId, entry.controlId).finally(() => {
+      this.room?.repaintForms();
+      this.refreshDevelopmentPanel();
+    });
+    this.formEntry = undefined;
+    this.refreshHudKeyboard();
+  }
+
+  private formEntryKeydown(event: KeyboardEvent): void {
+    event.stopPropagation();
+    if (event.key === 'Escape') { event.preventDefault(); (event.currentTarget as HTMLElement | null)?.blur(); return; }
+    if (event.key !== 'Enter' || event.isComposing || this.formEntry?.area) return;
+    event.preventDefault();
+    const entry = this.formEntry; if (!entry) return;
+    (event.currentTarget as HTMLElement | null)?.blur();
+    void this.submitForm(entry.formId);
+  }
+
+  private createFormEntries(container: HTMLElement): { input: HTMLInputElement; textarea: HTMLTextAreaElement } {
+    const input = document.createElement('input');
+    input.id = 'form-entry';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    const textarea = document.createElement('textarea');
+    textarea.id = 'form-entry-textarea';
+    textarea.autocomplete = 'off';
+    textarea.spellcheck = false;
+    input.hidden = true; textarea.hidden = true;
+    for (const el of [input, textarea] as const) {
+      el.tabIndex = -1;
+      for (const type of ['input', 'keyup', 'select']) el.addEventListener(type, () => this.formEntryChanged());
+      el.addEventListener('focus', () => this.formEntryFocusChanged(true));
+      el.addEventListener('blur', () => this.formEntryFocusChanged(false));
+      el.addEventListener('keydown', (event) => this.formEntryKeydown(event as KeyboardEvent));
+      container.append(el);
+    }
+    return { input, textarea };
+  }
+
   private createSearchInput(container: HTMLElement): HTMLInputElement {
     const input = document.createElement('input');
     input.id = 'search-input';
@@ -877,6 +1079,11 @@ export class App {
 
   private get typingSearch(): boolean {
     return document.activeElement === this.searchInput;
+  }
+
+  private get typingForm(): boolean {
+    const active = document.activeElement;
+    return active === this.formInput || active === this.formTextarea;
   }
 
   private showPodium(): void {
@@ -918,7 +1125,7 @@ export class App {
     this.hud.flash(`Searching for ${query}…`, 30_000);
     try {
       const url = searchUrl(query);
-      const model = await this.sites.get(url);
+      const model = await this.previewSites.get(url);
       this.placeSearchCabin(query, model.description, true);
       const hut = this.world.existingSearchCabin()?.placement;
       const bearing = hut ? ` to the ${cardinal(headingFromDirection(hut.x - this.rig.position.x, hut.z - this.rig.position.z))}` : '';
@@ -1041,7 +1248,391 @@ export class App {
     else if (action.type === 'back') void this.goBack(hit.interactable);
     else if (action.type === 'home') void this.goHome(hit.interactable);
     else if (action.type === 'jump') void this.jumpTo(action.cluster);
+    else if (action.type === 'formControl') void this.activateFormControl(action);
     else void this.switchRoom(action.index, action.arrive, hit.interactable);
+  }
+
+  /** Opens what a podium control does, without sending anything until an actual submit/click. */
+  private async activateFormControl(action: { formId: string; controlId: string; kind: string; optionIndex?: number; key?: string }): Promise<void> {
+    const building = this.building; const controller = this.forms;
+    if (!building || !controller || this.busy) return;
+    const form = controller.getForm(action.formId); const control = form && controller.getControl(form, action.controlId);
+    const state = form?.runtime?.controls[action.controlId];
+    if (!form || !control || !state || state.disabled || control.disabled || control.readOnly) return;
+    // Only text editing keeps a typing focus. Anything else releases it, so a clicked checkbox/button
+    // cannot leave a caret or typing layer on a field the room is no longer editing.
+    if (action.kind !== 'text' && action.kind !== 'key') this.leaveFormEditing();
+    if (action.kind === 'text') {
+      this.focusFormText(controller, action.formId, action.controlId);
+      return;
+    }
+    if (action.kind === 'key' && action.key) {
+      await this.performFormKey(building, controller, action.formId, action.controlId, action.key);
+      return;
+    }
+    if (action.kind === 'choice' || action.kind === 'option' || action.kind === 'select') {
+      await controller.changeControl(action.formId, action.controlId, action.kind, action.optionIndex);
+      this.room?.repaintForms();
+      return;
+    }
+    if (action.kind === 'reset') {
+      this.busy = true;
+      try { await controller.reset(action.formId, action.controlId); }
+      finally { this.busy = false; }
+      this.leaveFormEditing();
+      this.room?.repaintForms();
+      return;
+    }
+    if (control.buttonType === 'button') {
+      await this.clickPlainButton(action.formId, action.controlId);
+      return;
+    }
+    await this.submitForm(action.formId, action.controlId);
+  }
+
+  /** A HUD keyboard key, pressed while the hidden field may still hold focus and a selection. */
+  private async pressHudKeyboardKey(key: string): Promise<void> {
+    const building = this.building; const controller = this.forms;
+    const current = this.hudKeyboardField();
+    if (!building || !controller || !current || this.busy) return;
+    const entry = this.formEntry;
+    // Physical typing may have moved the caret without touching the controller yet; start from the live field.
+    if (entry) this.formEntryChanged();
+    try {
+      await this.performFormKey(building, controller, current.form.id, current.control.id, key);
+    } catch (err) {
+      console.error('HUD keyboard key failed', err);
+      this.hud.flash('That key could not be applied. Your entries are still on the form.', 5000);
+    }
+    // Put the field back where the controller put its caret, unless this key finished/submitted editing.
+    if (this.building !== building || this.forms !== controller || !this.formEntry || this.formEntry.formId !== current.form.id || this.formEntry.controlId !== current.control.id) return;
+    const form = controller.getForm(current.form.id); const state = form?.runtime?.controls[current.control.id];
+    if (!form || !state || !form.runtime || form.runtime.focus !== current.control.id) return;
+    const el = this.formEntry.area ? this.formTextarea : this.formInput;
+    const value = typeof state.value === 'string' ? state.value : '';
+    if (el.value !== value) el.value = value;
+    const caret = Math.max(0, Math.min(value.length, form.runtime.caret ?? value.length));
+    try { el.setSelectionRange(caret, caret); } catch { /* Text-entry controls accept a selection. */ }
+    this.refreshHudKeyboard();
+  }
+
+  /**
+   * One typing action, from the podium's painted keys or the HUD keyboard. This is the only path both
+   * use, so they cannot drift on caret movement, layers, length limits, Enter in a textarea, or submission.
+   */
+  private async performFormKey(
+    building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null },
+    controller: FormController,
+    formId: string,
+    controlId: string,
+    key: string,
+  ): Promise<void> {
+    if (this.building !== building || this.forms !== controller || this.busy) return;
+    const effect = controller.typeKey(formId, controlId, key);
+    if (effect === 'submit') {
+      // The key remains in form state, but typing focus ends before the request, exactly as Tab/Enter does on the web.
+      this.leaveFormEditing(true);
+      await controller.commitText(formId, controlId);
+      if (this.building !== building || this.forms !== controller || this.busy) return;
+      await this.submitForm(formId);
+      this.refreshFormEditingViews();
+      return;
+    }
+    if (effect === 'done') {
+      this.leaveFormEditing(true);
+      await controller.commitText(formId, controlId);
+    }
+    if (this.building === building && this.forms === controller) this.refreshFormEditingViews();
+  }
+
+  private async clickPlainButton(formId: string, controlId: string): Promise<void> {
+    const building = this.building; const controller = this.forms; if (!building || !controller || this.busy) return;
+    this.busy = true;
+    try {
+      const outcome = await controller.clickButton(formId, controlId);
+      await this.finishFormWork(building, outcome, formId);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** The full submit path, with the room accepting only one form job at a time. */
+  private async submitForm(formId: string, submitterId?: string): Promise<void> {
+    const building = this.building; const controller = this.forms; if (!building || !controller || this.busy) return;
+    // Submitting ends typing for every entry path, not just HUD Enter: the request owns the field now.
+    this.leaveFormEditing(true);
+    this.busy = true;
+    try {
+      const outcome = await controller.submit(formId, submitterId);
+      await this.finishFormWork(building, outcome, formId);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Carries out what a submitted/clicked form asks for, unless the room has been left meanwhile. */
+  private async finishFormWork(building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null }, outcome: FormOutcome, formId: string): Promise<void> {
+    if (this.building !== building) return;
+    this.clearFormCaches(building, outcome, formId);
+    switch (outcome.kind) {
+      case 'navigate':
+        // A form GET must read the results now, never reuse a room from an earlier identical URL.
+        this.sites.invalidate(outcome.url);
+        await this.finishFormNavigation(building, outcome.url, formId);
+        return;
+      case 'enter-page':
+        await this.enterFetchedPage(building, outcome.page, outcome.message);
+        return;
+      case 'refresh':
+        await this.refreshBuilding(building, outcome);
+        return;
+      case 'replace-page':
+        await this.replaceBuildingWithPage(building, outcome.page, outcome.message);
+        return;
+      default:
+        this.refreshFormEditingViews();
+        return;
+    }
+  }
+
+  private async finishFormNavigation(
+    building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null },
+    target: string,
+    formId: string,
+  ): Promise<void> {
+    const loading = this.sites.get(target);
+    loading.catch(() => undefined);
+    this.hud.flash('Loading…', 30_000);
+    let model: SiteModel;
+    try {
+      model = await loading;
+    } catch (err) {
+      if (this.building !== building || this.forms !== building.controller) return;
+      console.warn(`Could not open ${target}:`, err);
+      this.stayAfterFormNavigation(building, formId, formNavigationFailureMessage(err), true);
+      return;
+    }
+    if (this.building !== building || this.forms !== building.controller) return;
+    let decision: ReturnType<typeof classifyFormNavigationOutcome>;
+    try {
+      const visible = applyIgnoreRules(model, this.ignoreRules.list);
+      decision = classifyFormNavigationOutcome(building.formsModel, visible);
+    } catch (err) {
+      console.error('Could not read the page for this form:', err);
+      this.stayAfterFormNavigation(building, formId, 'The site answered, but the response could not be displayed. Your entries are still on the form.', true);
+      return;
+    }
+    if (decision.kind === 'enter') {
+      await this.visitSite(target, undefined, true, Promise.resolve(model));
+      return;
+    }
+    this.stayAfterFormNavigation(building, formId, decision.message, false);
+  }
+
+  private stayAfterFormNavigation(
+    building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null },
+    formId: string,
+    message: string,
+    flashWarning: boolean,
+  ): void {
+    if (this.building !== building || this.forms !== building.controller) return;
+    const form = this.forms?.getForm(formId);
+    if (form?.runtime) {
+      form.runtime.status = 'error';
+      form.runtime.message = message;
+    }
+    this.room?.repaintForms();
+    this.hud.flash(message, flashWarning ? 10_000 : 9_000);
+  }
+
+  /** Pages visited before a submitting form are stale afterwards, even Back later. */
+  private clearFormCaches(building: { formsModel: SiteModel }, outcome: FormOutcome, formId: string): void {
+    const form = building.formsModel.blocks.find((b) => b.kind === 'form' && b.id === formId) as FormBlock | undefined;
+    const status = form?.runtime?.status;
+    const likelySent = outcome.kind !== 'stay'
+      || status === 'error' || status === 'success' || status === 'client';
+    if (likelySent) {
+      // A basket count can appear in titles/doors anywhere on the site, not just this page.
+      this.sites.clear();
+      this.previewSites.clear();
+      this.pageInfo.clear();
+    }
+  }
+
+  /** Real guarded site request, used through the app's same-origin endpoint. */
+  private async siteRequest(request: SiteRequest): Promise<SiteResponse> {
+    const response = await fetch('/api/site-request', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', [SITE_JAR_HEADER]: this.jarTokenValue },
+      body: JSON.stringify(request),
+    });
+    const text = await response.text();
+    let data: unknown = null;
+    try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON server failure */ }
+    if (!response.ok) {
+      const message = data && typeof data === 'object' && 'error' in data ? String((data as { error: unknown }).error) : text.slice(0, 300).trim();
+      throw new Error(message || `The site request failed with ${response.status}`);
+    }
+    return data as SiteResponse;
+  }
+
+  /** Before sending a form somewhere other than the page's own site, make the user say so twice. */
+  private confirmFormAction(form: FormBlock, action: string, submitter: FormControl | undefined): boolean {
+    const page = new URL(this.forms?.forms.get(form.id)?.action ?? this.building?.model.url ?? action, this.building?.model.url ?? action);
+    const target = new URL(action, this.building?.model.url ?? action);
+    // Compare against the page the form came from, not its action (which may itself be remote).
+    const from = new URL(this.building?.model.url ?? page.href);
+    if (target.origin === from.origin) return true;
+    const key = `${form.id}|${submitter?.id ?? ''}|${target.href}|${form.method}`;
+    const now = Date.now();
+    const until = this.formConfirmations.get(key) ?? 0;
+    if (until > now) {
+      this.formConfirmations.delete(key);
+      return true;
+    }
+    this.formConfirmations.set(key, now + 15000);
+    const host = target.host;
+    form.runtime!.status = 'validation';
+    form.runtime!.message = `This form sends to ${host}, not ${from.host}. Activate ${submitter?.label ?? 'the submit button'} again within 15 seconds to confirm.`;
+    this.room?.repaintForms();
+    return false;
+  }
+
+  /** A full-page response to a form POST: lay it out as the next building, not as Ajax. */
+  private async enterFetchedPage(building: { url: string; model: SiteModel }, page: FetchedPage, message?: string): Promise<void> {
+    try {
+      const model = await loadFetchedPage(page, this.jarFetch);
+      await this.swapBuilding(building, model, page.finalUrl, 'push', false, undefined, message);
+    } catch (err) {
+      this.formLoadFailed(building, err, 'The site answered, but the response could not be displayed.');
+    }
+  }
+
+  /** An Ajax reply that is itself a whole page. Show it without inventing a history entry. */
+  private async replaceBuildingWithPage(building: { url: string; model: SiteModel }, page: FetchedPage, message?: string): Promise<void> {
+    try {
+      const model = await loadFetchedPage(page, this.jarFetch);
+      await this.swapBuilding(building, model, page.finalUrl, 'replace', false, undefined, message);
+    } catch (err) {
+      this.formLoadFailed(building, err, 'The site answered, but the response could not be displayed.');
+    }
+  }
+
+  /** After an Ajax/204 mutation, read the page again with GET, never replay the POST. */
+  private async refreshBuilding(building: { url: string; model: SiteModel }, outcome: Extract<FormOutcome, { kind: 'refresh' }>): Promise<void> {
+    const pose = this.roomPlan ? { ...this.pose(), pitch: this.pitch } : null;
+    const room = this.roomPlan?.index ?? 0;
+    try {
+      const model = await this.sites.get(building.model.url);
+      await this.swapBuilding(building, model, building.model.url, 'replace', true, { pose, room }, outcome.message, outcome);
+    } catch (err) {
+      this.formLoadFailed(building, err, `The form finished, but this page could not be refreshed${err instanceof Error && err.message ? `: ${err.message}` : ''}. Check the site before sending it again.`, outcome);
+    }
+  }
+
+  /** Shared building swap for form responses/refreshes. Loads first, then tears the old room down. */
+  private async swapBuilding(
+    building: { url: string; model: SiteModel },
+    model: SiteModel,
+    url: string,
+    navMode: 'push' | 'replace',
+    preservePlace: boolean,
+    place: { pose: (Pose & { pitch: number }) | null; room: number } | undefined,
+    message?: string,
+    outcome?: Extract<FormOutcome, { kind: 'refresh' }>,
+  ): Promise<void> {
+    if (this.building !== building) return;
+    const beforePose = this.roomPlan ? { ...this.pose(), pitch: this.pitch } : null;
+    const beforeRoom = this.roomPlan?.index ?? 0;
+    if (navMode === 'push') this.nav.open(url, this.pose(), model.problem ? undefined : model.title);
+    else this.nav.replaceCurrent(url, model.problem ? undefined : model.title);
+    try {
+      this.enterBuilding(url, model, preservePlace ? (place?.room ?? beforeRoom) : 0, 'entry');
+      if (preservePlace) {
+        const pose = place?.pose ?? beforePose;
+        if (pose) {
+          this.setPose(pose);
+          this.pitch = pose.pitch;
+          this.applyOrientation();
+        }
+        this.nav.goToRoom(this.roomPlan?.index ?? 0);
+      }
+      if (outcome) this.seedFormOutcome(outcome);
+      const suffix = message ? ` ${message}` : '';
+      if (model.problem) this.hud.flash(`This site answered with an error: ${model.problem}.${suffix}`, 8000);
+      else if (model.blocks.length === 0) this.hud.flash(`This page has no content without JavaScript.${suffix}`, 6000);
+      else if (message) this.hud.flash(message, 6000);
+      else this.hud.flash('', 0);
+      this.saveSession();
+    } catch (err) {
+      // The old building has already been torn down by then; make the failure visible rather than blank.
+      this.hud.flash(`The form finished, but the room could not be rebuilt: ${err instanceof Error ? err.message : String(err)}`, 10000);
+      this.showWorld();
+      throw err;
+    }
+  }
+
+  /** Puts a form-result message/values onto a refreshed room's podium, when it is still there. */
+  private seedFormOutcome(outcome: Extract<FormOutcome, { kind: 'refresh' }>): void {
+    const controller = this.forms; if (!controller) return;
+    const previous = this.building?.formsModel.blocks.find((b) => b.kind === 'form' && b.id === outcome.formId) as FormBlock | undefined;
+    const form = controller.getForm(outcome.formId) ?? (previous ? [...controller.forms.values()].find((f) => f.label === previous.label) : undefined);
+    if (!form?.runtime) return;
+    if (outcome.values) {
+      for (const [id, value] of Object.entries(outcome.values)) {
+        const state = form.runtime.controls[id]; if (!state) continue;
+        state.value = Array.isArray(value.value) ? [...value.value] : value.value;
+        state.checked = value.checked;
+      }
+    }
+    form.runtime.status = outcome.status;
+    form.runtime.message = outcome.message;
+    this.room?.repaintForms();
+  }
+
+  private formLoadFailed(building: { url: string; model: SiteModel }, err: unknown, fallback: string, outcome?: Extract<FormOutcome, { kind: 'refresh' }>): void {
+    if (this.building !== building) return;
+    const message = err instanceof SiteLoadError ? err.message : err instanceof Error && err.message ? err.message : fallback;
+    const finalMessage = fallback.startsWith('The form finished') ? fallback : `${fallback}${message ? ` ${message}` : ''}`;
+    if (outcome && this.forms) {
+      const form = this.forms.getForm(outcome.formId); if (form?.runtime) { form.runtime.status = 'error'; form.runtime.message = finalMessage; this.room?.repaintForms(); }
+    }
+    this.hud.flash(finalMessage, 10000);
+  }
+
+  /** Blurs/commits any text the room was editing, optionally clearing its focus. */
+  private blurFormEntry(clear = true): void {
+    const entry = this.formEntry; if (!entry) { this.refreshHudKeyboard(); return; }
+    const el = entry.area ? this.formTextarea : this.formInput;
+    // Commit the text state before the element blurs; the blur listener stands down because we took entry away.
+    this.forms?.setText(entry.formId, entry.controlId, el.value, el.selectionStart ?? el.value.length);
+    this.formEntry = undefined;
+    el.blur();
+    if (clear && this.forms) this.forms.setFocus(entry.formId, undefined);
+    this.refreshHudKeyboard();
+  }
+
+  /**
+   * Release text editing, wherever it lives. Hidden desktop fields keep their state and lose focus;
+   * headset fields drop their painted typing layer. Called before another field takes over, before a
+   * non-text control, on room changes and on teardown, so no stale field keeps the HUD keyboard.
+   */
+  private leaveFormEditing(clear = true): void {
+    this.blurFormEntry(clear);
+    const forms = this.forms;
+    if (forms && this.formEntry === undefined) {
+      for (const form of forms.forms.values()) {
+        if (!form.runtime?.keyboard) continue;
+        if (clear) {
+          form.runtime.focus = undefined;
+          form.runtime.caret = undefined;
+        }
+        form.runtime.keyboard = undefined;
+        form.runtime.keyboardLayer = undefined;
+      }
+    }
+    this.refreshHudKeyboard();
   }
 
   /** Swings the door you went through, if you went through one. */
@@ -1051,19 +1642,23 @@ export class App {
   }
 
   private openPage(url: string, source?: Interactable): Promise<void> {
-    return this.exclusive(async () => {
+    return this.exclusive(() => this.visitSite(url, source, false));
+  }
+
+  /** Loads and enters a page. Callers hold the one navigation slot; form submissions do. */
+  private async visitSite(url: string, source: Interactable | undefined, form: boolean, loading?: Promise<SiteModel>): Promise<void> {
       const door = source?.door;
       this.hud.flash('Loading…', 30_000);
-      // Started now so the page can be ready by the time the door has swung.
-      const loading = this.sites.get(url);
-      loading.catch(() => undefined);
+      const pending = loading ?? this.sites.get(url);
+      pending.catch(() => undefined);
       await this.swing(source);
       await this.faded(async () => {
         try {
-          const model = await loading;
-          this.nav.open(url, this.pose(), model.problem ? undefined : model.title);
-          this.enterBuilding(url, model, 0, 'entry');
-          // Scripts don't run here, so a page that builds itself in JavaScript comes out empty.
+          const model = await pending;
+          const entered = form ? model.url : url;
+          this.nav.open(entered, this.pose(), model.problem ? undefined : model.title);
+          this.enterBuilding(entered, model, 0, 'entry');
+          // Limited form behaviour runs in an isolated worker; other page scripts never reach the room.
           if (model.problem) this.hud.flash(`This site answered with an error: ${model.problem}`, 8000);
           else if (model.blocks.length === 0) this.hud.flash('This page has no content without JavaScript', 6000);
           else this.hud.flash('', 0);
@@ -1074,7 +1669,6 @@ export class App {
         }
         door?.setOpen(0);
       });
-    });
   }
 
   private pose(): Pose {
@@ -1088,10 +1682,37 @@ export class App {
   }
 
   private enterBuilding(url: string, model: SiteModel, roomIndex: number, arrive: 'entry' | 'far'): void {
+    this.teardownBuilding();
     // With only the landscape behind you, the doorway out already goes back.
-    const plan = planBuilding(applyIgnoreRules(model, this.ignoreRules.list), this.measure, { hasBack: this.nav.previous?.kind === 'site' });
-    this.building = { url, model, plan };
+    const formsModel = applyIgnoreRules(model, this.ignoreRules.list);
+    const plan = planBuilding(formsModel, this.measure, { hasBack: this.nav.previous?.kind === 'site' });
+    const controller = this.createFormController(formsModel);
+    this.forms = controller;
+    this.formConfirmations.clear();
+    this.building = { url, model, formsModel, plan, controller };
     this.showRoom(roomIndex, arrive);
+  }
+
+  /** Ends a building's form state: queued behaviour, submitting work and any text entry. */
+  private teardownBuilding(): void {
+    this.leaveFormEditing(false);
+    this.hudOverlay.resetDevelopmentPanel();
+    if (this.building?.controller) this.building.controller.dispose();
+    else if (this.forms) this.forms.dispose();
+    this.forms = null;
+    this.formConfirmations.clear();
+    this.refreshHudKeyboard();
+  }
+
+  /** Form controller for a newly entered building, with this browser's guarded request path. */
+  private createFormController(model: SiteModel): FormController | null {
+    if (!model.blocks.some((block) => block.kind === 'form')) return null;
+    return new FormController(model, {
+      repaint: () => this.refreshFormEditingViews(),
+      siteRequest: (request) => this.siteRequest(request),
+      executorFactory: (execution) => new FormExecutorClient(execution, model.url, this.jarTokenValue),
+      confirmAction: (form, action, submitter) => this.confirmFormAction(form, action, submitter),
+    });
   }
 
   private showRoom(index: number, arrive: 'entry' | 'far'): void {
@@ -1121,6 +1742,9 @@ export class App {
   }
 
   private clearRoom(): void {
+    // A room change takes the focused field's place with it; the building (and decisions panel) stays.
+    this.leaveFormEditing();
+    this.refreshDevelopmentPanel();
     if (this.room) {
       this.scene.remove(this.room.group);
       this.room.dispose();
@@ -1130,6 +1754,7 @@ export class App {
   }
 
   private showWorld(pose?: Pose): void {
+    this.teardownBuilding();
     this.clearRoom();
     this.building = null;
     this.world.group.visible = true;
@@ -1302,8 +1927,39 @@ export class App {
     if (fraction !== null) this.setSpeed(speedAt(fraction));
   }
 
-  private pressHudButton(id: HudButtonId): boolean {
+
+  /**
+   * Development mode's two HUD buttons. These are not a Settings page: the ray/mouse hits real HUD controls.
+   * The panel is a DOM overlay, so desktop gets it directly and WebXR only when the session granted one.
+   */
+  private toggleDevelopmentPanel(kind: DevelopmentPanelKind): boolean {
+    if (!config().development.enabled || !isDevelopmentHudButton(kind)) return false;
+    if (!domOverlayUsable(this.renderer.xr.isPresenting, this.domOverlayState)) {
+      // Do not pretend a panel is visible in the headset; the painted scene cannot show DOM.
+      this.hud.flash('Development panels need a WebXR DOM overlay, which this session does not support. Use a desktop browser, or a headset browser with DOM overlay.', 7000);
+      return false;
+    }
+    // A development button is a non-text action; leave any field before opening over it.
+    this.leaveFormEditing(true);
+    this.releaseEverything();
+    if (this.pointerLocked()) document.exitPointerLock();
+    const next = this.hudOverlay.toggleDevelopmentPanel(kind);
+    if (next === 'originalPage') {
+      this.hudOverlay.setOriginalPage(originalPageView(this.developmentBuilding()));
+      this.hudOverlay.refreshFrameFit();
+      this.hud.flash('Original page shown in the development panel', 2500);
+    } else if (next === 'decisions') {
+      this.refreshDevelopmentPanel();
+      this.hud.flash('Rendering decisions shown in the development panel', 2500);
+    } else {
+      this.hud.flash('Development panel closed', 1800);
+    }
+    return false;
+  }
+
+  private pressHudButton(id: HudControlId): boolean {
     if (!this.hud.isEnabled(id)) return false;
+    if (isDevelopmentHudButton(id)) return this.toggleDevelopmentPanel(id);
     const def = HUD_BUTTONS.find((button) => button.id === id);
     if (def?.hold) {
       this.heldButtons.add(id);
@@ -1321,7 +1977,7 @@ export class App {
     return false;
   }
 
-  private releaseHudButton(id: HudButtonId): void {
+  private releaseHudButton(id: HudControlId): void {
     this.heldButtons.delete(id);
     this.hud.setPressed(id, false);
   }
@@ -1350,11 +2006,16 @@ export class App {
     this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
   }
 
-  private hudButtonAtPointer(): HudButtonId | null {
+  private hudButtonAtPointer(): HudControlId | null {
     if (!this.pointer || this.pointerLocked()) return null;
     this.raycaster.setFromCamera(this.pointer, this.camera);
     this.raycaster.far = HUD_REACH;
     return this.hud.buttonAt(this.raycaster);
+  }
+
+  /** The full action behind a HUD control, standard or development. */
+  private hudButtonLabel(id: HudControlId): string | undefined {
+    return HUD_BUTTONS.find((b) => b.id === id)?.label ?? DEVELOPMENT_HUD_BUTTONS.find((b) => b.id === id)?.label;
   }
 
   /** Whether the mouse is on the slider. Leaves the raycaster aimed along the mouse. */
@@ -1378,6 +2039,7 @@ export class App {
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       if (!this.renderer.xr.isPresenting) this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
+      this.hudOverlay.refreshFrameFit();
       this.placeBrand();
     });
     window.addEventListener('keydown', (event) => {
@@ -1392,7 +2054,7 @@ export class App {
         if (event.code === 'Escape') overlay.close();
         return;
       }
-      if (this.typingSearch) return;
+      if (this.typingSearch || this.typingForm) return;
       if (event.key === '?' && !this.renderer.xr.isPresenting) {
         this.releaseEverything();
         // A captured mouse would go on looking and clicking behind it.
@@ -1510,7 +2172,10 @@ export class App {
   // --- VR -------------------------------------------------------------------------------
 
   private bindXr(): void {
-    document.body.appendChild(VRButton.createButton(this.renderer));
+    // DOM Overlay is optional: VR must still open on headsets without it. It only carries the
+    // HUD keyboard and, in development mode, the two panels; the painted podium keys remain the fallback.
+    const button = VRButton.createButton(this.renderer, vrSessionInit(this.hudOverlay.root));
+    document.body.appendChild(button);
     for (const i of [0, 1]) {
       const controller = this.renderer.xr.getController(i);
       this.rig.add(controller);
@@ -1552,6 +2217,14 @@ export class App {
       this.xrControllers.push(controller);
     }
     this.renderer.xr.addEventListener('sessionstart', () => {
+      const session = this.renderer.xr.getSession();
+      this.domOverlayState = session?.domOverlayState?.type ?? null;
+      if (!this.domOverlayState) {
+        // Painted keys still work, but DOM panels/keyboard cannot appear. Say so once, not every frame.
+        this.hud.flash(config().development.enabled
+          ? 'This headset session has no DOM overlay: podium typing keys work, but the development panels cannot be shown.'
+          : 'This headset session has no DOM overlay: use the podium typing keys.', 6000);
+      }
       // It's on the page, which can't be seen from inside the headset.
       this.splash.close();
       this.hud.setImmersive();
@@ -1561,6 +2234,9 @@ export class App {
       document.getElementById('help')?.setAttribute('hidden', '');
     });
     this.renderer.xr.addEventListener('sessionend', () => {
+      this.domOverlayState = null;
+      // No hidden desktop field exists for a headset-edited control; end that editing rather than leave a dead HUD keyboard.
+      this.leaveFormEditing(true);
       this.releaseAllHudButtons();
       // A trigger held as the session ended never reports its release, and would otherwise swallow
       // the next press in another session, or keep dragging the slider.
@@ -1691,7 +2367,7 @@ export class App {
 
   private updateHover(): void {
     let hit: RayHit | null = null;
-    let button: HudButtonId | null = null;
+    let button: HudControlId | null = null;
     let onSlider = false;
     let crumb: ReturnType<Hud['crumbAt']> = null;
     if (this.renderer.xr.isPresenting) {
@@ -1712,7 +2388,7 @@ export class App {
       const canvas = this.renderer.domElement;
       canvas.style.cursor = this.dragging ? 'grabbing' : button || hit || onSlider || crumb ? 'pointer' : 'grab';
       // The ring only means something while it, not the mouse, is doing the aiming.
-      this.hud.reticle.visible = !this.pointer || this.pointerLocked();
+      this.hud.reticle.visible = !this.reticleHidden && (!this.pointer || this.pointerLocked());
     }
     this.hud.setHoveredButton(button);
     if (hit?.interactable !== this.hovered?.interactable) {
@@ -1720,7 +2396,7 @@ export class App {
       hit?.interactable.door?.setHighlight(true);
     }
     this.hovered = hit;
-    const buttonLabel = button && HUD_BUTTONS.find((b) => b.id === button)?.label;
+    const buttonLabel = button ? this.hudButtonLabel(button) : undefined;
     this.hud.setStatus(crumb ? `Back to ${crumb.label}` : onSlider ? `Movement speed: ${this.speed}×` : (buttonLabel ?? hit?.resolved.label ?? ''));
   }
 
@@ -1802,6 +2478,60 @@ export class App {
 
   // --- Debug surface for end-to-end tests, enabled with ?debug --------------------------
 
+  /** Aims the centre ray at a form control on the current room's wall, through the live page layout. */
+  private aimAtFormControl(formId: string, controlId: string, optionIndex?: number): boolean {
+    const plan = this.roomPlan; if (!plan) return false;
+    const posters = [...plan.posters, { page: plan.sign.page, x: plan.sign.x, y: plan.sign.y, z: plan.sign.z, rotationY: plan.sign.rotationY }];
+    for (const poster of posters) {
+      const spots = poster.page.formHotspots ?? [];
+      const spot = spots.find((s) => s.formId === formId && s.controlId === controlId && (optionIndex === undefined || s.optionIndex === optionIndex));
+      if (!spot) continue;
+      return this.aimAtPagePoint(plan, poster, spot.x + spot.width / 2, spot.y + spot.height / 2);
+    }
+    return false;
+  }
+
+  /** Aims the ray at a pixel on a poster or podium in the current room. */
+  private aimAtPagePoint(plan: RoomPlan, poster: { page: PosterPage; x: number; y: number; z: number; rotationY: number }, px: number, py: number): boolean {
+    const u = px / poster.page.pxWidth;
+    const v = 1 - py / poster.page.pxHeight;
+    // A podium face is on a lectern tilted back toward the reader; posters are vertical. Aim at the
+    // actual face, or a tall form can put a control metres away from where the test ray thinks it is.
+    const podium = poster.page === plan.sign.page;
+    const tilt = podium ? new THREE.Euler(-0.75, 0, 0) : new THREE.Euler();
+    const round = new THREE.Euler(0, poster.rotationY, 0);
+    const local = new THREE.Vector3((u - 0.5) * poster.page.widthM, (v - 0.5) * poster.page.heightM, podium ? 0 : 0.05).applyEuler(tilt);
+    const face = podium ? new THREE.Vector3(0, poster.y, 0.04).applyEuler(round).add(new THREE.Vector3(poster.x, 0, poster.z)) : new THREE.Vector3(poster.x, poster.y, poster.z);
+    const target = local.clone().applyEuler(round).add(face);
+    const normal = new THREE.Vector3(0, 0, 1).applyEuler(tilt).applyEuler(round);
+    const distance = Math.min(2.6, Math.max(1.6, poster.page.widthM * 1.15));
+    const stand = face.clone().addScaledVector(normal, distance);
+    this.rig.position.x = Math.max(-plan.width / 2 + 0.45, Math.min(plan.width / 2 - 0.45, stand.x));
+    this.rig.position.z = Math.max(-plan.length / 2 + 0.45, Math.min(plan.length / 2 - 0.45, stand.z));
+    this.settleHeight();
+    const eye = new THREE.Vector3(this.rig.position.x, this.rig.position.y + EYE_HEIGHT, this.rig.position.z);
+    const direction = target.sub(eye).normalize();
+    this.yaw = Math.atan2(-direction.x, -direction.z);
+    this.pitch = Math.asin(THREE.MathUtils.clamp(direction.y, -1, 1));
+    this.pointer = null;
+    this.applyOrientation();
+    return true;
+  }
+
+  /** Aims the centre ray at a key on an armed form podium's typing layer. */
+  private aimAtFormKey(formId: string, key: string): boolean {
+    const plan = this.roomPlan; const form = this.forms?.getForm(formId); const control = plan && form?.runtime?.focus ? form.controls.find((c) => c.id === form.runtime?.focus) : undefined;
+    if (!plan || !form?.runtime?.keyboard || !control) return false;
+    const posters = [...plan.posters, { page: plan.sign.page, x: plan.sign.x, y: plan.sign.y, z: plan.sign.z, rotationY: plan.sign.rotationY }];
+    for (const poster of posters) {
+      if (!poster.page.forms?.some((f) => f.id === formId)) continue;
+      const hit = formKeyboardKeys(poster.page, form.runtime.keyboardLayer ?? 'letters', control.tag === 'textarea').find((rect) => rect.key === key);
+      if (!hit) return false;
+      return this.aimAtPagePoint(plan, poster, hit.x + hit.width / 2, hit.y + hit.height / 2);
+    }
+    return false;
+  }
+
   debugApi() {
     this.shootingStars = false;
     this.skyTurns = false;
@@ -1855,6 +2585,14 @@ export class App {
         environment: this.environmentName,
         crumbs: this.hud.crumbLabels,
         heldKeys: [...this.keys.held],
+        forms: this.forms ? [...this.forms.forms.values()].map((form) => ({
+          id: form.id, label: form.label, action: form.action, method: form.method,
+          controls: form.controls.map((c) => {
+            const state = form.runtime?.controls[c.id];
+            return { id: c.id, tag: c.tag, type: c.type, name: c.name, label: c.label, buttonType: c.buttonType, required: c.required, readOnly: c.readOnly, value: c.type === 'hidden' ? undefined : state?.value ?? c.value, checked: state?.checked ?? c.checked, disabled: state?.disabled ?? c.disabled, visible: c.visible, options: c.options?.map((o) => ({ value: o.value, label: o.label, selected: Array.isArray(state?.value) ? state.value.includes(o.value) : o.selected, disabled: o.disabled })) };
+          }),
+          runtime: form.runtime ? { focus: form.runtime.focus, caret: form.runtime.caret, keyboard: form.runtime.keyboard, keyboardLayer: form.runtime.keyboardLayer, errors: { ...form.runtime.errors }, status: form.runtime.status, message: form.runtime.message } : undefined,
+        })) : [],
         search: {
           typing: this.typingSearch,
           text: this.searchInput.value,
@@ -1870,9 +2608,37 @@ export class App {
         hovered: this.hovered?.resolved.label ?? null,
         pitch: this.pitch,
         compass: { heading: this.hud.heading, label: this.hud.headingLabel, cardRotation: this.hud.cardRotation },
-        hud: Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])),
+        hud: {
+          ...Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])),
+          ...(config().development.enabled ? Object.fromEntries(DEVELOPMENT_HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])) : {}),
+        },
         hudHidden: this.hud.collapsed,
-        hudShown: Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])),
+        hudShown: {
+          ...Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])),
+          ...(config().development.enabled ? Object.fromEntries(DEVELOPMENT_HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])) : {}),
+        },
+        hudKeyboard: (() => {
+          const field = this.hudKeyboardField();
+          const model = field ? hudKeyboardModel(field.form.label, field.control, field.state, field.caret, field.layer) : null;
+          return {
+            visible: this.hudOverlay.keyboardVisible,
+            formId: field?.form.id ?? null,
+            controlId: field?.control.id ?? null,
+            value: model?.value ?? null,
+            caret: model?.caret ?? null,
+            layer: model?.layer ?? null,
+            fieldLabel: model?.fieldLabel ?? null,
+            hint: model?.hint ?? null,
+            keys: model ? [...model.characters.flat().map((k) => k.action), ...model.controls.map((k) => k.action)] : [],
+          };
+        })(),
+        development: {
+          enabled: config().development.enabled,
+          panel: this.hudOverlay.developmentPanel,
+          transparency: this.hudOverlay.transparency,
+          domOverlay: this.domOverlayState,
+          focusedElement: document.activeElement?.id ?? null,
+        },
         cursor: this.renderer.domElement.style.cursor,
         huts: this.world.huts.map((hut, i) => ({
           title: this.hutTitles[i],
@@ -1902,6 +2668,8 @@ export class App {
             pxWidth: p.page.pxWidth,
             pxHeight: p.page.pxHeight,
             hotspots: p.page.hotspots,
+            formHotspots: p.page.formHotspots ?? [],
+            forms: (p.page.forms ?? []).map((f) => f.id),
             text: p.page.items.flatMap((i) => (i.type === 'text' ? [i.text] : [])).join(' '),
             fonts: [...new Set(p.page.items.flatMap((i) => (i.type === 'text' ? [i.font] : [])))],
             images: p.page.items.flatMap((i) => (i.type === 'image' ? [i.src] : [])),
@@ -1912,6 +2680,7 @@ export class App {
         },
         rooms: this.building?.plan.rooms.length ?? 0,
         site: this.building && {
+          url: this.building.url,
           title: this.building.model.title,
           palette: this.building.model.palette,
           logo: this.building.model.logo ?? null,
@@ -1919,6 +2688,46 @@ export class App {
           blocks: this.building.model.blocks.map((b) => b.kind),
         },
       }),
+      /**
+       * Test/debug seam for the optional source document Stream A will add to SiteModel. Fills it on the
+       * cabin actually loaded, then refreshes an open Original panel if any. Does not fetch, execute or sanitize anything.
+       */
+      setDevelopmentSource: (srcdoc: string, finalUrl = '') => {
+        const building = this.building; if (!building) return false;
+        (building.model as SiteModel & { source?: { srcdoc: string; finalUrl: string } }).source = { srcdoc, finalUrl };
+        if (this.hudOverlay.developmentPanel === 'originalPage') this.hudOverlay.setOriginalPage(originalPageView(this.developmentBuilding()));
+        return true;
+      },
+      clearDevelopmentSource: () => {
+        const building = this.building; if (!building) return false;
+        delete (building.model as SiteModel & { source?: unknown }).source;
+        if (this.hudOverlay.developmentPanel === 'originalPage') this.hudOverlay.setOriginalPage(originalPageView(this.developmentBuilding()));
+        return true;
+      },
+      /**
+       * Test seam for the headset ray path: builds a ray from the player's eye to the real HUD control,
+       * resolves it through Hud.buttonAt, then presses it exactly as a controller selection would.
+       */
+      activateHudButtonRay: (id: HudControlId): boolean => {
+        if (!this.hud.hasButton(id)) return false;
+        this.camera.updateMatrixWorld(true);
+        const origin = this.camera.getWorldPosition(new THREE.Vector3());
+        const target = this.hud.buttonMesh(id).getWorldPosition(new THREE.Vector3());
+        const direction = target.sub(origin).normalize();
+        const raycaster = new THREE.Raycaster(origin, direction, 0, HUD_REACH);
+        const hit = this.hud.buttonAt(raycaster);
+        if (hit !== id) return false;
+        this.pressHudButton(hit);
+        return true;
+      },
+      /** Test/debug seam for the optional diagnostics Stream A will add to BuildingPlan. */
+      setDevelopmentDiagnostics: (diagnostics: { id: string; kind: string; subject: string; action: string; reason: string }[] | null) => {
+        const building = this.building; if (!building) return false;
+        if (diagnostics === null) delete (building.plan as BuildingPlan & { intelligence?: unknown }).intelligence;
+        else (building.plan as BuildingPlan & { intelligence?: { diagnostics: typeof diagnostics } }).intelligence = { diagnostics };
+        this.refreshDevelopmentPanel();
+        return true;
+      },
       /** Stands the player at a point and aims at a target, then real raycasting takes over. */
       aim: (x: number, z: number, target: [number, number, number]) => {
         this.rig.position.x = x;
@@ -1980,12 +2789,16 @@ export class App {
         return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };
       },
       /** Where a HUD button appears on screen, in CSS pixels, for clicking with the real mouse. */
-      hudPoint: (id: HudButtonId) => {
+      hudPoint: (id: HudControlId) => {
         this.camera.updateMatrixWorld(true);
         const point = this.hud.buttonMesh(id).getWorldPosition(new THREE.Vector3()).project(this.camera);
         const rect = this.renderer.domElement.getBoundingClientRect();
         return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };
       },
+      aimAtFormControl: (formId: string, controlId: string, optionIndex?: number) => this.aimAtFormControl(formId, controlId, optionIndex),
+      setReticleHidden: (hidden: boolean) => { this.reticleHidden = hidden; },
+      setHeadsetTextEntry: (presenting: boolean) => { this.headsetTextEntryOverride = presenting; },
+      aimAtFormKey: (formId: string, key: string) => this.aimAtFormKey(formId, key),
       activate: () => this.activate(),
       siteModel: (url: string) => this.sites.get(url),
       /** RGBA bytes of a region of the frame, in WebGL coordinates (y up). */

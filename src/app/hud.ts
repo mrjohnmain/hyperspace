@@ -90,6 +90,35 @@ export const HUD_BUTTONS: HudButtonDef[] = [
   { id: 'settings', label: 'Settings: landscape, friends and feeds (S)', hold: false, col: 2, row: 0, place: 'corner' },
 ];
 
+/**
+ * The development controls, kept out of the ordinary button list and settings: they appear only
+ * when `development.enabled` is set in config.json. Each opens a DOM panel in the HUD.
+ */
+export type DevelopmentHudButtonId = 'originalPage' | 'decisions';
+export type HudControlId = HudButtonId | DevelopmentHudButtonId;
+
+export interface DevelopmentHudButtonDef {
+  id: DevelopmentHudButtonId;
+  /** The full action, used by assistive/debug seams and the status line. */
+  label: string;
+  /** The word painted on the HUD button. */
+  text: string;
+}
+
+export const DEVELOPMENT_HUD_BUTTONS: readonly DevelopmentHudButtonDef[] = [
+  { id: 'originalPage', label: "Show the original page in the HUD (development)", text: 'Original' },
+  { id: 'decisions', label: 'Show the rendering decisions (development)', text: 'Decisions' },
+];
+
+/** The development buttons in force, if the config asks for them. */
+export function shownDevelopmentButtons(): readonly DevelopmentHudButtonDef[] {
+  return config().development?.enabled ? DEVELOPMENT_HUD_BUTTONS : [];
+}
+
+export function isDevelopmentHudButton(id: HudControlId): id is DevelopmentHudButtonId {
+  return id === 'originalPage' || id === 'decisions';
+}
+
 /** The buttons the settings ask for. */
 export function shownButtons(): HudButtonDef[] {
   const wanted = config().hud.buttons;
@@ -121,6 +150,8 @@ export function sliderPosition(speed: number): number {
 export interface HudLayout {
   compass: { x: number; y: number; radius: number };
   buttons: Record<HudButtonId, { x: number; y: number; size: number; width: number }>;
+  /** Development controls, below Places. Present only when development mode is on. */
+  development?: Record<DevelopmentHudButtonId, { x: number; y: number; size: number; width: number }>;
   slider: { x: number; y: number; width: number; height: number };
   /** Under the name in the top-left corner, up to the compass. */
   crumbs: { x: number; y: number; width: number; height: number };
@@ -135,10 +166,13 @@ export interface HudLayout {
  * words, the speed slider, and the settings in the corner below. Buttons left out, by the settings
  * or for now (`hidden`), close up the column.
  */
-export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: ReadonlySet<HudButtonId> = new Set(), room: HudRoom = {}): HudLayout {
+export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: ReadonlySet<HudControlId> = new Set(), room: HudRoom = {}): HudLayout {
   const brandRoom = room.brandRoom ?? 0;
+  // Development controls add two full-width rows. Include their space when giving way on small views.
+  const developmentButtons = shownDevelopmentButtons();
+  const columnButtons = COLUMN_IN_BUTTONS + (developmentButtons.length ? developmentButtons.length * 1.12 : 0);
   // Never smaller than can be hit or read, unless the column then wouldn't fit down the view.
-  const fits = (halfH * 2 - brandRoom) / COLUMN_IN_BUTTONS;
+  const fits = (halfH * 2 - brandRoom) / columnButtons;
   const size = Math.max(Math.min(halfH * 0.09, halfW * 0.07) * scale, Math.min(room.minSize ?? 0, fits));
   const gap = size * 0.12;
   const margin = size * 0.35;
@@ -167,6 +201,13 @@ export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: Reado
     buttons[def.id] = wide(cursor - size / 2);
     if (shown.has(def.id)) cursor -= size + gap;
   }
+  const development = developmentButtons.length
+    ? ({} as Record<DevelopmentHudButtonId, { x: number; y: number; size: number; width: number }>)
+    : undefined;
+  for (const def of developmentButtons) {
+    development![def.id] = wide(cursor - size / 2);
+    cursor -= size + gap;
+  }
   const sliderHeight = size * 0.8;
   const slider = { x: left + gridW / 2, y: cursor - gap - sliderHeight / 2, width: gridW, height: sliderHeight };
   cursor = slider.y - sliderHeight / 2 - gap * 2;
@@ -183,7 +224,7 @@ export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: Reado
   const crumbsHeight = Math.min(size * 0.6, (crumbsRoom * CRUMB_PX_H) / CRUMB_PX_W);
   const crumbsWidth = (crumbsHeight * CRUMB_PX_W) / CRUMB_PX_H;
   const crumbs = { x: crumbsLeft + crumbsWidth / 2, y: halfH * (1 - CRUMB_TOP_FRACTION) - crumbsHeight / 2, width: crumbsWidth, height: crumbsHeight };
-  return { compass, buttons, slider, crumbs, statusY: -halfH * 0.6, statusScale: Math.min(1, (halfW * 1.8) / STATUS_WIDTH) };
+  return { compass, buttons, ...(development ? { development } : {}), slider, crumbs, statusY: -halfH * 0.6, statusScale: Math.min(1, (halfW * 1.8) / STATUS_WIDTH) };
 }
 
 /** What's to be kept clear, in the HUD's units: room above the compass for the name, and the least a button may be. */
@@ -296,11 +337,18 @@ export function paintWordButton(ctx: Ctx, width: number, height: number, text: s
   ctx.strokeStyle = 'rgba(223, 230, 255, 0.55)';
   ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.font = `600 ${height * 0.42}px system-ui, sans-serif`;
+  // Word buttons vary in width only by the grid; shrink a long word rather than paint past its face.
+  let font = height * 0.42;
+  ctx.font = `600 ${font}px system-ui, sans-serif`;
+  const max = width - height * 0.3;
+  if (ctx.measureText(text).width > max) {
+    font = Math.max(height * 0.22, font * (max / ctx.measureText(text).width));
+    ctx.font = `600 ${font}px system-ui, sans-serif`;
+  }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#eef2ff';
-  ctx.fillText(text, width / 2, height / 2 + 2);
+  ctx.fillText(text, width / 2, height / 2 + 2, max);
 }
 
 /** Button faces are drawn as shapes, so they don't depend on what fonts exist. */
@@ -568,14 +616,14 @@ export class Hud {
   private readonly readoutTexture: THREE.CanvasTexture;
   private readoutText = '';
   private headingDegrees = 0;
-  private readonly buttons = new Map<HudButtonId, THREE.Mesh>();
-  private readonly disabled = new Set<HudButtonId>();
+  private readonly buttons = new Map<HudControlId, THREE.Mesh>();
+  private readonly disabled = new Set<HudControlId>();
   /** Left out for now, such as Places with nowhere else to go: out of sight, and the column closes up. */
-  private readonly hidden = new Set<HudButtonId>();
+  private readonly hidden = new Set<HudControlId>();
   /** How the layout was last worked out, to work it out again when a button comes or goes. */
-  private layoutFor: (hidden: ReadonlySet<HudButtonId>) => HudLayout = (hidden) => hudLayout(1, 1, 1, hidden);
-  private hovered: HudButtonId | null = null;
-  private readonly pressed = new Set<HudButtonId>();
+  private layoutFor: (hidden: ReadonlySet<HudControlId>) => HudLayout = (hidden) => hudLayout(1, 1, 1, hidden);
+  private hovered: HudControlId | null = null;
+  private readonly pressed = new Set<HudControlId>();
   private readonly slider: THREE.Mesh;
   private readonly sliderCtx: CanvasRenderingContext2D;
   private readonly sliderTexture: THREE.CanvasTexture;
@@ -633,22 +681,26 @@ export class Hud {
     this.controlGroup.add(this.readout);
     for (const part of [this.card, this.marker, this.readout]) part.visible = hud.compass;
 
-    for (const def of shownButtons()) {
-      const buttonCanvas = createCanvas(def.text ? BUTTON_PX * 3 : BUTTON_PX, BUTTON_PX);
-      if (def.text) paintWordButton(context2d(buttonCanvas), BUTTON_PX * 3, BUTTON_PX, def.text);
-      else paintButton(context2d(buttonCanvas), BUTTON_PX, def.id);
+    const addFace = (id: HudControlId, label: string | undefined, text: string | undefined, parent: THREE.Object3D): void => {
+      const buttonCanvas = createCanvas(text ? BUTTON_PX * 3 : BUTTON_PX, BUTTON_PX);
+      if (text) paintWordButton(context2d(buttonCanvas), BUTTON_PX * 3, BUTTON_PX, text);
+      else paintButton(context2d(buttonCanvas), BUTTON_PX, id as HudButtonId);
       const material = hudMaterial(canvasTexture(buttonCanvas, 1));
       material.opacity = NORMAL_OPACITY;
       const mesh = new THREE.Mesh(square(), material);
-      mesh.name = `hud-${def.id}`;
+      mesh.name = `hud-${id}`;
+      if (label) mesh.userData.label = label;
       mesh.renderOrder = 1001;
-      this.buttons.set(def.id, mesh);
+      this.buttons.set(id, mesh);
+      parent.add(mesh);
+    };
+    for (const def of shownButtons()) {
       // The way back stays out while the rest is put away, and only then.
-      if (def.id === 'restore') {
-        mesh.visible = false;
-        camera.add(mesh);
-      } else this.controlGroup.add(mesh);
+      const restore = def.id === 'restore';
+      addFace(def.id, def.label, def.text, restore ? camera : this.controlGroup);
+      if (restore) this.buttons.get(def.id)!.visible = false;
     }
+    for (const def of shownDevelopmentButtons()) addFace(def.id, def.label, def.text, this.controlGroup);
     const sliderCanvas = createCanvas(SLIDER_PX_W, SLIDER_PX_H);
     this.sliderCtx = context2d(sliderCanvas);
     this.sliderTexture = canvasTexture(sliderCanvas, 1);
@@ -704,7 +756,8 @@ export class Hud {
       mesh.scale.setScalar(scale);
     }
     for (const [id, mesh] of this.buttons) {
-      const place = buttons[id];
+      const place = isDevelopmentHudButton(id) ? layout.development?.[id] : buttons[id as HudButtonId];
+      if (!place) continue;
       mesh.position.set(place.x, place.y, -DISTANCE);
       mesh.scale.set(place.width, place.size, 1);
     }
@@ -745,7 +798,7 @@ export class Hud {
   }
 
   /** The HUD button this ray is on, disabled or not (a disabled one still absorbs the click). */
-  buttonAt(raycaster: THREE.Raycaster): HudButtonId | null {
+  buttonAt(raycaster: THREE.Raycaster): HudControlId | null {
     // While they slide away they can no longer be pressed; the arrow can as soon as it's there.
     const shown = [...this.buttons.values()].filter((mesh) => mesh.visible && (mesh.parent !== this.controlGroup || !this.collapsedValue));
     const hit = raycaster.intersectObjects(shown, false)[0];
@@ -824,17 +877,17 @@ export class Hud {
   }
 
   /** Whether the settings put this button on the HUD. */
-  hasButton(id: HudButtonId): boolean {
+  hasButton(id: HudControlId): boolean {
     return this.buttons.has(id);
   }
 
-  buttonMesh(id: HudButtonId): THREE.Mesh {
+  buttonMesh(id: HudControlId): THREE.Mesh {
     const mesh = this.buttons.get(id);
     if (!mesh) throw new Error(`The ${id} button is turned off in the settings`);
     return mesh;
   }
 
-  isShown(id: HudButtonId): boolean {
+  isShown(id: HudControlId): boolean {
     const mesh = this.buttons.get(id);
     if (!mesh || this.hidden.has(id)) return false;
     return id === 'restore' ? mesh.visible : !this.collapsedValue;
@@ -866,18 +919,18 @@ export class Hud {
     this.applyLayout(this.layoutFor(this.hidden));
   }
 
-  isEnabled(id: HudButtonId): boolean {
+  isEnabled(id: HudControlId): boolean {
     return !this.disabled.has(id);
   }
 
-  setEnabled(id: HudButtonId, enabled: boolean): void {
+  setEnabled(id: HudControlId, enabled: boolean): void {
     if (enabled === this.isEnabled(id)) return;
     if (enabled) this.disabled.delete(id);
     else this.disabled.add(id);
     this.refreshButton(id);
   }
 
-  setHoveredButton(id: HudButtonId | null): void {
+  setHoveredButton(id: HudControlId | null): void {
     if (id === this.hovered) return;
     const previous = this.hovered;
     this.hovered = id;
@@ -885,13 +938,13 @@ export class Hud {
     if (id) this.refreshButton(id);
   }
 
-  setPressed(id: HudButtonId, pressed: boolean): void {
+  setPressed(id: HudControlId, pressed: boolean): void {
     if (pressed) this.pressed.add(id);
     else this.pressed.delete(id);
     this.refreshButton(id);
   }
 
-  private refreshButton(id: HudButtonId): void {
+  private refreshButton(id: HudControlId): void {
     const mesh = this.buttons.get(id);
     if (!mesh) return;
     const material = mesh.material as THREE.MeshBasicMaterial;

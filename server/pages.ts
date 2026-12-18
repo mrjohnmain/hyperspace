@@ -20,7 +20,8 @@ export const PAGE_DIRECTORIES = ['/app', '/about', '/contact', '/privacy', '/ter
  */
 export const APP_CSP =
   "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; " +
-  "font-src 'self' data:; script-src 'self'; connect-src 'self'; frame-src 'self' about:; object-src 'none'";
+  "font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; " +
+  "connect-src 'self'; frame-src 'self' about:; object-src 'none'";
 
 /**
  * The plain pages' policy: their own stylesheets, scripts, pictures and fonts (from /site/ and

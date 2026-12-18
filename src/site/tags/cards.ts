@@ -138,6 +138,9 @@ function readCard(el: Element, page: ExtractionContext): Card | null {
     const linkChars = anchors.reduce((sum, a) => sum + textLines(a, page).join(' ').length, 0);
     if (lines.length > MAX_PLAIN_LINES || linkChars < chars * LINK_SHARE) return null;
   }
+  const semantics = anchors.map((anchor) => page.linkSemantics?.(anchor) ?? {});
+  const group = semantics.find((sem) => sem.group)?.group;
+  const current = semantics.some((sem) => sem.current);
   const headingLines = heading ? textLines(heading, page) : [];
   const words = [anchors[0].getAttribute('aria-label'), anchors[0].getAttribute('title'), el.querySelector('img')?.getAttribute('alt')]
     .map((word) => squash(word ?? ''))
@@ -149,7 +152,7 @@ function readCard(el: Element, page: ExtractionContext): Card | null {
   // A card with more to say than a hatch shows is content, not a way on.
   if (description.length > MAX_DESCRIPTION) return null;
   return {
-    card: { href, label, ...(description ? { description } : {}), ...(imageSrc ? { imageSrc } : {}) },
+    card: { href, label, ...(description ? { description } : {}), ...(imageSrc ? { imageSrc } : {}), ...(group ? { group } : {}), ...(current ? { current: true } : {}) },
     signature: signatureOf(el, !!imageSrc, heading),
   };
 }
@@ -218,7 +221,7 @@ export function readCardGrids(el: Element, ctx: WalkContext, page: ExtractionCon
     if (i !== board.from) return;
     const seen = new Set<string>();
     const items = board.cards.map((c) => c.card).filter((card) => !seen.has(card.href) && !!seen.add(card.href));
-    for (const item of items) page.registerLink(item.href, item.label, role, item.imageSrc);
+    for (const item of items) page.registerLink(item.href, item.label, role, item.imageSrc, undefined, item.group, item.current);
     const block: LinkGridBlock = { kind: 'links', items };
     page.emit(block);
   });

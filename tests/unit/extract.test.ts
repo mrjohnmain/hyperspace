@@ -626,9 +626,15 @@ describe('site style', () => {
 });
 
 describe('forms', () => {
-  it('leaves forms out entirely: fields, buttons, text and links', () => {
-    const m = extract(body('<p>Before</p><form><h3>Sign up</h3><label>Email</label><input><button>Go</button><p>Fine print</p><a href="/in-form">Link</a></form><p>After</p>'));
-    expect((m.blocks as ParagraphBlock[]).map(text)).toEqual(['Before', 'After']);
+  it('reads an ordinary form as one form block, not poster words or links', () => {
+    const m = extract(body('<p>Before</p><form action="/join" method="post"><h3>Sign up</h3><label for="email">Email</label><input id="email" name="email" type="email" required><button>Go</button><p>Fine print</p><a href="/in-form">Link</a></form><p>After</p>'));
+    expect((m.blocks as ParagraphBlock[]).filter((b) => b.kind === 'paragraph').map(text)).toEqual(['Before', 'After']);
+    const form = of(m, 'form')[0];
+    expect(form).toMatchObject({ action: 'https://site.test/join', method: 'post', label: 'Go' });
+    expect(form.controls).toMatchObject([
+      { tag: 'input', type: 'email', name: 'email', label: 'Email', required: true },
+      { tag: 'button', buttonType: 'submit', label: 'Go' },
+    ]);
     expect(m.links).toEqual([]);
   });
   it('leaves search areas out, form or not', () => {
@@ -641,7 +647,7 @@ describe('forms', () => {
   });
   it('reads through a form wrapping the whole page, as some frameworks do', () => {
     const m = extract(body('<form><nav><a href="/a">A</a></nav><main><h1>Title</h1><p>Words</p><input></main></form>'));
-    expect(m.blocks.map((b) => b.kind)).toEqual(['heading', 'paragraph']);
+    expect(m.blocks.map((b) => b.kind)).toEqual(['form', 'heading', 'paragraph']);
     expect(m.links[0].role).toBe('nav');
   });
 });

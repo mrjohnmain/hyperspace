@@ -4,6 +4,9 @@
  */
 import { flattenCss, parseFontFaces, rewriteCssUrls, type RawFontFace, type TextFetcher } from './css';
 import { proxied } from './proxyUrl';
+import type { ExecutionElement, ExecutionHandler, ExecutionScript, SiteExecution } from './model';
+import { controlKey, fieldsetKey, formKey } from './keys';
+import { detectFormInlineBehaviour, encodeFormInlineBehaviour, stripFormBehaviourAnnotations, FORM_BEHAVIOUR_ATTRIBUTE } from './formBehaviour';
 
 export interface IconCandidate {
   src: string;
@@ -24,6 +27,96 @@ export interface PreparedDocument {
   meta: PageMeta;
   baseUrl: string;
   faces: RawFontFace[];
+  /** Inert page code, kept as data for the isolated form-behaviour executor. */
+  execution: SiteExecution;
+}
+
+const MAX_EXECUTION_ELEMENTS = 4000;
+const MAX_EXECUTION_TEXT = 1000;
+const MAX_EXECUTION_ATTR = 2048;
+const MAX_EXECUTION_SCRIPTS = 48;
+const MAX_EXECUTION_SCRIPT_CHARS = 131072;
+const MAX_EXECUTION_TOTAL_CHARS = 524288;
+const MAX_EXECUTION_HANDLERS = 400;
+const MAX_EXECUTION_HANDLER_CHARS = 16384;
+
+const inInertContent = (el: Element): boolean => !!el.closest('noscript, template');
+
+/** Captures scripts before they are removed. Never executes or inserts them. */
+function captureScripts(doc: Document, baseUrl: string): Pick<SiteExecution, 'scripts' | 'truncated'> {
+  let truncated = false;
+  const scripts: ExecutionScript[] = [];
+  let total = 0;
+  doc.querySelectorAll('script').forEach((script, index) => {
+    if (inInertContent(script) || scripts.length >= MAX_EXECUTION_SCRIPTS) {
+      if (!inInertContent(script)) truncated = true;
+      return;
+    }
+    const type = script.getAttribute('type')?.trim().toLowerCase() || undefined;
+    // Data blocks are not code; doing anything with them would change what a page means.
+    if (type && !['module', 'text/javascript', 'application/javascript', 'application/ecmascript', 'text/ecmascript'].includes(type)) return;
+    const srcAttr = script.getAttribute('src');
+    const src = absolute(srcAttr, baseUrl) ?? undefined;
+    let code = script.textContent ?? '';
+    if (code.length > MAX_EXECUTION_SCRIPT_CHARS || total + code.length > MAX_EXECUTION_TOTAL_CHARS) {
+      code = '';
+      truncated = true;
+    }
+    total += code.length;
+    if (!src && !code.trim()) return;
+    scripts.push({ id: `s${index + 1}`, ...(src ? { src } : {}), ...(code ? { code } : {}), ...(type ? { type } : {}) });
+  });
+  return { scripts, ...(truncated ? { truncated: true } : {}) };
+}
+
+/**
+ * The inert interpreter snapshot: elements with keys matching the form model, plus inline handlers
+ * removed here after being captured. No handler or script ever reaches the layout document.
+ */
+function executionSnapshot(doc: Document): { elements: ExecutionElement[]; handlers: ExecutionHandler[]; truncated: boolean } {
+  const elements: ExecutionElement[] = [];
+  const handlers: ExecutionHandler[] = [];
+  let truncated = false;
+  const seen = new Set<Element>();
+  const keyFor = (el: Element): string => {
+    if (el.tagName === 'FORM') return formKey(el);
+    if (el.tagName === 'FIELDSET') return fieldsetKey(el);
+    if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(el.tagName)) return controlKey(el);
+    return `x${elements.length + 1}`;
+  };
+  const walk = (el: Element, parent?: string): void => {
+    if (elements.length >= MAX_EXECUTION_ELEMENTS) {
+      truncated = true;
+      return;
+    }
+    const key = keyFor(el);
+    for (const attr of Array.from(el.attributes)) {
+      const event = attr.name.toLowerCase().startsWith('on') ? attr.name.toLowerCase().slice(2) : '';
+      if (!event) continue;
+      if (handlers.length >= MAX_EXECUTION_HANDLERS || attr.value.length > MAX_EXECUTION_HANDLER_CHARS) {
+        truncated = true;
+      } else if (!inInertContent(el)) {
+        handlers.push({ key, event, code: attr.value });
+      }
+      el.removeAttribute(attr.name);
+    }
+    const attributes: Record<string, string> = {};
+    for (const attr of Array.from(el.attributes)) {
+      const value = attr.value.length > MAX_EXECUTION_ATTR ? attr.value.slice(0, MAX_EXECUTION_ATTR) : attr.value;
+      if (value !== attr.value) truncated = true;
+      attributes[attr.name] = value;
+    }
+    const ownText = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent ?? '').join(' ').replace(/\s+/g, ' ').trim().slice(0, MAX_EXECUTION_TEXT);
+    elements.push({ key, tag: el.tagName.toLowerCase(), ...(parent ? { parent } : {}), attributes, text: ownText });
+    for (const child of Array.from(el.children)) walk(child, key);
+  };
+  if (doc.body) walk(doc.body);
+  // Handlers on elements outside body cannot run as form behaviour, but still must not reach layout.
+  doc.querySelectorAll('*').forEach((el) => {
+    if (seen.has(el)) return;
+    for (const attr of Array.from(el.attributes)) if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
+  });
+  return { elements, handlers, truncated };
 }
 
 const REMOVED =
@@ -134,8 +227,10 @@ export function readMeta(doc: Document, base: string): PageMeta {
 /** Prepares `html` from `pageUrl`. `fetchText` fetches a remote stylesheet by its absolute URL. */
 export async function prepareDocument(html: string, pageUrl: string, fetchText: TextFetcher): Promise<PreparedDocument> {
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  stripFormBehaviourAnnotations(doc);
   const baseUrl = absolute(doc.querySelector('base[href]')?.getAttribute('href'), pageUrl) ?? pageUrl;
   const meta = readMeta(doc, baseUrl);
+  const captured = captureScripts(doc, baseUrl);
 
   doc.querySelectorAll(REMOVED).forEach((el) => el.remove());
 
@@ -147,12 +242,6 @@ export async function prepareDocument(html: string, pageUrl: string, fetchText: 
     el.replaceWith(...nodes.map((n) => doc.importNode(n, true)));
   });
   doc.querySelectorAll(REMOVED).forEach((el) => el.remove());
-
-  doc.querySelectorAll('*').forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      if (attr.name.toLowerCase().startsWith('on')) el.removeAttribute(attr.name);
-    }
-  });
 
   doc.querySelectorAll('[style]').forEach((el) => {
     el.setAttribute('style', rewriteCssUrls(el.getAttribute('style') ?? '', baseUrl, proxied));
@@ -231,5 +320,16 @@ export async function prepareDocument(html: string, pageUrl: string, fetchText: 
   csp.setAttribute('content', iframeCsp(appOrigin()));
   doc.head.prepend(csp);
 
-  return { srcdoc: `<!doctype html>${doc.documentElement.outerHTML}`, meta, baseUrl, faces };
+  const detectedFormBehaviour = detectFormInlineBehaviour(doc);
+  const snap = executionSnapshot(doc);
+  const execution: SiteExecution = {
+    elements: snap.elements,
+    scripts: captured.scripts,
+    handlers: snap.handlers,
+    ...(captured.truncated || snap.truncated ? { truncated: true } : {}),
+  };
+  if (execution.truncated) {
+    for (const [form, handlers] of detectedFormBehaviour) form.setAttribute(FORM_BEHAVIOUR_ATTRIBUTE, encodeFormInlineBehaviour(handlers));
+  }
+  return { srcdoc: `<!doctype html>${doc.documentElement.outerHTML}`, meta, baseUrl, faces, execution };
 }

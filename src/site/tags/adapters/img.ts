@@ -40,7 +40,11 @@ export default defineTag({
     const href = ctx.href;
     // By its size on the page, as adverts are sold, whatever shape the image itself is.
     if (looksLikeBannerAd(widthPx, r?.height || attr.height || heightPx, href, page.pageUrl)) return;
-    if (href) page.registerLink(href, img.getAttribute('alt') ?? '', ctx.inNav || (ctx.inHeader && page.headerIsNav) ? 'nav' : 'standalone', src);
+    if (href) {
+      const anchor = el.closest('a[href]');
+      const semantics = anchor ? page.linkSemantics?.(anchor) ?? {} : {};
+      page.registerLink(href, img.getAttribute('alt') ?? '', ctx.inNav || (ctx.inHeader && page.headerIsNav) ? 'nav' : 'standalone', src, undefined, semantics.group, semantics.current);
+    }
     if (ctx.inNav) return;
     const radiusPx = parseFloat(css.borderTopLeftRadius);
     const said = hoverText(img);

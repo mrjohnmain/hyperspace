@@ -9,7 +9,8 @@ import { defaultDecorRegistry, type DecorRegistry } from './decor/registry';
 import { assembleModel } from './lowPoly';
 import { createHatch } from './hatch';
 import { PX_PER_M } from '../layout/scale';
-import { hitTestPage, type PosterPage } from '../layout/poster';
+import { hitTestFormPage, hitTestPage, type PosterPage } from '../layout/poster';
+import { focusedFormKeyboard, hitTestFormKeyboard } from '../layout/formKeyboard';
 import type { PlacedDoor, RoomPlan } from '../layout/rooms';
 import { blend } from '../site/color';
 import type { NavStyle, Palette, SiteStyle } from '../site/model';
@@ -37,6 +38,8 @@ export type DoorAction =
   | { type: 'back' }
   | { type: 'home' }
   | { type: 'searchKey'; key: string }
+  /** Activating a control on a form's podium. */
+  | { type: 'formControl'; formId: string; controlId: string; kind: string; optionIndex?: number; key?: string }
   /** To another village in the landscape, by its key: a feed's, a friend's, or 'home'. */
   | { type: 'jump'; cluster: string };
 
@@ -66,6 +69,8 @@ export interface BuiltRoom {
   /** The hatches on the room's boards, each a way on, and where they are. */
   hatches: { label: string; href: string; x: number; y: number; z: number; rotationY: number }[];
   colliders: Collider[];
+  /** Repaints the posters without touching the scene, after a form's value or status changes. */
+  repaintForms(): void;
   dispose(): void;
 }
 
@@ -290,6 +295,7 @@ function buildShell(plan: RoomPlan, context: RoomContext, res: Resources, isLive
 }
 
 interface BuiltPoster {
+  draw: () => void;
   group: THREE.Group;
   mesh: THREE.Mesh;
 }
@@ -338,13 +344,31 @@ function buildPoster(page: PosterPage, res: Resources, isLive: () => boolean, fr
     arm.position.set(0, page.heightM / 2 + 0.11, 0.065);
     group.add(arm);
   }
-  return { group, mesh };
+  return { group, mesh, draw };
 }
 
 const PODIUM_TILT = -0.75;
 
+/** One point on a poster or form podium: typing keys, a form control, or a link beneath them. */
+function posterInteraction(page: PosterPage, uv: THREE.Vector2 | null): { label: string; action: DoorAction } | null {
+  const point = uv ? { x: uv.x * page.pxWidth, y: (1 - uv.y) * page.pxHeight } : null;
+  const keyboardForm = focusedFormKeyboard(page.forms);
+  if (keyboardForm) {
+    const controlId = keyboardForm.runtime?.focus as string;
+    const control = keyboardForm.controls.find((c) => c.id === controlId);
+    const hit = point && control ? hitTestFormKeyboard(page, point.x, point.y, keyboardForm.runtime?.keyboardLayer ?? 'letters', control.tag === 'textarea') : null;
+    return hit ? { label: hit.label === 'Space' ? 'Space' : `Key ${hit.label}`, action: { type: 'formControl', formId: keyboardForm.id, controlId, kind: 'key', key: hit.key } } : null;
+  }
+  const formHit = point && hitTestFormPage(page, point.x, point.y);
+  if (formHit) {
+    return { label: formHit.label, action: { type: 'formControl', formId: formHit.formId, controlId: formHit.controlId, kind: formHit.kind, ...(formHit.optionIndex === undefined ? {} : { optionIndex: formHit.optionIndex }) } };
+  }
+  const hit = point && hitTestPage(page, point.x, point.y);
+  return hit ? { label: hit.label, action: { type: 'open', url: hit.href as string } } : null;
+}
+
 /** A lectern in the middle of the room, bearing the site's logo and title. */
-function buildRoomPodium(sign: RoomPlan['sign'], res: Resources, isLive: () => boolean, trim: THREE.Material): { group: THREE.Group; solid: THREE.Object3D[] } {
+function buildRoomPodium(sign: RoomPlan['sign'], res: Resources, isLive: () => boolean, trim: THREE.Material): { group: THREE.Group; solid: THREE.Object3D[]; face: THREE.Mesh; draw: () => void } {
   const { page } = sign;
   const group = new THREE.Group();
   group.name = 'room-podium';
@@ -380,7 +404,10 @@ function buildRoomPodium(sign: RoomPlan['sign'], res: Resources, isLive: () => b
   face.name = 'room-podium-face';
   lectern.add(slab, face);
   group.add(base, column, lectern);
-  return { group, solid: [column, slab, face] };
+  // A form podium is for use, not just reading. Keep its face a ray target and let the slab behind it
+  // stop the ray instead, so touching empty podium can't open a poster or door through it.
+  const solid = page.forms?.length ? [column, slab] : [column, slab, face];
+  return { group, solid, face, draw };
 }
 
 export function doorActionFor(door: PlacedDoor, plan: RoomPlan): DoorAction {
@@ -453,19 +480,15 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
   paintSoftShadow(context2d(shadowCanvas), SHADOW_PX);
   const shadow = res.track(new THREE.MeshBasicMaterial({ map: res.track(canvasTexture(shadowCanvas, 1)), transparent: true, depthWrite: false, opacity: 0.55 }));
 
+  const formPosters: { page: PosterPage; draw: () => void }[] = [];
   const addPoster = (poster: RoomPlan['posters'][number], interactive: boolean) => {
     const built = buildPoster(poster.page, res, isLive, frame, shadow, interactive);
+    if (poster.page.forms?.length) formPosters.push({ page: poster.page, draw: built.draw });
     built.group.position.set(poster.x, poster.y, poster.z);
     built.group.rotation.y = poster.rotationY;
     group.add(built.group);
-    if (interactive && poster.page.hotspots.length) {
-      interactables.push({
-        mesh: built.mesh,
-        resolve: (uv) => {
-          const hit = uv && posterHit(poster.page, uv);
-          return hit ? { label: hit.label, action: { type: 'open', url: hit.href } } : null;
-        },
-      });
+    if (interactive && (poster.page.hotspots.length || poster.page.formHotspots?.length)) {
+      interactables.push({ mesh: built.mesh, resolve: (uv) => posterInteraction(poster.page, uv) });
     }
   };
   plan.posters.forEach((poster) => addPoster(poster, true));
@@ -493,6 +516,13 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
   }
   const podium = buildRoomPodium(plan.sign, res, isLive, frame);
   group.add(podium.group);
+  const podiumPage = plan.sign.page;
+  if (podiumPage.forms?.length) {
+    formPosters.push({ page: podiumPage, draw: podium.draw });
+    if (podiumPage.formHotspots?.length || podiumPage.hotspots.length || podiumPage.forms.some((f) => f.runtime?.keyboard)) {
+      interactables.push({ mesh: podium.face, resolve: (uv) => posterInteraction(podiumPage, uv) });
+    }
+  }
 
   for (const door of plan.doors) {
     const title = door.kind === 'exit' ? context.exitLabel : door.label;
@@ -557,6 +587,10 @@ export function buildRoom(plan: RoomPlan, context: RoomContext): BuiltRoom {
     decor: furnishings.spots,
     hatches,
     colliders: furnishings.colliders,
+    repaintForms: () => {
+      if (!live) return;
+      formPosters.forEach((poster) => poster.draw());
+    },
     dispose: () => {
       live = false;
       doorDisposers.forEach((dispose) => dispose());

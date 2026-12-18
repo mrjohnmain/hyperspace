@@ -6,9 +6,12 @@
  * runs clockwise: down the left wall (x < 0) then back along the right wall.
  */
 import type { LinkGridBlock, LinkTarget, PagerKind, Palette, ParagraphBlock, SiteModel } from '../site/model';
+import { analyseLink } from '../site/intelligence';
+import type { CabinDiagnostic } from './pagePlan';
 import { PAGER_LABEL, PAGER_ORDER } from '../site/pager';
+import { planCabinPage } from './pagePlan';
 import { pickFeature } from './feature';
-import { isScrapPage, isThinPage, paginate, pictureOf, plaqueOf, scalePage, signPage, type PosterPage } from './poster';
+import { formPodiumPage, isScrapPage, isThinPage, paginate, pictureOf, plaqueOf, scalePage, signPage, type PosterPage } from './poster';
 import type { Measure } from './text';
 
 export const ROOM_WIDTH = 11;
@@ -40,6 +43,8 @@ const FEATURE_GAP = 0.4;
 const FEATURE_TEXT_W = 2.5;
 const FEATURE_TEXT_ONLY_W = 4;
 const ENTRANCE_SPACING = 2.4;
+/** A form on a podium may be taller than a name board, but not through the ceiling. */
+const PODIUM_FORM_MAX_H = 1.62;
 /** The podium's face: the sign, at a size that suits a lectern. */
 const PODIUM_FACE_W = 1.76;
 const PODIUM_FACE_Y = 1.2;
@@ -96,6 +101,8 @@ export interface BuildingPlan {
   title: string;
   palette: Palette;
   rooms: RoomPlan[];
+  /** What the cabin prioritised or left out, for development inspection and real diagnosis. */
+  intelligence?: unknown;
 }
 
 type WallItem = { kind: 'poster'; page: PosterPage; width: number } | { kind: 'door'; link: LinkTarget; width: number };
@@ -320,8 +327,8 @@ function planRoom(
     height: Math.max(ROOM_HEIGHT, tallest + HEADROOM),
     posters,
     doors,
-    // On the podium in the middle of the room, facing you as you come in.
-    sign: { page: scalePage(sign, PODIUM_FACE_W / sign.widthM), x: 0, y: PODIUM_FACE_Y, z: 0, rotationY: 0 },
+    // On the podium in the middle of the room, facing you as you come in. Form podiums keep a readable face height.
+    sign: { page: scalePage(sign, sign.forms?.length ? podiumScale(sign) : PODIUM_FACE_W / sign.widthM), x: 0, y: PODIUM_FACE_Y, z: 0, rotationY: 0 },
   };
 }
 
@@ -331,7 +338,7 @@ const MIN_OVERFLOW_BOARD = 3;
 /** The main menu's entries beyond what doors can hold: a board of hatches, or for one or two, a line of links. */
 function directoryBlock(links: LinkTarget[], palette: Palette, model: SiteModel): LinkGridBlock | ParagraphBlock {
   if (links.length >= MIN_OVERFLOW_BOARD) {
-    return { kind: 'links', items: links.map((link) => ({ href: link.href, label: link.label, ...(link.detail ? { detail: link.detail } : {}) })) };
+    return { kind: 'links', items: links.map((link) => ({ href: link.href, label: link.label, ...(link.detail ? { detail: link.detail } : {}), ...(link.group ? { group: link.group, description: link.group } : {}) })) };
   }
   const style = { color: palette.link, fontFamily: model.bodyFont, fontSizePx: model.baseFontPx, fontWeight: 400, italic: false };
   const runs = links.flatMap((link, i) => [...(i ? [{ text: ' · ', style }] : []), { text: link.label, style, href: link.href }]);
@@ -370,36 +377,80 @@ export interface PlanOptions {
   hasBack?: boolean;
 }
 
+/** How a podium page will be scaled onto the face, before the room presents it. */
+function podiumScale(page: PosterPage): number {
+  return Math.min(PODIUM_FACE_W / page.widthM, PODIUM_FORM_MAX_H / page.heightM);
+}
+/** A task POST keeps the existing podium rule; a detail-rich GET search reads better as a wall panel than a shrunken lectern. */
+const MIN_SEARCH_PODIUM_SCALE = 0.95;
+
 /**
- * Only the site's main navigation becomes doors, all in the first room, as the first thing
- * you see of a site. Any that don't fit are listed on a poster, still clickable. Every other
- * link is on the poster holding it.
+ * Plans the entrance around what the page is for, then splits the remaining cabin into rooms.
+ * Main navigation doors keep first-room priority; overflow becomes an entrance-adjacent board rather
+ * than being appended at the far end. Primary form podiums preserve the original single-POST product
+ * behaviour, while a useful site search can relieve a page without one. Room dimensions are unchanged.
  */
 export function planBuilding(model: SiteModel, measure: Measure, options: PlanOptions = {}): BuildingPlan {
   const { palette, baseFontPx } = model;
   const hasBack = options.hasBack ?? true;
-  const nav = model.links.filter((l) => l.role === 'nav');
-  // Paging doors are named for the way they step, one of each, in order.
-  const pager = PAGER_ORDER.flatMap((kind) => model.links.filter((l) => l.role === 'pager' && l.pager === kind).slice(0, 1)).map((link) => ({ ...link, label: PAGER_LABEL[link.pager as PagerKind] }));
+  const cabin = planCabinPage(model);
+  // Valid paging doors flank the far wall independently of content door policy.
+  const anonymous = !model.personalized;
+  const pager = PAGER_ORDER.flatMap((kind) => {
+    const found = model.links.filter((l) => l.role === 'pager' && l.pager === kind && analyseLink(l, anonymous).validity !== 'low-value').slice(0, 1);
+    return found.map((link) => ({ ...link, label: PAGER_LABEL[link.pager as PagerKind] }));
+  });
   const flank = { prev: pager.find((l) => l.pager === 'prev'), next: pager.find((l) => l.pager === 'next') };
-  // The other paging doors come first among the doors, before the menu's.
-  const sideDoors = [...pager.filter((l) => l.pager !== 'prev' && l.pager !== 'next'), ...nav];
-  const doorLinks = sideDoors.slice(0, MAX_DOORS_PER_ROOM);
-  const overflow = sideDoors.slice(MAX_DOORS_PER_ROOM);
-  const feature = pickFeature(overflow.length ? [...model.blocks, directoryBlock(overflow, palette, model)] : model.blocks);
-  const flow = paginate(feature.rest, palette, baseFontPx, measure);
+  const doorLinks = cabin.doorLinks;
+  // A room can feature one supported task form: the existing single POST shop/contact action, or a
+  // preferred site search when there is no such POST. Tall/unsupported forms remain on walls.
+  const primaryForm = cabin.primary;
+  const candidateForm = primaryForm ? formPodiumPage(model, primaryForm, measure) : null;
+  const candidateScale = candidateForm ? podiumScale(candidateForm) : 0;
+  // Search/filter pages can carry every choice for the results page. Keep the query task on the wall
+  // when a full form would have to be shrunk to be unusably small, while a focused search still gets the podium.
+  const searchPodiumTooSmall = !!(candidateForm && cabin.primarySearch && primaryForm?.method !== 'post' && candidateScale < MIN_SEARCH_PODIUM_SCALE);
+  const podiumForm = candidateForm && !searchPodiumTooSmall ? candidateForm : null;
+  const wallBlocks = primaryForm && podiumForm ? cabin.blocks.filter((block) => block !== primaryForm) : cabin.blocks;
+  const directory = cabin.overflow.length ? directoryBlock(cabin.overflow, palette, model) : null;
+  const feature = pickFeature(wallBlocks);
+  const withDirectory = (blocks: typeof feature.rest) => {
+    if (!directory) return blocks;
+    // A hoisted search still comes first; the larger menu board follows it on the opening wall.
+    const searchPodium = !!podiumForm && cabin.primary === cabin.search;
+    const searchLeads = !!cabin.search && blocks[0] === cabin.search && !searchPodium;
+    return searchLeads ? [blocks[0], directory, ...blocks.slice(1)] : [directory, ...blocks];
+  };
+  const flowRest = withDirectory(feature.rest);
+  const flow = paginate(flowRest, palette, baseFontPx, measure);
   // A last scrap of text belongs with the opening, not on a poster of its own.
   const scrapOnly = feature.blocks.length > 0 && flow.length === 1 && isThinPage(flow[0]);
-  const [textPage, ...moreText] = feature.blocks.length ? paginate(scrapOnly ? [...feature.blocks, ...feature.rest] : feature.blocks, palette, baseFontPx, measure) : [];
+  const [textPage, ...moreText] = feature.blocks.length ? paginate(scrapOnly ? [...feature.blocks, ...flowRest] : feature.blocks, palette, baseFontPx, measure) : [];
   // A very long opening carries on as ordinary posters.
   // With a picture to show, a scrap of words with nothing to join is better left off, as on any page with more to it.
   const scrapsBesideAPicture = !!feature.image && flow.length > 0 && flow.every(isScrapPage);
   const pages = [...moreText, ...(scrapOnly || scrapsBesideAPicture ? [] : flow)].map(enlargeBoard);
-
+  // planCabinPage can recommend a podium before form layout has measured one. Replace that prospective decision with the actual page/face outcome,
+  // keeping development-panel ids contiguous after later planning additions.
+  const diagnostics: CabinDiagnostic[] = cabin.diagnostics.filter((diagnostic) => diagnostic.kind !== 'podium').map((diagnostic, index) => ({ ...diagnostic, id: `d${index + 1}` }));
+  const addDiagnostic = (kind: CabinDiagnostic['kind'], subject: string, action: string, reason: string) => {
+    diagnostics.push({ id: `d${diagnostics.length + 1}`, kind, subject, action, reason });
+  };
+  if (primaryForm && candidateForm && podiumForm) {
+    addDiagnostic('podium', primaryForm.label || 'Form', 'podium', `${cabin.primarySearch ? 'The preferred search' : 'The primary form'} fits one podium page: unscaled ${candidateForm.widthM.toFixed(2)} × ${candidateForm.heightM.toFixed(2)} m, face scale ${Math.round(candidateScale * 100)}%. It will stand on every room’s podium, removed from the wall flow.`);
+  } else if (primaryForm && candidateForm && searchPodiumTooSmall) {
+    addDiagnostic('podium', primaryForm.label || 'Form', 'wall', `The preferred search form would render at ${Math.round(candidateScale * 100)}% on the podium (unscaled ${candidateForm.widthM.toFixed(2)} × ${candidateForm.heightM.toFixed(2)} m), below the ${Math.round(MIN_SEARCH_PODIUM_SCALE * 100)}% readable minimum we allow for a GET search podium. It remains a hoisted entrance wall panel with the same HUD keyboard, with its full fields and context visible.`);
+  } else if (primaryForm && !candidateForm) {
+    addDiagnostic('podium', primaryForm.label || 'Form', 'wall', 'The primary form did not fit one podium page at layout size, so it remains a labelled panel in the reading order rather than being clipped.');
+  } else if (!primaryForm) {
+    const wanted = cabin.diagnostics.find((diagnostic) => diagnostic.kind === 'podium');
+    if (wanted) addDiagnostic('podium', wanted.subject, 'wall', wanted.reason);
+  }
+  if (directory) addDiagnostic('navigation', 'Navigation overflow', 'entrance board', `${cabin.overflow.length} eligible links beyond the door limit are placed on an entrance-adjacent board at the start of the first wall run, not after the page’s other content.`);
   const starts = roomStarts(pages);
   const roomCount = starts.length;
   const plaque = feature.image ? plaqueOf(feature.image, palette, baseFontPx, measure, { heading: model.headingFont, body: model.bodyFont }) : null;
-  const sign = signPage(model, measure);
+  const sign = podiumForm ?? signPage(model, measure);
   const pagesInRoom = (i: number) => pages.slice(starts[i], starts[i + 1] ?? pages.length);
   const rooms: RoomPlan[] = [];
   for (let i = 0; i < roomCount; i++) {
@@ -414,5 +465,5 @@ export function planBuilding(model: SiteModel, measure: Measure, options: PlanOp
         : {};
     rooms.push(planRoom(i, roomCount, pagesInRoom(i), i === 0 ? doorLinks : [], sign, heading(i + 1), heading(i - 1), hasBack, roomFeature, i === 0 ? flank : {}));
   }
-  return { title: model.title, palette, rooms };
+  return { title: model.title, palette, rooms, intelligence: { diagnostics } };
 }

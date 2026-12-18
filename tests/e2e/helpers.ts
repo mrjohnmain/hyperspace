@@ -1,4 +1,6 @@
 import { expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const FIXTURES = 'http://127.0.0.1:4610';
 
@@ -20,6 +22,14 @@ export interface Debug {
   doorPictures(): { title: string; hasPicture: boolean; pictureSrc: string | null }[];
   sliderPoint(fraction: number): { x: number; y: number };
   hudBounds(): { left: number; top: number; right: number; bottom: number }[];
+  aimAtFormControl(formId: string, controlId: string, optionIndex?: number): boolean;
+  setHeadsetTextEntry(presenting: boolean): void;
+  aimAtFormKey(formId: string, key: string): boolean;
+  setReticleHidden(hidden: boolean): void;
+  setDevelopmentSource(srcdoc: string, finalUrl?: string): boolean;
+  clearDevelopmentSource(): boolean;
+  setDevelopmentDiagnostics(diagnostics: { id: string; kind: string; subject: string; action: string; reason: string }[] | null): boolean;
+  activateHudButtonRay(id: string): boolean;
 }
 
 declare global {
@@ -30,8 +40,12 @@ declare global {
 }
 
 /** Opens the app with the given bookmark list, and waits for the cabins to be dressed. */
-export async function openApp(page: Page, bookmarks: unknown[], options: { awaitPreviews?: boolean } = {}): Promise<void> {
+export async function openApp(page: Page, bookmarks: unknown[], options: { awaitPreviews?: boolean; development?: boolean } = {}): Promise<void> {
   await page.route('**/bookmarks.json', (route) => route.fulfill({ json: bookmarks }));
+  if (options.development) {
+    const shipped = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/config.json', import.meta.url)), 'utf8')) as { development?: { enabled: boolean } };
+    await page.route('**/config.json', (route) => route.fulfill({ json: { ...shipped, development: { enabled: true } } }));
+  }
   await page.goto('/app/?debug');
   await page.waitForFunction(() => !!window.__vrb);
   if (options.awaitPreviews !== false) {

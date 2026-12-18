@@ -3,7 +3,7 @@
  * canvas, plus clickable hotspots. Pure: it needs only a text measuring function.
  */
 import { blend, contrast, ensureContrast, readableOn } from '../site/color';
-import type { Block, BoxStyle, CodeBlock, DefinitionsBlock, Edge, HeadingBlock, ImageBlock, InlineRun, LinkCard, LinkGridBlock, ListBlock, Palette, Shadow, SiteModel, Surface, TableBlock, TextStyle } from '../site/model';
+import type { Block, BoxStyle, CodeBlock, DefinitionsBlock, Edge, FormBlock, HeadingBlock, ImageBlock, InlineRun, LinkCard, LinkGridBlock, ListBlock, Palette, Shadow, SiteModel, Surface, TableBlock, TextStyle } from '../site/model';
 import {
   BODY_TEXT_PX,
   FLOW_IMAGE_MAX_PX,
@@ -18,6 +18,28 @@ import {
 } from './scale';
 import { compactBlocks } from './compact';
 import { fontCss, layoutPreformatted, layoutRuns, longestWord, type Fragment, type Line, type Measure } from './text';
+import { layoutForm, type FormHotspot, type FormItem, type FormLayoutRow } from './formLayout';
+
+export type {
+  FormActionItem,
+  FormButtonIntent,
+  FormChrome,
+  FormControlItem,
+  FormControlKind,
+  FormFont,
+  FormGroupItem,
+  FormHeadingItem,
+  FormHotspot,
+  FormHotspotKind,
+  FormItem,
+  FormNoteItem,
+  FormOptionLayout,
+  FormRect,
+  FormSelectMode,
+  FormStatusItem,
+  FormTextLine,
+} from './formLayout';
+export { effectiveOptions, effectiveStatus, hitTestFormPage, resolveControlState, selectPresentation } from './formLayout';
 
 export type RectItem = { type: 'rect'; x: number; y: number; width: number; height: number; color: string };
 
@@ -69,7 +91,7 @@ export type ImageItem = {
   cover?: boolean;
 };
 
-export type DrawItem = RectItem | BoxItem | TextItem | ImageItem;
+export type DrawItem = RectItem | BoxItem | TextItem | ImageItem | FormItem;
 
 export interface Hotspot {
   x: number;
@@ -100,6 +122,8 @@ export interface PosterPage {
   section?: number;
   /** Begins with its section's heading, so that the walls and rooms can part there without splitting one. */
   opensSection?: boolean;
+  forms?: FormBlock[];
+  formHotspots?: FormHotspot[];
 }
 
 /** A hatch on a board, in canvas pixels from the board's top left. */
@@ -126,7 +150,7 @@ const DEFAULT_GAP = BODY_TEXT_PX * 0.7;
 /** A row is laid out atomically; pages may break between rows. */
 interface Row {
   height: number;
-  draw(y: number): { items: DrawItem[]; hotspots: Hotspot[] };
+  draw(y: number): { items: DrawItem[]; hotspots: Hotspot[]; formHotspots?: FormHotspot[]; forms?: FormBlock[] };
 }
 
 interface PageBuilder {
@@ -141,6 +165,8 @@ interface PageBuilder {
   pendingMargin: number;
   section: number;
   opens: boolean;
+  formHotspots: FormHotspot[];
+  forms: FormBlock[];
 }
 
 interface PlaceOptions {
@@ -152,6 +178,7 @@ interface PlaceOptions {
   keepWithNext?: number;
   marginTop?: number;
   marginBottom?: number;
+  pageLabel?: string;
 }
 
 const TABLE_GAP = 22;
@@ -325,12 +352,15 @@ export class Paginator {
   private readonly innerW: number;
   private readonly maxH: number;
   private readonly maxImageH: number;
+  private formPanelSeq = 0;
+  formHeadingFont?: string;
+  formBodyFont?: string;
 
   constructor(
     private readonly palette: Palette,
     private readonly basePx: number,
     private readonly measure: Measure,
-    size: { widthPx?: number; maxHeightPx?: number } = {},
+    size: { widthPx?: number; maxHeightPx?: number; formFonts?: { heading?: string; body?: string } } = {},
   ) {
     this.posterBg = palette.surface;
     this.scale = BODY_TEXT_PX / (basePx || 16);
@@ -339,10 +369,12 @@ export class Paginator {
     this.maxH = size.maxHeightPx ?? CANVAS_MAX_H;
     // An image can't take up more of a poster than this, to leave room for what goes with it.
     this.maxImageH = this.maxH * 0.62;
+    this.formHeadingFont = size.formFonts?.heading;
+    this.formBodyFont = size.formFonts?.body;
   }
 
   private freshPage(): PageBuilder {
-    return { items: [], hotspots: [], y: POSTER_PADDING_PX, pendingMargin: 0, section: this.section, opens: false };
+    return { items: [], hotspots: [], y: POSTER_PADDING_PX, pendingMargin: 0, section: this.section, opens: false, formHotspots: [], forms: [] };
   }
 
   private isEmpty(): boolean {
@@ -364,6 +396,8 @@ export class Paginator {
       background: this.posterBg,
       items: this.page.items,
       hotspots: this.page.hotspots,
+      ...(this.page.formHotspots.length ? { formHotspots: this.page.formHotspots } : {}),
+      ...(this.page.forms.length ? { forms: [...new Set(this.page.forms)] } : {}),
       firstHeading: this.page.firstHeading,
       section: this.page.section,
       ...(this.page.opens ? { opensSection: true } : {}),
@@ -445,7 +479,8 @@ export class Paginator {
   /** Places rows, moving to a new page when one doesn't fit, with a backdrop for each segment. */
   private place(rows: Row[], options: PlaceOptions = {}): void {
     if (!rows.length) return;
-    const { background, box, bar, keepWithNext = 0, marginTop = DEFAULT_GAP, marginBottom = DEFAULT_GAP } = options;
+    const { background, box, bar, keepWithNext = 0, marginTop = DEFAULT_GAP, marginBottom = DEFAULT_GAP, pageLabel } = options;
+    if (pageLabel && !this.page.firstHeading) this.page.firstHeading = pageLabel;
     const key = box ? `box:${box.id}` : background ? `bg:${background}` : undefined;
     const above = this.page.y;
     if (!this.isEmpty()) this.page.y += Math.max(marginTop, this.page.pendingMargin);
@@ -454,6 +489,7 @@ export class Paginator {
       // The margin goes with the block to the next poster, not left at the foot of this one.
       this.page.y = above;
       this.finishPage();
+      if (pageLabel) this.page.firstHeading = pageLabel;
     }
 
     const joins = !!key && !this.isEmpty() && this.page.openKey === key;
@@ -484,19 +520,24 @@ export class Paginator {
       if (row.height > this.spaceLeft() && !this.isEmpty()) {
         closeSegment();
         this.finishPage();
+        if (pageLabel) this.page.firstHeading = pageLabel;
         segmentStart = this.page.y;
         segmentIndex = 0;
         joined = undefined;
         for (const again of options.repeat?.() ?? []) {
-          const { items, hotspots } = again.draw(this.page.y);
+          const { items, hotspots, formHotspots, forms } = again.draw(this.page.y);
           this.page.items.push(...items);
           this.page.hotspots.push(...hotspots);
+          if (formHotspots) this.page.formHotspots.push(...formHotspots);
+          if (forms) this.page.forms.push(...forms);
           this.page.y += again.height;
         }
       }
-      const { items, hotspots } = row.draw(this.page.y);
+      const { items, hotspots, formHotspots, forms } = row.draw(this.page.y);
       this.page.items.push(...items);
       this.page.hotspots.push(...hotspots);
+      if (formHotspots) this.page.formHotspots.push(...formHotspots);
+      if (forms) this.page.forms.push(...forms);
       this.page.y += row.height;
     }
     closeSegment();
@@ -582,6 +623,9 @@ export class Paginator {
         return;
       case 'definitions':
         this.definitions(block);
+        return;
+      case 'form':
+        this.form(block);
         return;
       case 'links':
         // A board of its own: paginate() hangs it, and nothing of it goes on a poster.
@@ -695,6 +739,54 @@ export class Paginator {
       this.place(this.textRows(block.caption.map((r) => ({ ...r, style: { ...r.style, italic: true, color: r.href ? r.style.color : muted } })), backdrop, POSTER_PADDING_PX, this.innerW), { marginTop: BODY_TEXT_PX * 0.3, keepWithNext: rows[0]?.height ?? 0 });
     }
     this.place(rows, { ...this.placement(block), repeat: () => [...titleRows(), ...head.map((row) => makeRow(row, 0))] });
+  }
+
+  private form(block: FormBlock): void {
+    const headingFont = this.formHeadingFont ?? this.captionFont;
+    const bodyFont = this.formBodyFont ?? this.captionFont;
+    const laidOut = layoutForm({ block, x: POSTER_PADDING_PX, width: this.innerW, measure: this.measure, palette: this.palette, posterBg: this.posterBg, headingFont, bodyFont });
+    const toRow = (row: FormLayoutRow): Row => ({
+      height: row.height,
+      draw: (y) => {
+        const { items, formHotspots } = row.make(y);
+        return { items, hotspots: [], formHotspots, forms: [block] };
+      },
+    });
+    const rows = laidOut.rows.map(toRow);
+    const repeatRows = laidOut.repeatRows.map(toRow);
+    const panel = laidOut.panel;
+    const box: BoxStyle = {
+      id: --this.formPanelSeq,
+      surface: { color: panel.color },
+      filled: true,
+      edges: {
+        top: { width: 1.6, color: panel.edge },
+        right: { width: 1.6, color: panel.edge },
+        bottom: { width: 1.6, color: panel.edge },
+        left: { width: 4.4, color: ensureContrast(this.palette.accent || this.palette.link || this.palette.text, panel.color, 2.2) },
+      },
+      radiusPx: panel.radius,
+      ...(panel.shadow ? { shadow: panel.shadow } : {}),
+      wide: false,
+    };
+    const marginTop = this.margin(block.marginTopPx);
+    const marginBottom = this.margin(block.marginBottomPx);
+    const options: PlaceOptions = {
+      box,
+      keepWithNext: rows[1] ? rows[1].height + Math.min(BODY_TEXT_PX * 1.5, rows[2]?.height ?? 0) : 0,
+      marginTop: marginTop ?? DEFAULT_GAP,
+      marginBottom: marginBottom ?? DEFAULT_GAP,
+      repeat: () => repeatRows.map((row) => ({ ...row })),
+      pageLabel: block.label,
+    };
+    if (!this.isEmpty() && rows.length) {
+      const margin = Math.max(options.marginTop ?? DEFAULT_GAP, this.page.pendingMargin);
+      const available = this.spaceLeft() - margin;
+      const fresh = this.maxH - POSTER_PADDING_PX * 2;
+      const total = rows.reduce((sum, row) => sum + row.height, 0);
+      if (total <= fresh && total > available) this.finishPage();
+    }
+    this.place(rows, options);
   }
 
   /** Terms in bold, each with what it means set in beneath it, and kept with at least its first line. */
@@ -880,16 +972,23 @@ const NEGLIGIBLE_CHARS = 25;
 const MERGED_MAX_H = CANVAS_MAX_H * 1.35;
 const MERGE_GAP_PX = BODY_TEXT_PX;
 
-const textLength = (page: PosterPage) => page.items.reduce((sum, item) => sum + (item.type === 'text' ? item.text.trim().length : 0), 0);
+const formItemText = (item: DrawItem): number => {
+  if (item.type === 'form-heading' || item.type === 'form-action' || item.type === 'form-note' || item.type === 'form-group') return item.text.trim().length;
+  if (item.type === 'form-control') return (item.label.trim().length + (item.note?.trim().length ?? 0) + item.hintLines.reduce((sum, line) => sum + line.text.trim().length, 0) + (item.options?.reduce((sum, option) => sum + option.text.trim().length, 0) ?? 0));
+  return 0;
+};
+const textLength = (page: PosterPage) => page.items.reduce((sum, item) => sum + (item.type === 'text' ? item.text.trim().length : formItemText(item)), 0);
+const hasForms = (page: PosterPage) => !!page.forms?.length || page.items.some((item) => item.type.startsWith('form-'));
 
 /** A page of text too slight to be a poster by itself. */
 export function isThinPage(page: PosterPage): boolean {
-  return !page.picture && !page.board && !page.items.some((item) => item.type === 'image') && textLength(page) < THIN_POSTER_CHARS;
+  const continuedForm = page.items.some((item) => item.type === 'form-heading' && item.continued);
+  return !page.picture && !page.board && !continuedForm && !page.items.some((item) => item.type === 'image') && textLength(page) < THIN_POSTER_CHARS;
 }
 
 /** So little text that, with anything else on show, it's better left off. */
 export function isScrapPage(page: PosterPage): boolean {
-  return isThinPage(page) && textLength(page) < NEGLIGIBLE_CHARS;
+  return !hasForms(page) && isThinPage(page) && textLength(page) < NEGLIGIBLE_CHARS;
 }
 
 /** Runs one text page on from another, as a single poster. */
@@ -903,6 +1002,10 @@ function joinPages(first: PosterPage, second: PosterPage): PosterPage {
     firstHeading: first.firstHeading ?? second.firstHeading,
     items: [...first.items, ...second.items.map((item) => ({ ...item, y: item.y + shift }))],
     hotspots: [...first.hotspots, ...second.hotspots.map((spot) => ({ ...spot, y: spot.y + shift }))],
+    ...(first.formHotspots?.length || second.formHotspots?.length
+      ? { formHotspots: [...(first.formHotspots ?? []), ...(second.formHotspots ?? []).map((spot) => ({ ...spot, y: spot.y + shift }))] }
+      : {}),
+    ...(first.forms?.length || second.forms?.length ? { forms: [...new Set([...(first.forms ?? []), ...(second.forms ?? [])])] } : {}),
   };
 }
 
@@ -1049,6 +1152,9 @@ export function paginate(blocks: Block[], palette: Palette, basePx: number, meas
   const compact = compactBlocks(shown);
   const firstRun = compact.flatMap((block) => (block.kind === 'paragraph' ? block.runs : []))[0];
   if (firstRun) paginator.captionFont = firstRun.style.fontFamily;
+  const formHeadingFont = compact.flatMap((block) => (block.kind === 'heading' ? block.runs : []))[0]?.style.fontFamily;
+  if (formHeadingFont) paginator.formHeadingFont = formHeadingFont;
+  if (firstRun?.style.fontFamily) paginator.formBodyFont = firstRun.style.fontFamily;
   const leads = boardLeads(compact);
   const onBoard = new Set([...leads.values()].flatMap((lead) => [lead.title, ...lead.intro]));
   compact.forEach((block, i) => {
@@ -1064,6 +1170,45 @@ export function paginate(blocks: Block[], palette: Palette, basePx: number, meas
     paginator.add(block, previous, next);
   });
   return foldThinPages(paginator.finish());
+}
+
+/**
+ * A full-page sign by default; for a page with one clear POST form, that form becomes the sign itself,
+ * so the action you came for stands on the podium in the middle of the room instead of one wall away.
+ * The form's own poster stays on the walls unless the room planner takes it out.
+ */
+export function formPodiumPage(model: SiteModel, form: FormBlock, measure: Measure): PosterPage | null {
+  const pages = paginate([form], model.palette, model.baseFontPx, measure);
+  if (pages.length !== 1) return null;
+  const page = pages[0];
+  const pad = POSTER_PADDING_PX;
+  const bannerH = Math.round(BODY_TEXT_PX * 2.15);
+  // The site's own name is the podium's label above the form's name.
+  const rawTitle = (model.title || new URL(model.url, 'https://site.invalid').hostname).replace(/\s+/g, ' ').trim();
+  let titleSize = Math.round(BODY_TEXT_PX * 1.02);
+  const family = model.headingFont || 'system-ui, sans-serif';
+  const title = (() => {
+    let text = rawTitle;
+    while (text.length > 4 && measure(text, `700 ${titleSize}px ${family}`) > page.pxWidth - pad * 2 - (model.logo ? bannerH : 0)) {
+      text = `${text.slice(0, -2).trimEnd()}…`;
+    }
+    return text;
+  })();
+  const shift = (items: DrawItem[]): DrawItem[] => items.map((item) => ({ ...item, y: item.y + bannerH }));
+  const hotspots = page.hotspots.map((spot) => ({ ...spot, y: spot.y + bannerH }));
+  const formHotspots = page.formHotspots?.map((spot) => ({ ...spot, y: spot.y + bannerH }));
+  const bannerItems: DrawItem[] = [{ type: 'rect', x: 0, y: 0, width: page.pxWidth, height: bannerH, color: model.style.nav.background }];
+  const logoSize = model.logo ? Math.round(bannerH * 0.68) : 0;
+  if (model.logo) bannerItems.push({ type: 'image', src: model.logo.src, alt: '', x: pad, y: Math.round((bannerH - logoSize) / 2), width: logoSize, height: logoSize, optional: true });
+  bannerItems.push({ type: 'text', text: title, x: pad + (model.logo ? logoSize + Math.round(BODY_TEXT_PX * 0.45) : 0), y: Math.round(bannerH * 0.64), font: `700 ${titleSize}px ${family}`, color: contrast(model.style.nav.color, model.style.nav.background) >= 3 ? model.style.nav.color : readableOn(model.style.nav.background), width: page.pxWidth - pad * 2 - (model.logo ? logoSize + Math.round(BODY_TEXT_PX * 0.45) : 0), underline: false, sizePx: titleSize });
+  return {
+    ...page,
+    pxHeight: page.pxHeight + bannerH,
+    heightM: (page.pxHeight + bannerH) / PX_PER_M,
+    items: [...bannerItems, ...shift(page.items)],
+    hotspots,
+    ...(formHotspots ? { formHotspots } : {}),
+  };
 }
 
 const SIGN_W_M = 3.2;

@@ -1,16 +1,4 @@
-node_modules
-dist
-coverage
-test-results
-playwright-report
-
-# Accounts databases
-*.db
-*.db-wal
-*.db-shm
-
-# Private server settings: Google sign-in credentials. See hyperspace.secrets.example.json.
-hyperspace.secrets.json
-
-# macOS Finder metadata
 .DS_Store
+node_modules
+__MACOSX
+.vite

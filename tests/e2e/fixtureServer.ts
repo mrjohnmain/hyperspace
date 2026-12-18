@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleShop } from './shopFixture.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', 'fixtures');
@@ -18,6 +19,7 @@ let flakyHealthy = false;
 
 createServer(async (req, res) => {
   const path = new URL(req.url ?? '/', 'http://x').pathname;
+  if (await handleShop(req, res)) return;
   if (path === '/redirect') {
     res.writeHead(302, { Location: '/alpha/gear.html' }).end();
     return;

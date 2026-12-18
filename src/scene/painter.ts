@@ -3,7 +3,9 @@ import { containFit } from '../layout/scale';
 import type { BoxItem, DrawItem, ImageItem, PosterPage, TextItem } from '../layout/poster';
 import { fontCss, layoutRuns, type Measure } from '../layout/text';
 import { blend, ensureContrast } from '../site/color';
-import type { Gradient, Surface } from '../site/model';
+import type { FormBlock, Gradient, Surface } from '../site/model';
+import { paintFormItem, paintFormKeyboard } from './formPaint';
+import { focusedFormKeyboard } from '../layout/formKeyboard';
 
 export type PaintContext = Pick<
   CanvasRenderingContext2D,
@@ -259,7 +261,7 @@ function paintImage(ctx: PaintContext, item: ImageItem, images: ImageLookup, bac
   }
 }
 
-function paintItem(ctx: PaintContext, item: DrawItem, images: ImageLookup, background: string): void {
+function paintItem(ctx: PaintContext, item: DrawItem, images: ImageLookup, background: string, forms: Map<string, FormBlock>): void {
   switch (item.type) {
     case 'rect':
       ctx.fillStyle = item.color;
@@ -271,6 +273,8 @@ function paintItem(ctx: PaintContext, item: DrawItem, images: ImageLookup, backg
       return paintText(ctx, item);
     case 'image':
       return paintImage(ctx, item, images, background);
+    default:
+      if (item.type.startsWith('form-')) return paintFormItem(ctx, item, forms);
   }
 }
 
@@ -278,7 +282,11 @@ export function paintPoster(ctx: PaintContext, page: PosterPage, images: ImageLo
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = page.background;
   ctx.fillRect(0, 0, page.pxWidth, page.pxHeight);
-  for (const item of page.items) paintItem(ctx, item, images, page.background);
+  const forms = new Map((page.forms ?? []).map((form) => [form.id, form]));
+  for (const item of page.items) paintItem(ctx, item, images, page.background, forms);
+  // A form text field edited from a headset takes over its page with typing keys.
+  const keyboardForm = focusedFormKeyboard(page.forms);
+  if (keyboardForm) paintFormKeyboard(ctx, page, keyboardForm);
 }
 
 /** Every image a poster shows, in items or as box backgrounds. */

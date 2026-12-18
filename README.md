@@ -48,8 +48,8 @@ for both development and production, keeping the page files focused on their own
 
 
 - **The app**: `default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline';
-  font-src 'self' data:; script-src 'self'; connect-src 'self'; frame-src 'self' about:;
-  object-src 'none'`, since it reads other sites through the proxy into same-origin frames.
+  font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; frame-src 'self' about:;
+  object-src 'none'`. Other sites are read through the proxy into script-free same-origin frames. Site behaviour never enters those frames: it is data to a Web Worker, which runs it in a WebAssembly QuickJS sandbox in that Worker, while a pattern attribute can be tested by a separate QuickJS sandbox loaded in the page only when a form needs it. `wasm-unsafe-eval` lets those sandboxes compile WebAssembly; no site `<script>` is loaded or evaluated by the page.
 - **The public pages** (landing, about, contact, privacy and terms): `default-src 'self'; img-src 'self' data:; style-src
   'self'; font-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-src
   'none'; object-src 'none'; base-uri 'self'`. Their own stylesheets, scripts, pictures and fonts
@@ -61,7 +61,7 @@ The server adds `frame-ancestors 'self'` to both.
 ### Packaging it
 
 The `dist` folder is the whole app, and needs only Node to run: `node dist/server.js`. The
-MySQL driver and the mailer are built into it. Or `npm pack` makes a single file with no
+MySQL driver and the mailer are bundled into the server; no packages to install. Form behaviour is not part of `server.js`; it and pattern checks travel as separate browser Worker and WebAssembly assets, loaded only when a room needs them. Or `npm pack` makes a single tarball with no
 dependencies, runnable with `npx ./hyperspace-0.1.0.tgz`. Set `PORT` and `HOST` to change where
 it listens. It listens only on this computer unless told otherwise; see the note on the proxy
 below before changing that.
@@ -115,6 +115,7 @@ the browser console and ignored, so a mistake can't stop the app starting.
 | `hud.buttons.<name>` | Each HUD button; `false` leaves it off. Its key still works |
 | `bookmarks.newAccount` | What a new account starts with: by default NASA, BBC News, BBC Weather and xkcd. Each is a URL, or `{ "url": "...", "title": "..." }` as in the bookmarks file. They're then the person's own, to rename, reorder or remove |
 | `rooms.decorations` | Pot plants, ornaments and the like, at most this many to a room, up to 12; `0` for none |
+| `development.enabled` | Development mode, off by default. When true, two distinct buttons named **Original** and **Decisions** join the HUD, for examining a cabin. It is a deploy-time setting in `config.json` / `AppConfig`, not a control in Settings and not a per-person browser toggle. See [Development mode](#development-mode). |
 | `world.trees` | How many trees stand around the village, up to 400 |
 | `world.treeSeed` | Change it for a different arrangement of trees |
 | `world.wildlife` | About how many creatures live round the village (a few more in a big land, at most twice as many), up to 60; `0` for none. Default 12 |
@@ -188,8 +189,9 @@ The compass at the top right turns with you; north is the way you face on arriva
 are clickable buttons for everything the keyboard does: back, open and home, then look left
 and right, walk and step, and look up and down. Hover over one to see its name and key. Back
 and home are dimmed when there's nowhere to go. The slider beneath them sets how fast you walk,
-from a quarter to four times normal, and is remembered. The whole HUD is in the 3D scene, so in a
-headset the same buttons work with the controller ray.
+from a quarter to four times normal, and is remembered. The HUD’s own buttons, slider, breadcrumbs and status are in the 3D scene, so in a
+headset the same controls work with the controller ray. The DOM keyboard and development panels are
+different: see [Development mode](#development-mode) for where a headset can show them.
 
 ### In a headset
 
@@ -201,7 +203,7 @@ WebXR needs a secure context, so a headset can't just use a plain LAN address. E
   the proxy below before doing this on a network you don't trust.
 
 Then press **Enter VR**. Left stick walks in the direction you're facing, right stick
-snap-turns, trigger opens what the ray points at (or presses a HUD button), and B goes back.
+snap-turns, trigger opens what the ray points at (or presses a HUD button), and B goes back. Activating a text field in a form opens the HUD keyboard when the session provides a DOM overlay; without one, the podium’s painted keys remain the fallback. Development mode’s Original and Decisions buttons are ray-activated the same way, but their panels also need that overlay. See [Development mode](#development-mode).
 
 ### Bookmarks
 
@@ -252,7 +254,7 @@ and can be removed like any other rule.
 
 The trail at the top left shows the places you've come through. Click one to go straight back to
 it, including in a headset, with the controller.
-The panel needs the page for typing, so it isn't available inside a headset.
+In a headset, the controller ray can pick a crumb just as it can pick the other HUD controls; it is not a separate typing panel.
 
 Each new cabin is placed along a new branch of path, near the middle where there's room, and
 the mountains move out as the village grows.
@@ -300,12 +302,24 @@ and feeds.
 Titles, summaries, door colours and logos are kept in local storage for a week (a failed lookup
 for an hour), so doors dress themselves at once with no requests on later visits. Doors inside
 rooms also fetch the title and logo of the page behind them this way. **Refresh titles and
-logos** in the bookmarks panel clears it all. Page content itself isn't cached between visits.
+logos** in the bookmarks panel clears it all. A ready page’s title/description/logo can name a
+personal page reached through a jar, especially in your history; link-door previews themselves are
+requested without site cookies, but can still carry whatever their URLs carry.
+
+Page HTML isn’t written to storage for future visits. This single page-viewing session does keep
+recently loaded pages in memory: up to 32 entered-site pages and 32 preview ones, keyed by page address,
+with no time expiry until the least-recently-used entry makes way, the page reloads, or a form likely to
+have changed the site clears them. That can keep a visited basket or other personal page on screen after the
+server has forgotten its jar, and going Back can reuse it rather than reload. After a form likely to have
+sent something, the app clears those caches, preview dressing and saved titles/logos before entering, refreshing
+or navigating, although a preview lookup already in flight can still finish and write a title or logo afterwards.
+Sites’ non-personal responses can also be browser-cached by the proxy for five minutes; form/Ajax responses aren’t stored.
 
 ## How a page becomes a building
 
 ```
 URL ─ proxy ─ sanitize ─ hidden iframe ─ extract ─ SiteModel ─ paginate ─ plan rooms ─ three.js
+                              └─ inert execution bundle ─ (forms, on demand; capped pages: detected handlers refused, else native) ─┘
 ```
 
 1. **Proxy** (`server/proxy.ts`). Browsers won't let a page read other sites' HTML or upload
@@ -316,13 +330,14 @@ URL ─ proxy ─ sanitize ─ hidden iframe ─ extract ─ SiteModel ─ pagin
    with `sandbox` lacking `allow-scripts`, plus a locked-down CSP. Letting the browser run its
    real cascade means colours, fonts and sizes are what the site actually renders.
 4. **Extract** (`src/site/extract.ts`). A walk over the DOM and computed styles produces a
-   `SiteModel`: headings, paragraphs, lists, quotes, code, tables and images, plus the
-   palette, logo, fonts and classified links.
+   `SiteModel`: headings, paragraphs, lists, quotes, code, tables, images and forms, plus the
+   palette, logo, fonts and classified links. The tag adapter for each form control reads it into that form’s model.
 5. **Paginate** (`src/layout/poster.ts`). Blocks flow onto posters, breaking between lines.
-   Large images hang as pictures of their own.
-6. **Plan** (`src/layout/rooms.ts`). Posters and boards hang in reading order down the left
+   Large images hang as pictures of their own, and forms become labelled control panels.
+6. **Plan** (`src/layout/pagePlan.ts`, then `src/layout/rooms.ts`). First, [Cabin intelligence](#cabin-intelligence-what-gets-a-cabins-attention) filters and orders what the page offers, chooses its main navigation doors and any overflow, decides which form a podium would carry, and records why. `planBuilding` then turns that plan into rooms. Posters and boards hang in reading order down the left
    wall, across the far wall and back up the right, a section at a time. Long pages become a
-   chain of rooms, and only the current room's textures exist, which keeps headset memory bounded.
+   chain of rooms, and only the current room's textures exist, which keeps headset memory bounded. A primary form described under [Forms in rooms](#forms-in-rooms) may carry on every room’s podium. The plan's diagnostics come back on `BuildingPlan.intelligence`.
+7. **Use** (`src/app/*`, only when you act on a form). The room keeps that form’s state, checks it, then either runs its site behaviour in an isolated Worker, refuses a detected inline-handler form on an oversized page, or treats the form as ordinary HTML if no behaviour could be run. A native GET or handler navigation is then judged by the answer, as under [After a form sends you elsewhere](#after-a-form-sends-you-elsewhere); otherwise what comes back is loaded as a page, shown as Ajax state, or messaged at the podium. No site code enters the room.
 
 ### Adding tags and cabin styles
 
@@ -337,6 +352,7 @@ write it, and the registry checks again on load, refusing two adapters for one t
 | `tag` | The tag it reads, such as `'IMG'` |
 | `display` | `false` leaves the tag out, with everything inside it |
 | `extract` | Reads an element standing as a block of its own, calling `page.emit()` with what goes on the walls |
+| `formControl` | Reads an `<input>`, `<textarea>`, `<select>` or `<button>` into its form’s model, for podiums, validation and submission |
 | `breaksText`, `usesMargins` | Always a block of its own, never part of a line; keeps its CSS margins |
 | `omit`, `roles` | Leaves out particular elements; ARIA roles that read as this tag |
 | `inlineRuns`, `linkFor` | Within a line of text: what it contributes, or where its contents link |
@@ -436,7 +452,8 @@ Every tag the extractor reads is shown in the way that reads best on a wall, a f
 | `strong`, `em`, `mark`, `del`, `ins`, `small`, `abbr`, inline `code`, links | As styled on the site |
 | `img`, `picture`, `svg`, a `video` with a poster image | A picture, in the flow of a poster beside its words, or on its own if it's large. Words shown on hovering over a picture (its `title`), when they're a sentence of their own, become its caption, since nothing can be hovered over on a wall: xkcd's jokes are in them |
 | `hr`, `address` | A rule across the poster; the address as the site styles it |
-| Forms, `iframe`, `canvas`, audio, scripts | Left out: forms aren't supported, and the rest need scripts to show anything |
+| `form`, `input`, `textarea`, `select`, `button`, `fieldset`, `legend`, `label` | **Form podiums**: labelled control panels in the page’s reading order, or on the room’s central podium for the case below. See [Forms in rooms](#forms-in-rooms) |
+| `iframe`, `canvas`, audio, scripts | Left out: the first two cannot be driven by this browser, audio is not played, and scripts never reach the page. Form behaviour is the only exception, and only as data to the isolated evaluator described below |
 
 A board carries its section's heading, and up to two short lines introducing it ("Read, watch
 and be inspired", "Shop all offers", still clickable), so a section's words and its hatches are
@@ -449,8 +466,11 @@ grows higher to fit its tallest board, so that nothing is cropped or crammed.
 A page's major headings divide it into sections, and a section is kept together: a room is
 filled a section at a time (at most six posters or boards, and no more than 18 m of them), and a
 wall gives way to the next between sections unless keeping one whole would make the room much
-longer. The menu's doors stand together by the entrance, half to each side, as a menu is the
-first thing on a page, rather than scattered between the posters.
+longer. The menu's doors stand together by the entrance, half to each side, in the display policy
+described under [Cabin intelligence](#cabin-intelligence-what-gets-a-cabins-attention), rather than
+being scattered between the posters or simply taken as the page's first eight links. Room dimensions,
+wall capacities and section spacing are unchanged; where the doors and overflow board fall, and what
+gets priority, can change to follow what the page is for.
 
 ### What you see first
 
@@ -499,11 +519,11 @@ then are moved only as far as needed.
 
 | On the page | In the building |
 | --- | --- |
-| The main navigation, if it leads to content pages | A door in the first room, up to 8 |
-| Paging links: first, previous, next, latest, random, as a web comic or a blog steps through its pages | Doors named for the way they go. **Previous** and **Next** stand either side of the far wall's picture, the rest lead the other doors. A paging link that goes nowhere, as "Next" on the latest comic does, is left out |
-| Main navigation beyond what doors can hold | A board of hatches (one or two left over go on a poster as a line of links) |
-| Other menus, lists of links, grids of cards | A board of hatches, one to each |
-| A link in running text | Clickable on its poster, styled as on the site |
+| The main navigation, if it leads to content pages | A door in the first room, up to 8. Validity filtering happens before selection, and grouped menus get a category-diverse round-robin order |
+| Paging links: first, previous, next, latest, random, as a web comic or a blog steps through its pages | Doors named for the way they go, first in the door order when they survive filtering. **Previous** and **Next** stand either side of the far wall's picture, the rest lead the other doors. A paging link that goes nowhere, as "Next" on the latest comic does, is left out |
+| Main navigation beyond what doors can hold | An entrance-adjacent board of hatches at the start of the first wall run, ahead of the page's ordinary content, in the same order. With only one or two left over, the opening poster carries them as a line of links instead |
+| Other menus, lists of links, grids of cards | A board of hatches, one to each, after low-value destinations are filtered out |
+| A link in running text | Clickable on its poster when it leads somewhere worth opening; low-value action links keep their words but lose the link |
 
 The main navigation is picked by scoring the page's menus: being in the page header, labels
 like "main" or "primary", position and length count for a menu, while breadcrumbs, footers,
@@ -517,15 +537,15 @@ use for them: `|<`, `< Prev`, `Next >`, `>|`, "Older", "Newer", "First", "Latest
 Only a list that's mostly paging links counts, so a headline beginning "Next" isn't one. A
 paging door keeps its name, with the title of the page it steps to as its fine print.
 
+The door policy is described in [Cabin intelligence](#cabin-intelligence-what-gets-a-cabins-attention).
+
 A door takes the title of the page behind it, as "Gear" becomes "Gear - Alpha", only when that
 title is about what the link said. Otherwise the link's own words stay its name, with the page's
 title as fine print, so that xkcd's "Archive" isn't renamed after the site's slogan.
 
-Doors only lead to content. Account links (log in, register, change password, profile and
-so on), search, checkout and donate pages, feeds, button-like links and downloadable files don't get
-doors. They stay clickable where they appear on a poster, except in the main menu, which isn't
-drawn as text. Forms are ignored completely, along with everything inside them; a form
-wrapping a whole page is read through. The rules are in `src/site/linkFilter.ts`.
+Doors and hatches lead to content, not to an action merely because a page offers it. Checkout, payment, “Add to cart/basket/bag”, “Buy now”/“Order now”, donation, feed, file and other low-value destinations do not become ordinary doors or hatches, even when a menu or button uses their words. A form’s own controls are not link destinations: submitting it is a form action, not a door you can open. Baskets and carts are different: “Cart”, “Basket (2)”, `/cart`, `/shopping_cart` and similar views get doors or hatches like any shop page, because seeing what you’ve put in one is part of browsing a shop. Search and category links can be content, especially as grouped menu destinations, rather than being discarded as the site’s search box.
+
+Account links are context-sensitive, not a universal ban. On an ordinary page they are filtered as private/low-value doors and hatches; on a personalised page (one whose fetch used or received site cookies), account-looking links may be kept as content, because they can lead to the person’s own pages rather than to a stranger’s account area. Checkout, payment and basket-changing actions remain actions in either context. The words of a filtered link in ordinary content can stay on a poster without remaining clickable. Content decisions are heuristic, alongside the extraction-time rules in `src/site/linkFilter.ts` and the cabin rules in `src/site/intelligence.ts`; they are not an account, checkout, or rights guarantee.
 
 Door labels use the link's text, with its `title`, `aria-label`, image `alt` or SVG title as
 finer print where those add something. Cabin doors use the site's meta description.
@@ -554,30 +574,252 @@ Walls and floors also have bump maps, so that lamps pick out their relief.
 
 ## Tests
 
-See [TESTING.md](TESTING.md) for every command, what the tests run against, and how to try
-signing in, friends and email on your own computer.
+See [TESTING.md](TESTING.md) for every command, what the tests run against, how to regenerate the fixture captures, and how to try signing in, friends and email on your own computer.
 
 ```sh
-npm test              # Unit tests (Vitest), about a second
-npm run test:e2e      # Real Chromium and WebGL against local fixture sites (Playwright)
-npm run test:coverage
+npm test              # Unit tests (Vitest); seconds to tens of seconds depending on machine
+npm run test:e2e      # Real Chromium/WebGL and the Firefox checks against local fixture sites (Playwright)
+npm run test:coverage # Unit tests with V8 coverage and the thresholds below
 npm run test:all      # Typecheck, then everything
 ```
 
-The first end-to-end run needs `npx playwright install chromium firefox`. Everything runs in
-Chromium; `tests/e2e/firefox.spec.ts` runs in Firefox as well, for what's known to differ between
-the two (`npx playwright test --project firefox` runs just those). Those tests use software
-WebGL, so they need no GPU. They reach the app's internals through a debug surface that only
-exists with `?debug` in the URL, and their interactions go through the real raycasting.
+The first end-to-end run needs `npx playwright install chromium firefox`. Most tests run in Chromium through software WebGL; `tests/e2e/firefox.spec.ts` is the Firefox scope and does not execute forms. Tests reach the app’s internals through a debug surface that only exists with `?debug` in the URL, and their interactions go through the real raycasting. Browser passes and screenshots are behavior evidence for those runs, not line coverage of the application, canvas/renderers, Workers or server entries.
+
+### What the current coverage gate is, and is not
+
+The forms/cabin integration milestone uses `npm run test:coverage` as a **ratchet**, not a certificate. The global thresholds are **83% statements, 75% branches, 83% functions and 86% lines**. On the milestone run that set them, the whole repository measured about **83.60% statements, 75.90% branches, 83.69% functions and 86.31% lines**. Those are the figures to quote for this configuration, not rounded-up “about 99%”. Unit coverage uses V8 over `src/**/*.ts` and `server/**/*.ts` (excluding `src/main.ts`); browser/integration tests are not counted as line coverage.
+
+In addition, nine logic modules that are new or substantially new for this milestone must each stay at **≥99%** statements, branches, functions and lines: `src/site/navigation.ts`, `src/site/intelligence.ts`, `src/layout/pagePlan.ts`, `src/layout/feature.ts`, `src/app/formOutcome.ts`, `src/app/hudKeyboard.ts`, `src/app/development.ts`, `src/app/hudOverlay.ts` and `src/site/linkFilter.ts`. On the measured run those were at or above the gate (most at 100%; `formOutcome.ts` about 99.2–99.5%), but a threshold is a floor for those files, not evidence that every runtime interaction was exercised. Raising a threshold because the suite improves is good; lowering one to make a change pass is not; adding coverage exclusions to manufacture 99% would be a different claim and was not done.
+
+The final unit evidence for this milestone was **85 test files and 3,243 tests passing**. That says those unit cases passed; it does not turn browser-only code into covered lines. Headless Chromium ran many fixture flows for forms, HUD keyboard, development panels, outcomes and the integrated cabin, including the saved integration screenshots and a passing run report, but no whole final end-to-end suite was rerun after every subsequent change, and Firefox did not run those form suites. Real-headset and DOM Overlay behavior were not tested on hardware. Read the per-area notes in [TESTING.md](TESTING.md) rather than treating one suite’s green as all of this.
+
+A literal request for at least 99% test coverage for the whole repository was **not met, and never has been**. The ratchet and per-file gates do not change that. Claiming 99% would require agreeing what scope counts and then a much larger coverage program over the currently unmeasured/low-covered application, canvas, renderers, Workers and server entries, not just the new logic modules. Browser assertions and images can show behavior, but they are not a 99% coverage number.
+
+## Cabin intelligence: what gets a cabin’s attention
+
+A page is not just poured onto the walls in source order. Before `planBuilding` sizes any poster or room, `planCabinPage` in `src/layout/pagePlan.ts` reads the extracted `SiteModel` through the page-intelligence rules in `src/site/intelligence.ts` and returns a plan. `planBuilding` then decides the size and placement of the feature, podium, posters, boards, doors and rooms, and returns those decisions on `BuildingPlan.intelligence` as `{ diagnostics }`. The raw plan keeps the primary form in its blocks; `planBuilding` removes it only when it will actually stand on the podium. The report you can look at in Development mode comes from the integrated plan, not a second guess at what the rooms ought to say.
+
+This is layout intelligence, not a second browser, a safety proof or an understanding of what the page means to a human. It sees the extracted text, structure, links, forms and page’s personalised state. It cannot know that a word is ironic, that a shop’s real stock is wrong, or that an unrecognised destination is sensitive.
+
+### Doors: filtering, then order, then overflow
+
+Main-navigation links are filtered for validity before there is a door contest, using `analyseLink`, and duplicates at the same address are dropped. Paging doors that survive keep their earlier special place; eligible paging doors other than **Previous** and **Next** come before ordinary menu doors, and Previous/Next still flank the far-wall picture.
+
+What remains is not taken flat from the top. If the menu has visible group labels from the page’s navigation structure and more than one group, the first link of each group, in order of first appearance, is taken, then further rounds until the menu is used up. With one group, or no groups, the page’s original order is kept. This makes a long shop menu show its categories rather than eight adjacent links from one aisle, while a flat menu stays as it was. Groups come from the page, not from the app inventing aisles.
+
+Only the first eight doors fit the entrance. The rest are not appended after every poster and room, where a visitor would have to walk past the whole page to find them. They become an entrance-adjacent overflow destination at the start of the first wall run: a board of hatches when there are enough, or a line of links on the opening poster when there are only one or two, still in the same door order. A hoisted search form can come first, with the overflow board after it. Overflow links obey the same content filtering as doors.
+
+### Content, product details and features
+
+The same pass makes small judgement calls and records them: repeated form blocks can be dropped, unsupported forms become explanations instead of controls, invalid or low-value entries in link grids can be removed (or the whole grid dropped), low-value link runs in prose lose their destination while their words remain, and disconnected short text fragments can be dropped or kept for review. Ordinary substantive text, media, tables, lists and link grids are kept rather than rewritten. Product-page work kept item names, descriptions, prices, stock, images and links through this filtering, rather than mistaking their short fragments for interface debris.
+
+Those blocks also feed the room’s opening. `pickFeature` in `src/layout/feature.ts` chooses the far-wall picture, or, with no picture, opening prose for a lead poster. A lead must have enough to it; it can draw on up to three paragraphs, and its window closes at the first non-prose block after prose has begun. That can change which paragraphs open an editorial page compared with earlier runs. Room dimensions are unchanged, but which blocks are placed first, where overflow hangs, and which form becomes primary can legitimately change. The section spacing is still the one described above.
+
+### Forms get attention in a set order
+
+Forms are first-class content in that plan, not stripped before a page is read. The planner first applies form-intelligence support checks, then prefers a single clear task form over a search, while still using a site search when there is no POST task to carry. The exact podium rule, including when a detailed GET search stays on the wall, is under [Seeing them](#seeing-them). A hoisted search is moved once, not copied, ahead of the ordinary reading when it is buried or there is no higher-priority POST; with a competing POST, a near-top search can stay in place. Later rooms still carry that POST form on their podiums.
+
+The diagnostics name these decisions with ids and kinds, such as `navigation` for drops, door choice and overflow; `search` for hoist/keep; `podium` for the form on the podium or why it stays on a wall; and `content`, `form` or `feature` where they apply. They are words in the plan, not hidden measurements. [Development mode](#development-mode) shows them live.
+
+## Forms in rooms
+
+Forms are first-class content now, not stripped with their fields before a page is read. This is Alpha scope: real, labelled controls, submission and basket state, within the limits below. It is not a general-purpose browser engine.
+
+### Seeing them
+
+A form has one of two places, chosen from what its page is for:
+
+- **The room’s central podium.** A page with exactly one supported POST form that has a usable, enabled, visible submit button can make that form primary. It carries on every room’s podium, labelled with the site and with its own name, its method and destination, and its controls. This is what makes a typical product page’s **Add to basket**, a contact form’s **Send**, or a feedback form’s **Submit** the thing you see when you walk in. A POST add form keeps that priority even when the page also has GET filters, because the rule counts POST forms, not whether filters exist. Several POSTs (a basket with a remove form for each line, for example) select no single POST, and a page with no POST has no POST to prefer. The podium is tilted like the room’s existing sign, and its face is a live control surface, not a picture. The form panel must fit one podium page; if it does not, it stays a labelled panel on the walls rather than being clipped.
+- **A preferred site search when no single POST claims the podium.** Search evidence, not merely a box’s presence, identifies a likely search form: an explicit search role weighs most, then a search-typed input, then search words in labels, field names, actions or buttons. It must also have a text query control and a submitter. Among candidates, the planner prefers that role, then input type, keeping the first in content order at the best tier. With no supported single-POST task form, this preferred search can take the primary podium even though it is not a product or contact form. The rival to beat is a POST with a usable submit, not a GET filter form; a POST search can itself be the single POST and is reported as a search podium.
+- **Search placement depends on what the podium face would do to it.** A focused GET search that fits is scaled like a form and can stand on the podium. A detail-rich GET search, with filters, options or other fields, may only fit by shrinking. `planBuilding` measures its unscaled form panel against the podium face and computes the scale that would be used (`podiumScale`: the smaller of face-width/page-width and maximum podium height/page-height). If that preferred non-POST GET search would render below **95%** of its layout size, it is not put on a shrunken lectern. It stays, or is hoisted to, a full entrance wall panel with all its fields and context, and the room keeps the ordinary sign. In the integrated fixture, a focused search’s panel fit the podium, while the approximately 90% scale of the dense filter/results search kept it on the wall. A single POST search form is not denied the podium by this GET readability minimum. A wall search is an ordinary form panel, not a picture: activating its text control opens the same HUD keyboard as any other field.
+- **A control panel in the reading order.** Every form that neither takes the podium nor is replaced for being unsupported is a labelled podium panel on the walls, flowing where it appeared in the page (or first, for a hoisted search), breaking between controls and repeating its heading on later posters. Sorting forms, several POST forms, non-primary searches and forms on pages that are mostly other content are shown this way. A page-wrapper `<form>` is read as both a form and the content it wraps. A form inside a list or card grid that is turned into a board of hatches is not separately shown; follow the card’s link to the page with its form. Shop result cards generally lead to a product page where its purchase form is available. Later rooms still have the primary POST podium, if the page yielded one, while a wall search stays content to read and use on the first wall.
+
+“Supported” is not only about passwords and files. After extraction and before planning, form adapters run `normalizeFormIntelligence`, and the planner applies the same support rules again when it measures an integrated cabin. A recognised unsupported form cannot be the primary, is not kept as controls, and does not stand on the podium: planning replaces it with a non-control paragraph saying it is not supported and naming the reason. [Sending it](#sending-it) describes what is recognised and why that is a heuristic, not a payment guarantee.
+
+A panel/podium shows:
+
+- the form’s accessible name when it has one, then its fieldset legend, its submit button, or its action, plus the site’s title on a central podium;
+- action as method + host/path, so “Add to cart” does not hide where it sends to (credentials, query and fragment are not shown; a path can itself contain a token);
+- text-like controls as controls: text, search, email/url/tel and similar, and number/range; date/time/colour have no native picker or slider, but are shown as text with the page’s constraints. Checkboxes, radio buttons, textareas, selects and buttons are controls too. Selects list up to eight single-choice options or ten multiple-choice options individually; a longer single-select keeps the selected choice and a cycle control, while a longer multiple-select is summarised. Only the first 80 options from the page are read and can be shown, submitted or cycled; the panel notes when there were more, and activating a summarised multiple select cycles to one replacement choice rather than offering a general multi-select editor;
+- labels (`<label for>` or wrapping), fieldset legends and groups, required markers, constraint hints where they fit, disabled and read-only states, and selected options;
+- one dim line counting hidden fields, never their names or values. Hidden CSRF/session fields still go with the form;
+- not a supported form: unsupported controls are not offered. In an integrated cabin a recognised unsupported form has already become the explanation above, so you cannot fill it in, put it on the podium or send it from the form path. Hidden fields in a supported form remain content the form sends, as below;
+- a fixed two-line status beneath the controls: validation problems, what a script said, what the site returned, or whether something failed. Site words are shown as text, never as markup.
+
+Controls must be inside the form element; a `form="…"` attribute does not bring in controls elsewhere in the page. Form actions resolve against the page address, not a `<base href>`. Field labels and buttons use the page’s words, including screen-reader-only product words on an “Add to Cart” button. Required and constraint hints are kept in the page’s fonts and colours as far as a canvas can; “optional” is not separately invented. Forms styling is simplified to readable panels, not a recreation of the site’s CSS box model.
+
+### Working them
+
+Activating a text-like control—an ordinary single-line text/search/email/url/tel-like input, a number or range shown as text, or a textarea—begins one field’s editing session and opens the HUD keyboard. That is true for a podium field and for a form panel on a wall, including a hoisted search; the keyboard does not depend on the form being primary. It is a semi-transparent DOM overlay over a dark backing, showing the field’s label, the form, whether it is required, its current value with a caret, and the live layer. It is the same control you activate through the room’s ray or with the mouse.
+
+On the desktop, activation also focuses a real, screen-reader-labelled but visually off-screen input or textarea. The browser entry remains a text entry (`number` and `range` get a decimal input mode, not a number widget), values are the form’s strings, and ordinary browser focus, selection and editing continue while it is focused. The HUD value and caret mirror that field, and a HUD key changes the same FormController runtime state, then places the hidden field’s value and selection back at the controller caret. HUD pointer-down is prevented so clicking a key does not pull focus away from that field. Your physical or system keyboard therefore keeps working alongside the HUD: type, move the caret, select, then carry on with either. HUD keys are Letters, Shift, Symbols, digits, Space, Left/Right arrows, Backspace, Clear, Enter and Done. This is the layout keyboard’s layers and the form key path, not a second text buffer.
+
+On a headset, activating the field puts the same runtime editing state into the form that the room paints—the controller has no desktop text field to focus. The HUD overlay is the normal typing surface when the WebXR session provides a [DOM overlay](#development-mode); ray-activate its keys as you would any HUD button. The painted podium keys remain a fallback and compatibility path, not the preferred typing surface, and are what a session without a usable overlay can still use. They route through the same form-key code rather than a different set of values. The HUD keyboard is not gated by Development mode; the two Development buttons are.
+
+The physical keyboard’s Enter and the HUD Enter are not new form semantics. In an ordinary single-line field, Enter submits the form by the same path a submit activation uses, with the first usable submit button and its name/value when there is one. In a textarea, Enter inserts a newline instead. Done simply finishes editing and commits the text through the form’s change path; it does not submit. Letters/Shift/Symbols change the key layer, arrows move the caret, Backspace deletes before it, and Clear empties the field.
+
+Only one field is edited at a time, across forms and across desktop and headset entry. Activating another text control replaces it; activating a button, checkbox, radio, select or other non-text control, pressing Done, submitting, changing room, or tearing the building down ends the text-editing state and takes the keyboard away (while values you already put in the form stay with it). A HUD key press does not steal focus from the hidden desktop field. The system keyboard’s composition behaviour is not something the HUD key path imitates key by key.
+
+<p><a href="public/site/images/forms-keyboard.jpg"><img src="public/site/images/forms-keyboard-800.jpg" width="800" height="450" alt="The HUD keyboard open over a Search form in a Fieldfare Market fixture cabin, an invented grocery-style test market, not Tesco, showing the field label, current value “Cable” with caret, and letter, digit and editing keys."></a><br><em>Typing “Cable” into Search on the Fieldfare Market fixture, an invented grocery-style test market, not Tesco. The same form state backs the podium field and the HUD keyboard.</em></p>
+
+IME, multi-field editing and composition were not manually exercised for this milestone. Desktop’s real entry remains the text-editing element; in a headset there is no claim of a system keyboard beyond whatever that browser itself offers.
+
+Buttons and choices work by looking at them and pressing, as poster links do. Selects are choices on the panel rather than native dropdowns.
+
+Choices apply immediately to that form’s state, then any eligible change behaviour can run. Text state updates as you edit, but site code does not: there is no `input` event dispatch, and typing or a keyboard key does not run behaviour. Change behaviour runs through the page’s inline `change` handler, if any, only when text behaviour is committed—on a real desktop-entry blur/Enter (or Escape), with Done/Enter on the HUD keyboard—and for checkbox/radio/select controls when activated. A podium action that instead uses the app’s entry-blur path can put the latest text into the form without dispatching a change handler, and submitting uses the latest state without promising a change event happened first. The app controls the caret and layers; a handler sees the state at dispatch, not every keystroke.
+
+Change behaviour is not a validation gate by itself. A handler that throws, times out or cannot be run is reported in the two-line status and does not, just by failing, make the form unsubmittable; entries and any mutations it managed to make remain. A later submit runs submit behaviour separately or submits natively if there is none. What can persist is `setCustomValidity` text (until you edit that control, the handler clears it, or reset), and other control/element changes applied before a failure. Truncated pages with detected target handlers are different: the change itself is kept but its handler is refused, as below.
+
+Each form keeps its state while you stay in the building, across rooms, but leaving the page discards it. Reset restores the page’s defaults after a cancelable reset handler, if behaviour can run; on pages too large for behaviour, detected target handlers make reset refuse rather than reset, while undetected/no-handler pages reset natively. A timed-out or failing reset handler makes the room keep the live state rather than guess no veto. Desktop text entered in the real input/textarea also lives in form state as you edit; Done, Enter, submission, a blur or navigation decides when behaviour sees it. Leaving the building discards that unsubmitted state.
+
+Unsubmitted fields are not saved to your account, bookmarks, history or session, deliberately: a form can contain private words. That is about what you typed but didn’t send. A field sent by a GET form is part of that request’s URL; if the answer becomes a new cabin, that URL is saved ([below](#sessions-and-baskets)), while a GET outcome that stays in the cabin pushes no results history. Either way, don’t put private words or tokens in GET forms.
+
+### Validation
+
+A form submitted in the room is checked before anything is sent:
+
+1. The page’s own constraints, through the browser’s real form elements: required fields and groups, lengths, types, numbers/ranges/steps, and patterns. `novalidate` on the form, or `formnovalidate` on the button, skips this, as in a browser. Read-only, disabled and hidden controls don’t take part, though successful hidden fields are still sent.
+2. Patterns are **not** run in the browser’s regular-expression engine, because a site can choose one that takes exponential time and would freeze your room. They are evaluated in a WebAssembly QuickJS sandbox with time, memory and stack limits; nested quantifiers such as `^(a+)+$` are refused, not just capped. A pattern whose logic we can’t check safely, or which takes too long, makes the form unsubmittable with “This form’s validation could not be run safely”, rather than a guess that it passed. This runs lazily, only for forms with a pattern, and loads its engine separately from the usual room.
+3. Then any site behaviour that can run, [below](#limited-javascript-for-forms). A custom validator can reject a value the input itself accepts, set a control’s validation message, stop submission, or let it go to the site.
+
+If validation fails, the room shows the browser’s or site’s message, focuses the offending control where it can, stays put, and sends nothing. On a page whose behaviour can run, if custom behaviour fails, times out or asks for something the sandbox can’t do, the submit is **not** sent: this browser does not silently drop a failing submit handler. Forms with only native constraints can still submit when there is no submit behaviour to run. This is not a promise that every change handler already ran or succeeded; see [Working them](#working-them).
+
+### Pages too large or complex for behaviour
+
+Before applying the execution caps, extraction looks through the whole page for inline event-handler attributes (`onsubmit`, `onclick`, etc.) that could touch each form: on the form itself, its controls/submitters, fieldsets, labels, legends, other descendants, or ancestors from which events could bubble. Only the presence, element kind and scope are kept, never handler source, attribute values or form values. The limit that matters is the isolated execution snapshot, not a judgement that a shop is “too big”: among others, more than 4000 extracted elements, more than 400 handlers, too many or too-large scripts (48, or size budgets), or an oversized attribute or handler can mark it truncated. Real large pages can hit this because of one long SVG path or data/gallery attribute, even with ordinary forms.
+
+On such a truncated page, every form starts idle with:
+
+> “This page is too large or complex for HyperSpace to run its site behaviour. Forms may work as ordinary browser forms, but the site’s scripts and custom validation code don’t run.”
+
+If extraction found any target inline handler for a form—not necessarily one for the event being used—that form is **not** treated as an ordinary HTML form. Native validation still runs first. If it passes, submission, a plain-button click, reset, or a change commit then stops with an error leaving entries in place, without confirmation, executor, network, navigation, Ajax or reset. The message names the action, for example “It can’t be submitted here. Your entries are still on the form.” Detection is deliberately conservative and event-agnostic.
+
+With no detected target inline handler, the capped page uses ordinary native fallback: scripts and custom validation code do not run, but a GET form is sent and its answer judged by the outcome rule, a POST form makes its request and outcome, hidden fields are sent, reset resets, a plain button simply stays, and change/text commits only keep control state. Detection sees inline attributes only. Behaviour registered from a script (`addEventListener`, property handlers, framework/runtime delegation), external bundles by themselves, or anything needing layout/parser is not detected or run; if no inline attribute is found, submission can succeed without that behaviour ever running. A detected-handler-free GET still goes through the outcome check under [After a form sends you elsewhere](#after-a-form-sends-you-elsewhere); it does not necessarily become a new cabin merely because it was sent. There is no silent-validator guarantee on truncated pages; the podium notice is the disclosure, not a per-form proof that no custom validation mattered.
+
+### Sending it
+
+Only HyperSpace sends, and only after you activate a submit button, or Enter in a single-line field. Enter uses the form’s first enabled submit button if it has one, with that button’s name/value; if it has none, submission proceeds without a submitter. That is not a recreation of every browser’s implicit-submission rules (which depend on the fields and button). A real browser-equivalent request is built from the form: in page order, named, enabled controls that are successful; checked checkboxes/radios with their values (`on` when they have none); selected options that were read; text and hidden values; textarea line breaks as CRLF; only the button used, with its name/value and any `formaction`, `formmethod`, `formenctype`, `formnovalidate` or `formtarget`. Targets other than this page (`_self` or empty target) are refused, because a 3D room has nowhere to show a new tab. Encodings are form-urlencoded, multipart without files, or text/plain. GET replaces the action’s query as a browser does; POST sends the body. The clicked button can change where and how it goes.
+
+Actions must be http or https with no embedded credentials. A form whose effective action is outside the page’s exact origin—scheme, host and port—asks for a second activation within 15 seconds first, naming the other host; same-origin forms don’t. This is an exact-origin check, not “same site” across subdomains/schemes/ports. Redirects are followed later and aren’t pre-confirmed.
+
+Payment and checkout are not a supported use. This Alpha has no real buying flow, card-entry chrome, account sign-in, payment guarantee or confirmation that an order was placed. Do not use HyperSpace to pay or to sign in to a site; sites’ own terms/privacy and our [Privacy Policy](/privacy/) apply.
+
+Recognised checkout, payment and card forms are different from other ordinary forms now. Form adapters run `normalizeFormIntelligence` when they read a form, and planning applies the same checks. Alongside password and file controls and unusable actions, a supported form can be made unsupported by payment signals such as:
+
+- fields identified by type, name, label or `autocomplete` as card numbers, card security codes (CVC/CVV/etc.), cardholder names or card-expiry details, including some concrete hidden card fields;
+- checkout, payment or order action paths, labels or fieldsets, submit buttons such as “Pay now”, “Place order”, “Checkout” or similar, and submitter-specific `formaction` overrides;
+- combinations whose weights add up to the support threshold (7): for example, a card field on its own, a generic expiry plus a checkout address, or several weaker signals together. A lone “order” address or generic expiry is not enough by itself, and address or contact wording, or card words merely inside a textarea’s value, is not a card control.
+
+Such a form is refused through the same unsupported-form support path as a password or file form: in an integrated cabin it is replaced by its non-control explanation and cannot be filled, podium-carried or submitted. There is no special card-entry interface.
+
+That recognition is a heuristic, not a guarantee or a security boundary. It looks at extracted field/action/button/fieldset signals, not at what a merchant will actually do. It can miss a checkout that uses unfamiliar names, ordinary-looking text/number fields, script-only behaviour, a disguised destination, a later step, or another kind of payment; and it can decline a form whose words look like checkout without being one. Merely having payment words in a textarea value does not refuse it. The absence of detection does not make a real payment supported, safe or okay to send; a form that is not recognised as payment can still be filled and submitted like an ordinary form, just as any ordinary text/number card field could before this rule. Building it this way reduces ordinary accidental checkout/card submission; it does not make HyperSpace a way to buy things, and nothing here verifies card data, merchant legitimacy, fulfilment or PCI compliance.
+
+Redirects are followed manually with the same SSRF checks and caps as the proxy: only http/https, every hop checked, five redirects and the usual time/byte limits. 301/302/303 change a POST to GET; 307/308 keep method/body. What a redirect is allowed to carry depends on the hop, exactly below. Sites that refuse the proxy, challenge it, or need a browser fingerprint it doesn’t have won’t be worked around.
+
+### Full-page answers, and Ajax answers
+
+What happens next depends first on how the page handled the submission, then, for the outcomes below, on what the answer actually offers to a script-free room:
+
+- **A plain POST submission that no script prevented** is still a navigation, even if the site answers JSON, text or an error page. Redirects are followed. The final response is loaded into a new building: its title, HTML and controls, its own error if it had one, at its final address. The current room and form state are gone, as a browser would leave the page. It does not go through the GET outcome comparison below merely because it is a form; the rare exception is a script-driven navigation from a form that then leaves through the same navigation path described there.
+- **A POST with nothing to display**: a 2xx response with no content (204, or an empty non-HTML body) leaves you in the room, says the site accepted it, and reads the original page again with GET, never replaying the POST, showing the fresh basket/content and any message. If that refresh fails, the form outcome is still reported and the room kept, with a warning that the page may be stale.
+- **A script preventing the default and using `fetch` or `XMLHttpRequest`** is Ajax. The handler runs to completion in the sandbox and its requests are performed under the same limits; what it does with the answer decides what you see. The app only sends initially same-origin Ajax targets; a same-origin request may redirect elsewhere, with whatever can cross that hop under [Keeping it safe](#keeping-it-safe), and the handler can read the final response across origins without CORS. The room stays put. Response words and field changes show at the podium, and a successful POST that could have changed state makes the app read the page again with GET afterwards and put its fresh basket/count into the room. If a same form is still on the refreshed page, the typed values and message are kept on it; a redesigned/missing form can’t carry them. A GET handler that returns another whole HTML page may replace the content without inventing a history entry. If the handler instead asks for a full-page navigation (`location`, `replace`, `pushState`), that is one of the outcomes under [After a form sends you elsewhere](#after-a-form-sends-you-elsewhere), reported as a push navigation rather than reproducing each browser history API distinction. Handler navigation takes precedence over an Ajax response if both happen; timeout/error without prevention fails first.
+- **A script preventing the default but doing nothing** is a client-side result: stay, show whatever it changed or said, and if it said nothing, say that it stopped without a reason rather than pretend it submitted.
+
+Failures keep your values and say what happened. A timed-out or failed request that might have reached the site is reported as such: don’t press again without checking the basket. Client-side validation/Ajax timeouts and messages come from the sandbox or the site, marked as far as we can; nothing is injected into rooms as HTML.
+
+This is enough for ordinary, server-rendered baskets: browse to a product, fill or choose what the form offers, Add to basket, then open Basket/Cart like any other page. The fixture in `tests/fixtures`/Playwright exercises search and filtering, native full-page add, Ajax add, both success and error messaging, and basket views. It is not a promise that every shop’s JavaScript cart, account or checkout will work; see [Limitations](#limitations).
+
+### After a form sends you elsewhere
+
+Native GET forms, and script-triggered navigation outcomes that reach the app’s `finishFormWork` navigation path (`visitSite(..., true)` before this rule), no longer replace the building as soon as the request is made. After submission, the app invalidates its site/preview/page-info caches as it did before, fetches the target’s final model, compares what that final response offers with the current page, and only then decides. This is a readable-content check, not a search-engine relevance judgement and not proof that results match what you meant.
+
+- **Changed, readable results or content enter the cabin.** A response with readable text beyond boilerplate, meaningful structure such as images, a links/results list, a table, a form worth working, or no-results wording can be a new room. No-results text, images and forms count; a full results page carrying a “please enable JavaScript” note still enters, because the rest of it is readable. Entering pushes one history entry, as an ordinary navigation would, and the new cabin is the results. A final URL reached after redirects is the URL whose content is judged and entered.
+- **A script-only or otherwise unreadable page stays in the current cabin.** An empty application shell, “JavaScript required” placeholder, loading skeleton, no other readable content, or a page whose only form is not new is not somewhere to walk into. You keep the current room, the form and its values; the form gets a red error status saying **“This page didn’t provide readable results. It may need JavaScript; your entries are still here. Try an ordinary browser.”** and the HUD shows the same message.
+- **A problem response stays too.** A 403, 500, other HTTP/site problem or error page does not become a room replacing your form. The status names the problem, such as `The site answered with HTTP 403: … Your entries are still on the form.`, and your entry state remains. A network/load failure also stays and reports what failed.
+- **The same visible page stays too.** If the page has readable content but its rendered model is unchanged, submitting again for another query does not pretend a new cabin exists. Different URL or changed hidden token alone do not make it new; the comparison is about visible content/features, not merely the address or hidden field values. The status is **“The site returned the same page for this request. No new results or content were shown; your entries are still here.”**
+
+Staying is not a navigation: no new room, no history entry, no teardown of the current room, and no resetting the form to its defaults. The typed values and the red runtime status remain on it, and Development mode’s form attention can show that status and message. Submitting again is possible, but this is not a basket/transaction guarantee. Cache invalidation still happens before the decision, so a form likely to have changed the site does not leave earlier pages fresh merely because its answer stayed here; a preview already in flight can still finish afterwards, as before. Focus and editing are not kept as a live typing session: submission ends editing, and the status is a message to read, not a promise that the caret, field focus or exact productivity state survive for immediate continued typing. POST full-page navigation and Ajax outcomes keep their own semantics above; only the rare script-navigation path that uses this same outcome flow gets this comparison.
+
+<p><a href="public/site/images/forms-results.jpg"><img src="public/site/images/forms-results-800.jpg" width="800" height="450" alt="A Fieldfare Market fixture results cabin, an invented grocery-style test market, not Tesco: a detail-rich Search form kept as a wall panel with filters, plus results on posters and a menu board, with no form on the podium."></a><br><em>A filter-rich Search on the wall rather than a shrunken podium, and its results cabin, on the Fieldfare Market fixture, an invented grocery-style test market, not Tesco.</em></p>
+
+### Sessions and baskets
+
+Sites’ cookies are not shown to your browser, and your HyperSpace sign-in cookie/Authorization is never sent to them. Instead, **entry-page requests and form/Ajax requests** use cookie jars kept in the app server’s memory. Cabin previews, link titles/logos and search-result dressing use plain cookie-free fetches. That stops a preview from using this browser’s site jar or putting something in its cookie-backed basket, and keeps door labels from being cookied for you. It cannot stop every effect: a URL can itself name a basket or token, a non-compliant site can make a plain GET change state, and sites can vary by address/client. Previewed titles/logos/descriptions may be kept as described above.
+
+Each browser stores an opaque token in local storage (`vr-browser.site-jar`), used to name its jars; if storage is unavailable, it lasts only for that page visit in memory. Jars are further split by the caller: your account when signed in (`u:<account>`), or the client address without accounts (`ip:<address>`; behind a trusted proxy, the last forwarded address). Two signed-in people using one browser profile therefore don’t ride each other’s site sessions, because the account key differs even with the same token; signing out changes the caller to the address, and a public/non-account profile shares its jars as a browser profile shares cookies. Signing out or deleting your HyperSpace account does not erase this local token, and clearing site data only makes your browser forget it. In either case the server-side jars remain until they expire or the server restarts/evicts them, though a forgotten token can no longer select them from that browser; account-synced history is separate and isn’t cleared by clearing site data.
+
+Jars are **host-only**, never widened by a `Domain` attribute to a suffix or public suffix; a `Domain` is accepted only when it exactly equals the request host, and the stored cookie stays host-only. Paths, Secure (HTTPS only), expiry/Max-Age, deletion and duplicate rules apply. Size/count limits apply too: per-host and whole-jar counts/bytes, response-header size, at most two hours idle or 24 hours from creation, whichever comes first, and removal when the store is full. Cookies aren’t sent to other origins even same-site ones, and `SameSite` is not used to relax that: the rule is exact origin (scheme, host and port), not “last two labels”, and even `SameSite=None` doesn’t cross it. This is stricter/different from a browser’s site model.
+
+A room’s **assets aren’t jarred**: images, fonts and media loaded as room assets don’t get the token. An entered page’s HTML does, and so do the stylesheets and `@import`s fetched to lay that page out (with cookies, and any `Set-Cookie` they return stored). Form submissions, Ajax and eligible same-origin behaviour scripts use them too. A preview never does. Baskets/form HTML aren’t fetched through personal asset requests the way a browser might; only those content/data paths use jars.
+
+Requests using one jar to one origin go one at a time, across entry pages, CSS, form posts and Ajax, because otherwise two requests could arrive before either got a cookie and build separate baskets, stranding a form token. That serialises that browser’s jar traffic to that origin; it doesn’t make another jar/origin wait, and doesn’t queue ordinary room asset fetches.
+
+Site cookie values cannot be read by podiums, posters or your account/friends/feeds, and aren’t returned to the browser; hidden form fields can be read/sent because they’re page content, which is what a form is. Preview titles/logos come from cookie-free responses, but the room you entered uses the jar, so account-like pages can show personal titles; link-door previews fetch their target URLs without cookies but those URLs may carry their own data.
+
+**Submitted form values can be saved in your history when the results are entered.** Unsubmitted field contents aren’t. But an ordinary GET form sends its successful named controls—hidden CSRF/session fields included—as the results URL’s query. When that outcome enters a new cabin, the navigation is pushed like any other page into:
+
+- this browser’s local `vr-browser.session` history when you don’t have an account, and
+- your HyperSpace account’s `/api/state` history when you do, making it available on your other signed-in browsers/devices, until you overwrite that history or delete the account.
+
+When [After a form sends you elsewhere](#after-a-form-sends-you-elsewhere) keeps you in the current cabin instead, no results URL is pushed, so those submitted GET fields are not newly written to your history by that submission, although your current page, caches, account history and any earlier visits remain as they are. The same history rule applies to a final URL reached after a POST redirect, and titles can name personal pages either way. Don’t put private words or tokens in a GET form, and don’t visit/bookmark a page whose URL/title you wouldn’t want remembered. HyperSpace accounts don’t log you into sites, synchronise baskets across devices, or offer site registration, and a basket follows only this browser profile plus that server’s jar until it expires/restarts. Checkout is outside this Alpha. A site’s later form, if unrecognised by the heuristic above, can still be sent rather than being made safe by checkout words in its address.
+
+See [CABIN-FORMS-REPORT.md](CABIN-FORMS-REPORT.md) for the implementation/test/Tesco live-site report behind those changes.
+
+## Development mode
+
+Development mode is for examining how a cabin was made, especially while developing HyperSpace. It is **off by default**: `development.enabled` is `false` in `public/config.json`, and the setting is deployment configuration (`AppConfig`), not a Settings-page toggle for each visitor. To use it, set it to `true` and start/reload the app with that config. The config is read when the app starts, so an already-open app does not turn it on by itself. Turn it back off for ordinary use.
+
+When it is on, two distinct HUD buttons appear alongside the usual controls: **Original** and **Decisions**. They are separate buttons, not one “development mode” button; press either to toggle its panel, press the same one again to close it, or press the other to switch panels. They are real 3D HUD controls: mouse them through the pointer/ray path, or point at them with a WebXR controller and pull the trigger. They work while a headset session is presenting, but a DOM panel in a headset also needs the overlay described below.
+
+<p><a href="public/site/images/forms-cabin.jpg"><img src="public/site/images/forms-cabin-800.jpg" width="800" height="450" alt="A HyperSpace cabin for the Fieldfare Market fixture, an invented grocery-style test market, not Tesco: category doors, an entrance-adjacent menu board, posters and a Search form on the central podium, with Original and Decisions buttons on the HUD."></a><br><em>A cabin from the Fieldfare Market fixture, an invented grocery-style test market, not Tesco. The central Search podium, doors and entrance board follow this cabin’s plan.</em></p>
+
+### The panels
+
+Both panels are responsive DOM overlays over a dark, semi-transparent backing, readable at phone and desktop widths, with scrolling when the content is longer. They can take mouse/touch input and keyboard focus: the slider is a labelled range input, the Close button and panel controls are keyboard reachable, and focus outlines stay on the overlay rather than moving the walker. Real HUD ray activation opens them; that is separate from using the keyboard inside them.
+
+Each panel has a centred horizontal slider labelled **Transparency**, with the note **“0 opaque · 100 clear”** and a live output percentage. Higher values are more transparent; 0 is fully opaque and 100 lets the backdrop show through entirely. It starts at **25%** (a 75% opaque panel background). Changing it restyles the open panel immediately. The value stays as you switch between Original and Decisions and across ordinary panel toggles, but it resets to 25% when the building is torn down or rebuilt and on a fresh page load, along with the panels themselves.
+
+**Original** shows the script-free layout document HyperSpace actually fetched and laid out for this cabin: `SiteModel.source.srcdoc`, scaled to the panel width and scrollable, inside a sandboxed iframe. Alongside it are the cabin URL, any different page URL the model reports, and the final response URL after redirects when the source carries one (even if it is the same address); if no final URL is reported, the panel says so. This is not a pixel-perfect browser screenshot, a live embed of the original site, or a newly sandboxed execution of its JavaScript. Site scripts did not run in that document, and there is no original DOM to query. A layout is browser-dependent in real life; cookies, bot protection, client differences and server responses can make what HyperSpace fetched different from what you would get in an ordinary browser. Opening it can ask the app’s proxy for the document’s already-rewritten images or fonts again, subject to the source’s CSP and `no-referrer` policy; that can reach the proxy and, on a miss, the site serving a resource, but it does not execute site scripts, keep site cookies for room assets, or make links/forms into working shortcuts. It is a panel to inspect, not a page to operate.
+
+**Decisions** shows the rendering decisions for the cabin actually open. Where the plan carries `BuildingPlan.intelligence`, it lists the diagnostics in order with their ids, kinds, subjects, actions and reasons: door drops and selection, category-diverse order, overflow placement, search hoist/keep, the podium or why a form stays on a wall (including the measured scale behind a search-podium refusal), and content decisions such as filtering or fragment review. It also shows the page and any problem status, blocks before and after ignore rules, links, ignore-rule matches, rooms/posters/doors derived from the plan, which form is on the podium, and form attention/outcomes: focused control labels, whether the typing layer is active, status and any non-idle message. These are diagnostics and derived layout facts, not a hidden rerun of the planner, and diagnostics that are absent, malformed or omitted are said to be so; the panel then labels the room facts as derived instead of presenting them as planner reports. It refreshes on form state and outcomes and on room changes while open.
+
+<p><a href="public/site/images/forms-development.jpg"><img src="public/site/images/forms-development-800.jpg" width="800" height="450" alt="The Decisions development panel over a Fieldfare Market fixture cabin, an invented grocery-style test market, not Tesco. Transparency is at 0 (an opaque panel), with planner diagnostics for doors, overflow, search, podium and content, and room facts."></a><br><em>Decisions in Development mode on the Fieldfare Market fixture, an invented grocery-style test market, not Tesco, with Transparency at 0% (fully opaque), so the diagnostics read against a solid panel. The diagnostics shown are the cabin’s own plan, not a mock-up.</em></p>
+
+### Panels and keyboards in a headset
+
+The 3D HUD itself is in the scene, so controller-ray activation works while a WebXR session presents, with or without a DOM overlay. DOM content is different. HyperSpace asks WebXR for an optional DOM Overlay through three.js’s `VRButton` (`domOverlay: { root }`, with `dom-overlay` as an optional feature), using the same overlay root as the HUD keyboard and the development panels. Support varies by headset and browser: a session that grants one can show those DOM surfaces over the immersive view; one that does not cannot. Optional means headsets without it can still enter VR.
+
+When a session presents without a DOM overlay, the app flashes a warning that panels cannot be shown there. With Development mode on, that warning names the development panels; otherwise it points you to the podium typing keys. This is not a promise the overlay was granted, and there is no separate way to force DOM into a session that refused it. The painted podium keys remain the existing fallback/compatibility path for typing there. Development panels themselves have no painted equivalent, so they are unavailable in such a session; use a desktop browser, or a headset browser that grants a DOM overlay. Automated tests exercise the HUD keyboard and development buttons in Chromium through a ray/presenting seam, but they do not drive a real headset session, real controller hardware, room-scale comfort, or an actual DOM Overlay grant. Desktop behavior is what has been verified headlessly; no physical headset validation is claimed.
+
+## Limited JavaScript for forms
+
+A site’s validation and submit behaviour is useful and often necessary, but running that site’s scripts inside HyperSpace would compromise the app: its origin holds your signed-in account cookie, local storage, friends, feeds and the proxy. A form validator is not trusted code just because the page you’re reading shows it.
+
+So there are two layers, deliberately not a browser engine:
+
+1. **The page you see never gets scripts.** The layout iframe keeps its scriptless sandbox and CSP, scripts/handler attributes are removed, and no site script is evaluated by the layout document or the app page. Nothing a site does can touch the app, another site, your headset controls, or any room except through the narrow results described here.
+2. **On a page within the execution limits, form behaviour can run in an isolated QuickJS sandbox**, in a Web Worker on your device, when a page voluntarily ships inline handlers or inline scripts that could matter, or such scripts plus eligible same-origin external ones. It gets a synthetic DOM over the extracted form/elements: fields and their values/checked/selected state, attributes, labels, basic `querySelector(All)`, forms, events, constraint validity supplied by the browser, `preventDefault`, and simple style/text mutations. It has no layout, CSS engine, images, browser storage, cookies except the page text it was given, timers, workers, modules, navigation, or arbitrary DOM/parser. `eval`/`Function` stay inside the sandbox and are bounded, but modules are not loaded.
+
+Pages over the execution snapshot limits do not get this sandbox, even if they ship behaviour; the capped-page rule cited above decides whether a form may submit natively or must refuse a detected inline handler.
+
+Execution is bounded, on pages whose snapshot isn’t truncated: a context is created lazily on the first behaviour and kept for that building; scripts, elements and output are capped; 48 MiB memory, a 512 KiB stack; a registration budget (~1.2 seconds) and per-event budget (normally under a second for synchronous behaviour, up to 15 seconds when a handler plausibly waits for the network); an interrupt deadline; and the Worker is terminated if it overruns its last-resort timeout. An infinite `while (true) {}`, a recursive function, a huge allocation or an adversarial pattern stops that handler, not your room. After a fatal overrun the context is not reused for later events. Registration/script exceptions don’t automatically kill a form: later scripts still run, and outcome is judged by the selected submit/click/reset handler. A submit/click/reset handler that itself blew up fails that action rather than being skipped. Change-handler failure is different, as above. A truncated page never gets this executor; see [Pages too large or complex for behaviour](#pages-too-large-or-complex-for-behaviour).
+
+Network is **not** available to handlers while they register, while native/pattern validation runs, while typing, or for a change commit. External script files for eligible behaviour are fetched separately through the proxy during registration, with the page’s jar; that is script loading, not a handler’s network. After you activate, network becomes available to a submit, plain-button click or reset handler (not a change handler), only through the sandbox bridge: GET or POST, absolute or page-relative http/https, JSON/text body, a handful of ordinary fetch headers allowed by the endpoint (below), up to a few requests and capped bodies/responses. A submit-time custom validator runs in that handler call, so it can use the network before deciding. The app requires the behaviour’s chosen Ajax target to be same-origin with the page; actual form posts can initially target another origin without this restriction, untrusted as below. Handlers never see cookie values. Browser-style Ajax can read its response inside the handler; navigation it asks for is reported, not performed. What happens on redirects is precise below. HttpOnly cookies are never visible to the handler, though hidden input values are page content.
+
+Only same-origin targets chosen by the page’s behaviour are performed for Ajax in the app: an absolute or relative URL resolving to another origin is refused rather than passed through. A same-origin Ajax URL may redirect elsewhere, however; Ajax isn't CORS-limited and the response returned to a handler can be cross-origin, but untrusted hops carry no jar/site credentials, as [Keeping it safe](#keeping-it-safe) spells out. Treat that as a non-browser fetch through HyperSpace, not as proof the other site participated in CORS.
+
+Site code that tries to exfiltrate through a form, hide a destination, set another form’s field to a message, throw, spin forever, or tamper with anything outside its sandbox changes only its own outcome or is cut off; the app applies only known per-control value/checked/disabled/custom-validity changes from this form and turns all other element text into plain podium messages. It cannot make the room add a link, load an image, run account code, read your bookmarks, or submit a request you didn’t activate. It can read the rendered form/page snapshot it was given, including hidden fields’ values and other forms’ markup/values, and can send what it reads through an allowed activated request.
+
+This is intentionally not “general JavaScript support”. A page with **only** external scripts gets native form behaviour, with its validation/buy scripts not run, because downloading and executing every analytics bundle to make one form work would both break under cap and widen what must be trusted; a shop can still use server-rendered attributes and ordinary posts. A page with inline form behaviour can pull in bounded same-origin scripts, but large webpack/React bundles, modules, and framework behaviour usually won’t work. Pages over the execution snapshot limits follow [the capped-page rule](#pages-too-large-or-complex-for-behaviour), not this sandbox. A shop whose search, filters or basket are implemented entirely in client JavaScript, or behind bot protection, may open as incomplete rooms, fail validation/submit, or not be addable/viewable at all. The assessment used Adafruit Industries, below, because it serves real HTML forms; scripted shops are a separate, harder problem.
 
 ## Limitations
 
-- **JavaScript doesn't run**, by design: running arbitrary sites' code on this origin would
-  be unsafe. Pages built entirely by scripts open as an empty room, with a message saying
-  so. Server-rendered pages work well. Rendering such pages would take a headless browser on
-  the server.
-- **No sessions or forms.** Cookies are never sent, so there is no signing in, and forms
-  aren't shown. Sites behind bot protection may refuse the proxy.
+- **Limited JavaScript, not a browser engine.** Pages built entirely by scripts open as an empty room, with a message saying
+  so. Detected form behaviour gets the sandbox above; unrelated page scripts do not, external-only script sites get native forms only, and anything needing layout/CSSOM/modules/storage/WebSocket/etc is out. Server-rendered pages work best.
+- **Sessions are kept only while this browser uses that site through this server.** Entry-page and form requests use per-browser, server-side, in-memory cookie jars, explained under [Sessions and baskets](#sessions-and-baskets). There is no cross-device login or site-account synchronisation, nothing persisted after a server restart, and no guarantee a site accepts our client. Sites behind bot protection may refuse the proxy, and HyperSpace doesn’t disguise itself. Jar clearing, SameSite rules, cache lifetimes and form values in history have their own caveats there.
+- **Forms inside card grids/link boards are not independently shown.** Follow hatches to product/content pages; see [Forms in rooms](#forms-in-rooms).
+- **No real login, payment or signing-in flow.** Password and file controls are refused, and recognised checkout/payment/card forms are refused as [Sending it](#sending-it) describes; there is no checkout/payment UI, account registration or supported site sign-in. Recognition is heuristic, so other forms can still be filled and sent, and an unrecognised real checkout could be too. Absence of detection does not make payment supported or safe. Don’t use it for payment or credentials.
+- **Large/complex pages don’t get form behaviour.** See [Pages too large or complex for behaviour](#pages-too-large-or-complex-for-behaviour): detected inline handlers block the action; otherwise forms may work only as ordinary HTML while scripts/custom validation are skipped.
 - **Very short text with nothing to join**, under about 25 characters, is left off the walls if
   the page has other content. A sentence alone on a page, with no other text, still gets a poster
   rather than being lost.
@@ -593,18 +835,27 @@ exists with `?debug` in the URL, and their interactions go through the real rayc
   to get past that. A site that answers 403 Forbidden, as eBay does, gets no cabin: its plot
   stays empty, and in the bookmarks list it's marked with an asterisk and a note saying why.
   That's remembered for a day, then the site is tried again; **Refresh titles and logos** tries
-  it at once. Amazon answers with a bot challenge instead. Other shops, such as IKEA and John
-  Lewis, respond normally.
-- **Real headsets:** VR input logic is unit tested, but automated tests don't drive a real
-  WebXR session. Check comfort, performance and how the HUD sits on your device. The textured
-  rooms use more GPU than before.
+  it at once. Amazon answers with a bot challenge instead.
+- **A reported Tesco issue is not a Tesco result.** Someone reported Tesco search trouble in HyperSpace. What this environment actually found is narrower: Tesco’s homepage, category and search pages all answered Akamai **403 Access Denied**, through curl, headless Chromium and headful Chromium with automation/UA exposed, with preview/entry forced where that was tried. No real Tesco page content was accessed; no Tesco form was found or submitted; no results were seen; and no Tesco-specific bug was proven. The normal app bookmark preview got 403, so its hut stayed hidden for about a day via blocked-sites; forced diagnostic entry rooms had titles such as Access Denied/Error. Search behaviour reported for Tesco could be a block, an error, client-rendered content this app cannot show, or a separate feature gap; these checks cannot distinguish those. Do not read the generic cabin/search/form improvements here as a fix for Tesco, as measured Tesco functionality, or as evidence that any Tesco request would now succeed. The GET-outcome and keyboard evidence comes from local fixtures, not Tesco.
+- **Fieldfare Market is a fixture, not a retailer.** The shop pages used for the integrated forms/cabin tests and for the `forms-*.jpg` captures are invented grocery-style test pages served by the test suite, called Fieldfare Market. They are not Tesco, not affiliated with any supermarket or brand, not a trading business, and not evidence about real product availability, prices, baskets, checkout or search. Deterministic pass/fail interaction there shows how this app treated that fixture, not how any real shop behaves.
+- **Live cabin smoke happened after integration, but is still not a guarantee.** On 18 December 2026, the then-built app (Chromium/software WebGL, fresh contexts, ordinary automation, no stealth or access-control bypass) was exercised against these pages. Adafruit Home opened a two-room cabin with a fitted Search podium (98% face scale), six eligible nav doors, product hatches and a capped-page notice; a real ray activation plus typed HUD `pico` then Enter submitted GET and reached `Search Results for 'pico' on Adafruit Industries` (second room products/forms/pagination). A separate read-only Product 3922 cabin showed its Add to Cart POST on the podium, Search on a wall panel, and the same notice; Add was never focused, changed or activated, and no basket/cart request was made. GOV.UK Home showed a Search podium and only Menu as an eligible door; real HUD `tax` Enter reached `tax - Search - GOV.UK`; result filters were kept as wall panels, but room 0 was filter/chrome-heavy and the result list lived behind Next doors. Wikipedia Main Page opened with Search podium; real `HyperSpace assessment` search reached `HyperSpace assessment - Search results - Wikipedia`; it had no eligible nav doors and hatches included article links. Excalidraw yielded only a JavaScript-needed paragraph; YouTube yielded no readable blocks with a no-JavaScript message; neither is presented as working app content. Doors, labels, posters and outcomes were compared with planner state; no confirmed placement/focus regression was found. Earlier on 17 December, native Adafruit product/cart/basket behavior was exercised in a separate assessment; that is prior evidence, not a post-integration basket guarantee. Resource 403s, article telemetry and personalization flags also occurred; those runs were one time-bound observation per page, not site certification, and later site behavior can differ. On the 18 December smoke, room 0 often framed mostly front/podium content while side walls were edge-on or behind the HUD, body/filter text was small at spawn, and search/results could sit behind room navigation; leaning on walls was possible but readability was not independently certified. Consider those real Alpha limits, not merely test status.
+- **Feature and navigation regressions:** the product fix in `planCabinPage`/`feature.ts` keeps product details through filtering, and targeted unit/integration tests pass, but the feature window now closes at the first non-prose block after prose has begun. That can legitimately alter which paragraphs lead an editorial page. Door order and placement are intentionally different from before (grouped round-robin, paging first, overflow at the entrance), which can also change what a returning layout feels like. These are not claims that every editorial lead is chosen as an editor would choose it.
+- **Real headsets:** input logic and the HUD keyboard/development controls have Playwright coverage through a browser ray/presenting seam, including real ray activation on fixture controls and keys through the same path. Desktop layout and behavior are verified headlessly in Chromium; Firefox gets its existing scoped set, with no form execution. Tests do not drive a physical WebXR session, controller hardware, comfort/performance, every headset browser, or an actual DOM Overlay grant, and no physical headset has validated this milestone. Painted podium keys remain fallback/compatibility, not proof of headset usability. Check those on your device. The textured rooms use more GPU than before.
 
 ## Keeping it safe
 
-The proxy is what's worth abusing: it fetches pages on behalf of whoever asks. It refuses private
-and loopback addresses (checked at connection time, which also stops DNS rebinding),
-non-standard ports, non-web schemes and cross-site callers, and caps size and time. On a server
-anyone else can reach, also turn on signing in, so that only people with an account can use it.
+The proxy and form endpoint are what's worth abusing: they fetch and send pages on behalf of whoever asks. They refuse private and loopback addresses (checked at connection time, which also stops DNS rebinding), non-web schemes and cross-site callers, cap size and time, and throttle per person/address. “Standard ports” here means web ports 80 and 443, plus the also-allowed alternates 8080 and 8443, not every port a site might use. On a server anyone else can reach, also turn on signing in, so that only people with an account can use it. The form endpoint additionally requires a same-origin JSON request, only accepts form fields/text bodies up to fixed limits, and never forwards your browser’s `Cookie`, `Authorization` or similar headers; it uses only jar cookies described above, for matching targets. It cannot be used to post to `file:`, `javascript:`, URLs with credentials, or in a simple cross-site form forgery.
+
+Redirects are re-checked for scheme, credentials, address, port, count and time at every hop. What they may carry depends on whether that hop is **trusted**, and trust is decided once and kept conservatively:
+
+- The first hop is trusted exactly when its origin equals the initiator origin (for form/Ajax requests, the page the behaviour comes from when given; otherwise the request target). Without an initiator, the first target is its own initiator.
+- A redirect to a different origin turns trust off permanently, even if a later redirect returns to the first origin. Merely continuing same-origin hops keeps it.
+- A trusted hop may receive: jar cookies under the same fixed-initiator policy; allowlisted site headers—`Accept`, `X-Requested-With`, CSRF-token header names, and arbitrary non-forwarded `X-*` headers supplied by the behaviour (equivalent infrastructure headers are refused); the form `Content-Type`; and a fragment-stripped `Referer` equal to the full page URL, including any query. If the hop method is POST, it may also receive the page origin as `Origin`; when 301/302/303 turns a POST into GET, there is no `Origin`. Method/body follow the usual rules.
+- An untrusted hop receives none of those: no jar cookies, no site/custom headers other than a supplied `Accept`, no `Referer`, no `Origin`. A 307/308 still preserves method and body byte-for-byte and sends `Content-Type` when a body is present; that body can contain form values or tokens the original site expected to go elsewhere, so a cross-origin 307/308 can carry them even though cookies/headers don't. 301/302/303 drop the body as described. If a later hop returns to the initial origin, its headers stay stripped; the fixed-initiator jar policy can still send that origin’s jar cookies, but never another origin’s.
+
+An ordinary cross-origin form post is untrusted from its first hop: body, `Accept` and, for a body, `Content-Type` may go; your jar cookies, `Referer`, `Origin` and site headers do not. An Ajax request initially must be same-origin in the app, but may redirect to an untrusted hop and let its handler read that hop’s non-credentialed response; CORS isn't enforced on that response. A form's redirects are followed the same way whether GET or POST. This is not browser redirect metadata fidelity; it is HyperSpace’s documented boundary.
+
+Form intelligence classifies support; it does not make a submission safe, authorised or successful. Recognised password, file, checkout, payment and card forms are refused as [Sending it](#sending-it) describes, but that is a heuristic over the page’s extracted signals, not a detector for every real payment, account, health or other sensitive form and not a judgement about the recipient. Unrecognised forms can still be sent, including fields whose words merely resemble checkout, and recognised refusal is not a promise about what an allowed form’s site will do with its data. Treat any form you activate as sending that data to that site under its terms, and do not send what you would not send through that site itself. Form behaviour is sandboxed as described under [Limited JavaScript for forms](#limited-javascript-for-forms); pattern checks have their own sandbox, and capped pages don't run behaviour at all. Site JavaScript never runs in the app origin, a room, the hidden layout document, or with network/session/DOM access beyond that facade. Treat any remaining ability to use a site as that site behaving normally for this browser session, not as trusted code.
 
 ### Signing in with Google
 
@@ -782,6 +1033,7 @@ than failing; only sustained overuse is refused, with `429` and a `Retry-After`.
 | Starting to sign in | 20 times in 10 minutes per address | |
 | Saving bookmarks, settings, your name, where you are or feeds, or deleting the account | 120 times a minute together, up to 500 sites and 20 feeds (the app saves where you are at most every few seconds) | |
 | Inviting friends | 10 emails a day per person, sending again included | |
+| Form/Ajax submissions | As the proxy; a site can also be throttled or answer `Retry-After` | |
 | The contact form | 5 messages an hour per address, 100 a day in all | |
 | Reading feeds | As the proxy; a feed read in the last 15 minutes is free | |
 

@@ -132,12 +132,12 @@
           <article class="card reveal">
             <span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 9a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-3l-1.6-2a1.8 1.8 0 0 0-2.8 0L9 17H6a3 3 0 0 1-3-3z"/><circle cx="8" cy="11.5" r="1.5"/><circle cx="16" cy="11.5" r="1.5"/></svg></span>
             <h3>Headset testing</h3>
-            <p>The VR input is unit tested, but nothing beats a real device. Reports on comfort and performance on Quest and other headsets help a lot.</p>
+            <p>The VR input is unit tested, and the HUD keyboard is exercised through a fake presenting state and real rays on fixture forms, but automated tests don’t drive a real WebXR session, grant a real DOM Overlay, or validate a headset’s comfort or keyboard. Development panels have the same limit. Reports on forms, panels, comfort and performance on Quest and other headsets help a lot; text entry and Development mode on a real device are especially untried.</p>
           </article>
           <article class="card reveal">
             <span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="7" y="8" width="10" height="12" rx="5"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8M3 13h4M17 13h4M4 8l3 2M20 8l-3 2M4 19l3-2M20 19l-3-2M12 12v8"/></svg></span>
             <h3>Sites and bug reports</h3>
-            <p>A page that comes out wrong, ideally with its address and a screenshot, is the most useful thing you can send. <a href="#get-in-touch">Tell us about it</a>.</p>
+            <p>A page that comes out wrong, ideally with its address, what you expected, and a screenshot of non-personal content, is the most useful thing you can send. For a form or cabin-planning problem, include the page, the control or link you used, and what the room said; the fixture tests demonstrate some cases, but they are not proof about your site. Don’t send real card numbers, passwords, tokens, private basket/account pages, or Development-panel screenshots containing them. <a href="#get-in-touch">Tell us about it</a>.</p>
           </article>
           <article class="card reveal">
             <span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/></svg></span>
@@ -174,11 +174,11 @@
           <h2>Finding your way around</h2>
           <p>A page travels: <em>proxy → sanitize → hidden iframe → extract → paginate → plan rooms → three.js</em>.</p>
           <ul class="tree">
-            <li><code>src/site/</code><span>Reading a page: sanitizing it, laying it out in a sandboxed frame, and extracting its text, pictures, styles and links. Tag adapters live in <code>tags/</code>.</span></li>
+            <li><code>src/site/</code><span>Reading a page: sanitizing it, capturing inert form behaviour, laying it out in a sandboxed frame, and extracting its text, pictures, styles, links and forms. Tag adapters live in <code>tags/</code>.</span></li>
             <li><code>src/layout/</code><span>Flowing content onto posters, planning rooms and walls, and laying out villages, paths and trees.</span></li>
             <li><code>src/scene/</code><span>The three.js world: cabins, doors, hatches, rooms, environments, sky, trees and decorations.</span></li>
-            <li><code>src/app/</code><span>The app itself: movement, the HUD, panels for bookmarks, places and settings, and WebXR.</span></li>
-            <li><code>server/</code><span>The Node server: the proxy, sign-in, accounts, feeds, friends and email.</span></li>
+            <li><code>src/app/</code><span>The app itself: movement, the HUD, panels for bookmarks, places and settings, WebXR, and form state, validation, Worker clients and submission outcomes.</span></li>
+            <li><code>server/</code><span>The Node server: the proxy, temporary per-browser site cookie jars, guarded form/Ajax requests, sign-in, accounts, feeds, friends and email.</span></li>
             <li><code>tests/</code><span>Unit tests in <code>unit/</code>, end-to-end tests in <code>e2e/</code>, and stand-in sites in <code>fixtures/</code>.</span></li>
           </ul>
         </div>

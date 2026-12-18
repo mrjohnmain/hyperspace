@@ -15,7 +15,8 @@ function navList(el: Element, ctx: WalkContext, page: ExtractionContext): void {
     page.collectRuns(a, href, raw);
     const label = page.tidyRuns(raw).map((r) => r.text).join('') || a.getAttribute('aria-label') || a.querySelector('img')?.getAttribute('alt') || '';
     const img = a.querySelector('img');
-    page.registerLink(href, label, ctx.inNav ? 'nav' : 'standalone', img ? page.imageSource(img as HTMLImageElement) ?? undefined : undefined);
+    const semantics = page.linkSemantics?.(a) ?? {};
+    page.registerLink(href, label, ctx.inNav ? 'nav' : 'standalone', img ? page.imageSource(img as HTMLImageElement) ?? undefined : undefined, undefined, semantics.group, semantics.current);
   });
 }
 
@@ -68,7 +69,8 @@ function entryOf(li: Element, page: ExtractionContext): Found[] | 'stray' | null
       if (!label || seen.has(href)) return [];
       seen.add(href);
       const pager = pagerKind(label, a.getAttribute('rel'));
-      return [{ href, label, ...(pager ? { pager } : {}) }];
+      const semantics = page.linkSemantics?.(a) ?? {};
+      return [{ href, label, ...(pager ? { pager } : {}), ...semantics }];
     });
   }
   const href = [...hrefs][0];
@@ -89,7 +91,9 @@ function entryOf(li: Element, page: ExtractionContext): Found[] | 'stray' | null
   // Only words that add something: not the name again, nor the name with a prefix, as "Category:" is.
   const detail = words.find((word) => !label.toLowerCase().includes(word.toLowerCase()) && !word.toLowerCase().includes(label.toLowerCase()) && word !== img?.getAttribute('alt'));
   const pager = isCard ? null : pagerKind(label, a.getAttribute('rel'));
-  return [{ href, label, ...(detail ? { detail } : {}), ...(description ? { description } : {}), ...(imageSrc ? { imageSrc } : {}), ...(pager ? { pager } : {}) }];
+  const registerAnchor = usable.find((candidate) => (page.linkSemantics?.(candidate).group || page.linkSemantics?.(candidate).current)) ?? a;
+  const semantics = page.linkSemantics?.(registerAnchor) ?? {};
+  return [{ href, label, ...(detail ? { detail } : {}), ...(description ? { description } : {}), ...(imageSrc ? { imageSrc } : {}), ...(pager ? { pager } : {}), ...semantics }];
 }
 
 /**
@@ -110,13 +114,13 @@ function linkGrid(el: Element, ctx: WalkContext, page: ExtractionContext): LinkG
   // Counted against the list's own entries, links to nowhere included, as "Next" on the latest comic
   // is, and taken as paging too. An entry of several links is one entry for each.
   if (pagers.length >= 2 && pagers.length + strays >= (entries.length + strays) * PAGER_SHARE) {
-    for (const entry of pagers) page.registerLink(entry.href, entry.label, 'pager', undefined, entry.pager);
+    for (const entry of pagers) page.registerLink(entry.href, entry.label, 'pager', undefined, entry.pager, entry.group, entry.current);
     return 'pager';
   }
   if (entries.length < MIN_GRID_ENTRIES) return null;
   // Only now it's known to be a grid: otherwise its links are read with the list's words.
   const role = ctx.inHeader && page.headerIsNav ? 'nav' : 'standalone';
-  for (const entry of entries) page.registerLink(entry.href, entry.label, role, entry.imageSrc);
+  for (const entry of entries) page.registerLink(entry.href, entry.label, role, entry.imageSrc, undefined, entry.group, entry.current);
   return { kind: 'links', items: entries.map(({ pager: _pager, ...card }) => card) };
 }
 

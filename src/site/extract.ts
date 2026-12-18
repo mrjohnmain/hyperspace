@@ -15,6 +15,7 @@ import type {
   BoxStyle,
   Edge,
   FontFaceDef,
+  FormControl,
   InlineRun,
   LinkRole,
   LinkTarget,
@@ -31,9 +32,10 @@ import type {
 } from './model';
 import { isAdElement, isAdLabel } from './adFilter';
 import { isNonContentLink } from './linkFilter';
+import { fillLinkTargetSemantics, isMenuContext, linkSemantics, mergeLinkTarget, normaliseGroupLabel } from './navigation';
 import type { PageMeta } from './sanitize';
 import { pageKey } from './proxyUrl';
-import type { BlockFormatting, ExtractionContext, InheritedProperty, WalkContext } from './tags/contract';
+import type { BlockFormatting, ExtractionContext, FormReading, InheritedProperty, WalkContext } from './tags/contract';
 import { defaultTagRegistry, type TagRegistry } from './tags/registry';
 
 export type { WalkContext } from './tags/contract';
@@ -63,8 +65,6 @@ export function findMainContent(doc: Document): Element | null {
   return articles.length === 1 && (articles[0].textContent ?? '').trim().length >= MIN_MAIN_TEXT ? articles[0] : null;
 }
 
-const ROLE_RANK: Record<LinkRole, number> = { inline: 0, standalone: 1, nav: 2, pager: 3 };
-
 class Extractor implements ExtractionContext {
   private readonly content: Block[] = [];
   /** Menus other than the main one, which follow the page's real content. */
@@ -87,6 +87,7 @@ class Extractor implements ExtractionContext {
   private readonly backgrounds = new WeakMap<Element, RGBA>();
   readonly pageBackground: RGBA;
   private readonly usedFamilies = new Map<string, number>();
+  private readonly linkSemanticsCache = new WeakMap<Element, ReturnType<typeof linkSemantics>>();
 
   constructor(
     private readonly doc: Document,
@@ -115,6 +116,10 @@ class Extractor implements ExtractionContext {
 
   isMainNav(el: Element): boolean {
     return el === this.mainNav;
+  }
+
+  formControl(el: Element, form: FormReading): FormControl | null {
+    return this.tags.adapterFor(el)?.formControl?.(el, this, form) ?? null;
   }
 
   emit(block: Block): void {
@@ -230,7 +235,10 @@ class Extractor implements ExtractionContext {
     if (!adapter.display || adapter.omit?.(el, this)) return true;
     if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return true;
     // Search boxes are forms, whatever element holds them.
-    if (el.getAttribute('role') === 'search' || isAdElement(el)) return true;
+    // Search landmarks are forms now, not blanket-hidden regions. A search landmark with no
+    // controls at all is still page furniture, as before.
+    if ((el.getAttribute('role') ?? '').toLowerCase() === 'search' && !el.querySelector('form, input, textarea, select, button')) return true;
+    if (isAdElement(el)) return true;
     const style = this.css(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return true;
     if (style.opacity === '0') return true;
@@ -431,7 +439,10 @@ class Extractor implements ExtractionContext {
   private isNonContentAnchor(a: Element): boolean {
     if (a.getAttribute('role') === 'button') return true;
     const href = this.linkHref(a);
-    return !href || isNonContentLink(href, a.textContent ?? '');
+    if (!href) return true;
+    const menu = !!a.closest('nav, [role="navigation"]');
+    const group = menu ? this.linkSemantics(a).group : undefined;
+    return isNonContentLink(href, a.textContent ?? '', { group, menu });
   }
 
   /** Words the page offers about a link, beyond its visible text. */
@@ -443,43 +454,67 @@ class Extractor implements ExtractionContext {
       .filter(Boolean);
   }
 
+  /** Explicit navigation/category semantics for an anchor, computed once per extraction. */
+  linkSemantics(a: Element): { group?: string; current?: boolean } {
+    let found = this.linkSemanticsCache.get(a);
+    if (!found) {
+      const visible = (el: Element) => !this.isHiddenChain(el, this.doc.documentElement);
+      const text = (el: Element) => {
+        const raw: InlineRun[] = [];
+        this.collectRuns(el, undefined, raw);
+        return this.tidyRuns(raw).map((run) => run.text).join('');
+      };
+      found = linkSemantics(a, { visible, text });
+      this.linkSemanticsCache.set(a, found);
+    }
+    return found;
+  }
+
   /** A final pass over the anchors: adds detail to links, and keeps doors to content pages. */
   finishLinks(): void {
     this.doc.querySelectorAll('a[href]').forEach((a) => {
       const href = this.linkHref(a);
       if (!href) return;
+      const visible = !this.isHiddenChain(a, this.doc.documentElement);
+      const semantics = visible ? this.linkSemantics(a) : {};
       const words = this.linkWords(a);
       // An icon-only link in the menu has no text, so nothing has noticed it until now.
       if (words[0] && !this.links.has(pageKey(href)) && this.mainNav?.contains(a) && !this.isHiddenChain(a, this.mainNav)) {
-        this.registerLink(href, words[0], 'nav');
+        this.registerLink(href, words[0], 'nav', undefined, undefined, semantics.group, semantics.current);
       }
       const link = this.links.get(pageKey(href));
       if (!link) return;
       const hostname = new URL(link.href).hostname;
       if (link.label === hostname && words[0]) link.label = words[0];
       link.detail ??= words.find((word) => !link.label.toLowerCase().includes(word.toLowerCase()));
-      if (link.role === 'nav' && this.isNonContentAnchor(a)) link.role = 'standalone';
+      const groupAllowed = link.role !== 'inline' || isMenuContext(a);
+      const fill = { ...(groupAllowed && semantics.group ? { group: semantics.group } : {}), ...(semantics.current ? { current: true as const } : {}) };
+      if (fill.group || fill.current) Object.assign(link, fillLinkTargetSemantics(link, fill));
+      const menu = !!a.closest('nav, [role="navigation"]');
+      if (link.role === 'nav' && (this.isNonContentAnchor(a) || isNonContentLink(link.href, link.label, { group: link.group ?? semantics.group, menu }))) link.role = 'standalone';
     });
     for (const link of this.links.values()) {
-      // A door showing only a web address says nothing about where it goes.
+      // A door showing only a web address says nothing about where it goes. Category menus may use search/filter URLs.
       const unlabelled = link.label === new URL(link.href).hostname && !link.detail;
-      if (link.role === 'nav' && (unlabelled || isNonContentLink(link.href, link.label))) link.role = 'standalone';
+      const menu = !!link.group;
+      if (link.role === 'nav' && (unlabelled || isNonContentLink(link.href, link.label, { group: link.group, menu }))) link.role = 'standalone';
     }
   }
 
-  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string, pager?: PagerKind): void {
+  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string, pager?: PagerKind, group?: string, current?: boolean): void {
     const key = pageKey(href);
+    const hostname = new URL(href).hostname;
+    const arriving: LinkTarget = {
+      href,
+      label: label.trim() || hostname,
+      role,
+      ...(imageSrc ? { imageSrc } : {}),
+      ...(pager ? { pager } : {}),
+      ...(normaliseGroupLabel(group) ? { group: normaliseGroupLabel(group) } : {}),
+      ...(current ? { current: true } : {}),
+    };
     const existing = this.links.get(key);
-    if (!existing) {
-      this.links.set(key, { href, label: label.trim() || new URL(href).hostname, role, imageSrc, ...(pager ? { pager } : {}) });
-      return;
-    }
-    if (ROLE_RANK[role] > ROLE_RANK[existing.role]) {
-      existing.role = role;
-      if (pager) existing.pager = pager;
-    }
-    if (!existing.imageSrc) existing.imageSrc = imageSrc;
-    if (label.trim() && existing.label === new URL(href).hostname) existing.label = label.trim();
+    this.links.set(key, existing ? mergeLinkTarget(existing, arriving) : arriving);
   }
 
   // --- Inline content -------------------------------------------------------------------
@@ -631,7 +666,7 @@ class Extractor implements ExtractionContext {
         if (!substance) continue;
         const adoptable = block.items.filter((item) => !isNonContentLink(item.href, item.label));
         if (!adoptable.length) continue;
-        for (const item of adoptable) this.registerLink(item.href, item.label, 'nav', item.imageSrc);
+        for (const item of adoptable) this.registerLink(item.href, item.label, 'nav', item.imageSrc, undefined, item.group, item.current);
         // What can't be a door, such as a feed or a sign-up, stays on a board of its own.
         const left = block.items.filter((item) => !adoptable.includes(item));
         if (left.length) sink.splice(sink.indexOf(block), 1, { ...block, items: left });

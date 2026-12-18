@@ -13,6 +13,7 @@
  *   /api/friends …                               friends, invitations, and friends' shared bookmarks
  *   /friends/confirm?token=                      the link in an invitation email, a page rather than JSON
  *   /api/fetch                                   the site proxy, signed-in only when sign-in is set up, and throttled
+ *   /api/site-request                             a site form/Ajax request, under the proxy's policy and cookie jar
  *   /api/contact                                 the contact form: POST a message, emailed to `contactEmail` (no account needed)
  *   /robots.txt                                  asks crawlers to keep out
  *
@@ -50,6 +51,11 @@ import {
   type UserSettings,
 } from './store';
 import { Throttle, WindowLimit, type ThrottleOptions } from './throttle';
+import { JarStore } from './cookieJar';
+import { siteFetch } from './siteFetch';
+import { ProxyError } from './proxy';
+import { jarKey, jarToken } from './siteJar';
+import { JarRequestLocks } from './siteLocks';
 
 export interface ApiOptions {
   proxy?: ProxyOptions;
@@ -81,6 +87,17 @@ interface Limits {
 }
 
 export const PROXY_PATH = '/api/fetch';
+const SITE_REQUEST_PATH = '/api/site-request';
+const SITE_REQUEST_BYTES = 256 * 1024;
+const MAX_SITE_REQUEST_BYTES = SITE_REQUEST_BYTES * 2;
+const MAX_SITE_BODY_BYTES = SITE_REQUEST_BYTES;
+const MAX_SITE_FIELDS = 400;
+const MAX_FIELD_NAME_CHARS = 1024;
+const MAX_FIELD_VALUE_CHARS = 16384;
+const MAX_SITE_URL_CHARS = 4096;
+const BODY_TIMEOUT_MS = 15_000;
+const AJAX_MAX_BYTES = 4 * 1024 * 1024;
+const FORM_MAX_BYTES = 12 * 1024 * 1024;
 const MAX_BOOKMARKS = 500;
 const MAX_BOOKMARKS_BYTES = 256 * 1024;
 /** Bodies of the small requests: settings, a feed, an invitation. */
@@ -161,10 +178,15 @@ export function createApi(options: ApiOptions = {}): Api {
   const invites = new WindowLimit(limits.invitesPerDay, DAY_MS, now);
   const contactsFrom = new WindowLimit(limits.contactPerHour, HOUR_MS, now);
   const contactsAll = new WindowLimit(limits.contactPerDay, DAY_MS, now);
-  const proxy = createProxyMiddleware(options.proxy);
+  // Site form/basket state lives only in this process, in jars partitioned by browser jar token and caller.
+  const siteJar = options.proxy?.jar ?? new JarStore({ jarTtlMs: 2 * 60 * 60 * 1000, maxJarLifetimeMs: 24 * 60 * 60 * 1000 });
+  const jarLocks = new JarRequestLocks();
+  const proxyOptions: ProxyOptions = { ...(options.proxy ?? {}), jar: siteJar, locks: jarLocks };
+  const proxy = createProxyMiddleware(proxyOptions);
   const feedReader = new FeedReader({ proxy: options.proxy, now, ...options.feeds });
   const timers = [
     setInterval(() => throttle.sweep(), 60_000),
+    setInterval(() => siteJar.sweep(), 60_000),
     ...(accounts ? [setInterval(() => accounts.then(({ store }) => store.pruneSessions()).catch(() => undefined), 60 * 60_000)] : []),
   ];
   timers.forEach((timer) => timer.unref());
@@ -596,7 +618,229 @@ export function createApi(options: ApiOptions = {}): Api {
     const release = () => admission.release(Number(res.getHeader('Content-Length') ?? 0));
     if (gone) return release();
     res.on('close', release);
-    proxy(req, res);
+    proxy(req, res, key);
+  }
+
+  /** Reads a small JSON body with a deadline, unlike the account routes' body helper. */
+  function readSiteRequestBody(req: IncomingMessage, res: ServerResponse, maxBytes = MAX_SITE_REQUEST_BYTES): Promise<{ ok: true; value: unknown } | { ok: false; status: number; error: string }> {
+    return new Promise((resolve) => {
+      let size = 0;
+      const chunks: Buffer[] = [];
+      let settled = false;
+      const timer = setTimeout(() => {
+        settled = true;
+        req.destroy();
+        resolve({ ok: false, status: 408, error: 'The request body took too long to arrive.' });
+      }, BODY_TIMEOUT_MS);
+      const done = (value: { ok: true; value: unknown } | { ok: false; status: number; error: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      req.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > maxBytes) {
+          req.pause();
+          res.setHeader('Connection', 'close');
+          res.on('finish', () => req.destroy());
+          done({ ok: false, status: 413, error: 'The request body is too large.' });
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        try {
+          done({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+        } catch {
+          done({ ok: false, status: 400, error: 'The request body must be JSON.' });
+        }
+      });
+      req.on('error', () => done({ ok: false, status: 400, error: 'The request body could not be read.' }));
+    });
+  }
+
+  /** The browser-equivalent body for an HTML form or a simple Ajax body. */
+  function siteBody(body: unknown, enctype: string | undefined): { body?: Buffer; contentType?: string; error?: string } {
+    if (body === undefined || body === null) return {};
+    if (typeof body !== 'object' || Array.isArray(body)) return { error: 'The request body is malformed.' };
+    const b = body as { kind?: unknown; fields?: unknown; text?: unknown; contentType?: unknown };
+    if (b.kind === 'form') {
+      if (!Array.isArray(b.fields) || b.fields.length > MAX_SITE_FIELDS) return { error: 'The form has too many fields.' };
+      const fields: [string, string][] = [];
+      let total = 0;
+      for (const field of b.fields) {
+        if (!field || typeof field !== 'object' || Array.isArray(field)) return { error: 'A form field is malformed.' };
+        const { name, value } = field as { name?: unknown; value?: unknown };
+        if (typeof name !== 'string' || typeof value !== 'string' || !name || name.length > MAX_FIELD_NAME_CHARS || value.length > MAX_FIELD_VALUE_CHARS || /[\r\n]/.test(name)) {
+          return { error: 'A form field is invalid or too long.' };
+        }
+        total += Buffer.byteLength(name) + Buffer.byteLength(value);
+        if (total > MAX_SITE_BODY_BYTES) return { error: 'The form is too large to submit.' };
+        fields.push([name, value]);
+      }
+      const enc = (enctype ?? 'application/x-www-form-urlencoded').toLowerCase();
+      if (enc === 'application/x-www-form-urlencoded') {
+        return { body: Buffer.from(new URLSearchParams(fields).toString(), 'utf8'), contentType: 'application/x-www-form-urlencoded' };
+      }
+      if (enc === 'multipart/form-data') {
+        const boundary = `----HyperSpace${randomBytes(18).toString('base64url')}`;
+        const parts: string[] = [];
+        for (const [name, value] of fields) {
+          // Field names and values are data, but a name containing a quote would break the part.
+          const safeName = name.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\n\r\n${value}\r\n`);
+        }
+        parts.push(`--${boundary}--\r\n`);
+        const contentTypeOut = `multipart/form-data; boundary=${boundary}`;
+        const bodyOut = Buffer.from(parts.join(''), 'utf8');
+        if (bodyOut.length > MAX_SITE_BODY_BYTES * 2) return { error: 'The form is too large to submit.' };
+        return { body: bodyOut, contentType: contentTypeOut };
+      }
+      if (enc === 'text/plain') {
+        return { body: Buffer.from(fields.map(([name, value]) => `${name}=${value}`).join('\r\n'), 'utf8'), contentType: 'text/plain' };
+      }
+      return { error: 'That form encoding isn’t supported.' };
+    }
+    if (b.kind === 'text') {
+      if (typeof b.text !== 'string' || Buffer.byteLength(b.text) > MAX_SITE_BODY_BYTES) return { error: 'The request body is too large.' };
+      if (typeof b.contentType !== 'string' || !b.contentType.trim() || b.contentType.length > 200 || /[\r\n]/.test(b.contentType)) return { error: 'The request body’s type is invalid.' };
+      return { body: Buffer.from(b.text, 'utf8'), contentType: b.contentType };
+    }
+    return { error: 'The request body is malformed.' };
+  }
+
+  /** Submits a site form or makes an Ajax request, without handing the site our origin or credentials. */
+  async function siteRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'POST') return methodNotAllowed(res, 'POST');
+    if (!isSameOrigin(req)) {
+      sendJson(res, 403, { error: 'Site requests are only accepted from this app.' }, { 'Cache-Control': 'no-store' });
+      return;
+    }
+    if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) {
+      sendJson(res, 415, { error: 'Site requests are JSON.' }, { 'Cache-Control': 'no-store' });
+      return;
+    }
+    const key = await proxyCaller(req, res);
+    if (!key) return proxyRefusal(res, 401, 'Sign in to use the proxy');
+    const parsed = await readSiteRequestBody(req, res);
+    if (!parsed.ok) return sendJson(res, parsed.status, { error: parsed.error }, { 'Cache-Control': 'no-store' });
+    const input = parsed.value;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return sendJson(res, 400, { error: 'The request is malformed.' }, { 'Cache-Control': 'no-store' });
+    const r = input as {
+      url?: unknown; method?: unknown; enctype?: unknown; body?: unknown; context?: unknown; pageUrl?: unknown; headers?: unknown; signal?: unknown;
+    };
+    if (typeof r.url !== 'string' || !r.url || r.url.length > MAX_SITE_URL_CHARS) return sendJson(res, 400, { error: 'The site address is missing or too long.' }, { 'Cache-Control': 'no-store' });
+    let target: URL;
+    try {
+      target = new URL(r.url);
+      if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new Error('scheme');
+      if (target.username || target.password) throw new Error('credentials');
+    } catch {
+      return sendJson(res, 400, { error: 'Only http and https site addresses can be used.' }, { 'Cache-Control': 'no-store' });
+    }
+    const method = r.method === undefined ? 'GET' : r.method;
+    if (method !== 'GET' && method !== 'POST') return sendJson(res, 400, { error: 'Only GET and POST site requests are supported.' }, { 'Cache-Control': 'no-store' });
+    const requestContext = r.context === undefined ? 'form' : r.context;
+    if (requestContext !== 'form' && requestContext !== 'ajax') return sendJson(res, 400, { error: 'The request context must be form or ajax.' }, { 'Cache-Control': 'no-store' });
+    let pageUrl: string | undefined;
+    if (r.pageUrl !== undefined) {
+      if (typeof r.pageUrl !== 'string' || r.pageUrl.length > MAX_SITE_URL_CHARS) return sendJson(res, 400, { error: 'The page address is invalid.' }, { 'Cache-Control': 'no-store' });
+      try {
+        const p = new URL(r.pageUrl);
+        if ((p.protocol !== 'http:' && p.protocol !== 'https:') || p.username || p.password) throw new Error('page');
+        p.hash = '';
+        pageUrl = p.href;
+      } catch {
+        return sendJson(res, 400, { error: 'The page address is invalid.' }, { 'Cache-Control': 'no-store' });
+      }
+    } else if (requestContext === 'form') {
+      return sendJson(res, 400, { error: 'A form request needs the page it came from.' }, { 'Cache-Control': 'no-store' });
+    }
+    const enctype = r.enctype === undefined ? undefined : r.enctype;
+    if (enctype !== undefined && typeof enctype !== 'string') return sendJson(res, 400, { error: 'The form encoding is invalid.' }, { 'Cache-Control': 'no-store' });
+    const body = siteBody(r.body, enctype);
+    if (body.error) return sendJson(res, 400, { error: body.error }, { 'Cache-Control': 'no-store' });
+    if (method === 'GET' && body.body && body.body.length) return sendJson(res, 400, { error: 'A GET request cannot have a body.' }, { 'Cache-Control': 'no-store' });
+    let headers: Record<string, string> | undefined;
+    if (r.headers !== undefined) {
+      if (!r.headers || typeof r.headers !== 'object' || Array.isArray(r.headers)) return sendJson(res, 400, { error: 'The request headers are malformed.' }, { 'Cache-Control': 'no-store' });
+      headers = {};
+      for (const [name, value] of Object.entries(r.headers as Record<string, unknown>)) {
+        if (typeof value !== 'string' || /[\r\n]/.test(value)) return sendJson(res, 400, { error: 'A request header is invalid.' }, { 'Cache-Control': 'no-store' });
+        headers[name] = value;
+      }
+    }
+    // A form posted from a site page gets that page as Referer, and its origin for Origin, as a browser would.
+    const referer = pageUrl;
+    const originHeader = method === 'POST' && pageUrl ? new URL(pageUrl).origin : null;
+    const token = jarToken(req);
+    if (!token) return sendJson(res, 400, { error: 'This site request needs its session token. Reload the app and try again.' }, { 'Cache-Control': 'no-store' });
+    const jarKeyForRequest = jarKey(token, key);
+    let gone = false;
+    res.on('close', () => { gone = true; });
+    const admission = await throttle.admit(key, () => !gone);
+    if (!admission.ok) {
+      if (gone) return;
+      return proxyRefusal(res, 429, admission.reason, { 'Retry-After': String(admission.retryAfterS), 'Cache-Control': 'no-store' });
+    }
+    let bytes = body.body?.length ?? 0;
+    const controller = new AbortController();
+    const abortOnClose = () => controller.abort();
+    res.on('close', abortOnClose);
+    try {
+      const result = await jarLocks.locked(`${jarKeyForRequest}|${target.origin}`, () => siteFetch(target.href, {
+        ...proxyOptions,
+        jar: siteJar,
+        jarKey: jarKeyForRequest,
+        origin: pageUrl ? new URL(pageUrl).origin : target.origin,
+        method,
+        ...(body.body ? { body: body.body } : {}),
+        ...(body.contentType ? { contentType: body.contentType } : {}),
+        ...(headers ? { headers } : {}),
+        ...(referer ? { referer } : {}),
+        originHeader,
+        maxBytes: requestContext === 'ajax' ? AJAX_MAX_BYTES : FORM_MAX_BYTES,
+        maxRequestBytes: MAX_SITE_BODY_BYTES,
+        timeoutMs: 15_000,
+        deadlineMs: 60_000,
+        signal: controller.signal,
+      }));
+      const contentType = result.contentType.toLowerCase();
+      const textual = /^(text\/|application\/(?:json|[^;]+\+json|xml|[^;]+\+xml|javascript|x-www-form-urlencoded))/.test(contentType) || contentType.startsWith('application/json') || !contentType;
+      if (!textual) {
+        admission.release(bytes);
+        res.off('close', abortOnClose);
+        return sendJson(res, 415, { error: `The site answered with ${contentType.split(';')[0] || 'content we can’t show'}.` }, { 'Cache-Control': 'no-store' });
+      }
+      const charset = /charset=([^;]+)/i.exec(result.contentType)?.[1]?.trim().replace(/^["']|["']$/g, '').toLowerCase();
+      let decoded: string;
+      try {
+        decoded = charset === 'iso-8859-1' || charset === 'latin1' || charset === 'windows-1252' ? result.body.toString('latin1') : new TextDecoder(charset || 'utf-8').decode(result.body);
+      } catch {
+        decoded = result.body.toString('utf8');
+      }
+      bytes += result.body.length;
+      admission.release(bytes);
+      res.off('close', abortOnClose);
+      const personalized = result.cookieMetadata.usedCookies || result.cookieMetadata.receivedSetCookie;
+      sendJson(res, 200, {
+        status: result.status,
+        ok: result.status >= 200 && result.status < 300,
+        contentType: result.contentType,
+        body: decoded,
+        finalUrl: result.finalUrl,
+        redirects: result.redirects,
+        method: result.method,
+        personalized,
+      }, { 'Cache-Control': 'no-store', 'X-HyperSpace-Personalized': personalized ? '1' : '0' });
+    } catch (err) {
+      admission.release(bytes);
+      res.off('close', abortOnClose);
+      if (gone || (err instanceof ProxyError && err.status === 499)) { res.destroy(); return; }
+      if (err instanceof ProxyError) return proxyRefusal(res, err.status, err.message, { 'Cache-Control': 'no-store' });
+      throw err;
+    }
   }
 
   /** The /api/ and page routes, by path. Null when there's no such route. */
@@ -624,6 +868,8 @@ export function createApi(options: ApiOptions = {}): Api {
         return invite;
       case PROXY_PATH:
         return fetchThrough;
+      case SITE_REQUEST_PATH:
+        return siteRequest;
       case CONFIRM_PATH:
         return confirm;
       case CONTACT_PATH:

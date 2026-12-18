@@ -92,8 +92,12 @@
               <li><strong>Posters</strong> carry its text in its own fonts and colours, with its pictures beside the words they go with. Read in order: down the left wall, across, and back up the right.</li>
               <li><strong>The far wall</strong> hangs the page's main picture like a gallery, with a brass plaque giving its description and caption (xkcd's jokes included).</li>
               <li><strong>The room itself</strong> is the site's: wallpaper from its background, a band from its header, a carpet in its accent colour, and its logo and title on a podium in the middle.</li>
+              <li><strong>Forms are worked, not just listed.</strong> A form gets a labelled panel for its fields, choices, buttons and destination. A single supported posting form, like a product’s Add to Basket or a contact Send, can take every room’s podium; otherwise a preferred site search can. A detailed GET search that would only fit the podium by shrinking below 95% stays a full panel on the entrance wall. Activating a text field opens a HUD keyboard that works with your physical keyboard, with the same value and caret. Search and filters make their request to the site; an answer with changed readable results becomes a new room, while a script-only page, a problem response, or the same visible page keeps you in the room with your entries and a message. Baskets can put something in and show it afterwards. Password and file controls, unusable actions and recognised checkout, payment or card forms aren’t supported and are refused through that support path. That recognition is a heuristic, not a guarantee a real checkout is caught, so don’t use HyperSpace to pay or sign in.</li>
               <li><strong>Long pages</strong> become a chain of rooms, with a door onward to the next one.</li>
             </ul>
+            <h3>Cabin intelligence</h3>
+            <p>Before the rooms are sized, HyperSpace filters the page’s links and forms, then works out what deserves the way in. Main-menu links are checked for validity, duplicate destinations are dropped, and eligible category groups take turns in the door order; a flat menu keeps its order, and paging doors still come first. Only eight doors fit by the entrance. Any more wait on an entrance-adjacent board (or a line for one or two), at the front of the first wall, rather than after every poster.</p>
+            <p>The same plan keeps ordinary content while dropping repetitions, low-value choices and disconnected interface fragments, and gives the room its opening features. Product names, prices, stock, pictures and links are kept as content. A plan, not a guarantee of understanding, decides these, and its reasons can be inspected in Development mode.</p>
           </div>
           <div class="feature-media reveal">
             <figure class="shot">
@@ -102,12 +106,12 @@
           </figure>
             <div class="pair">
               <figure class="shot">
-            <a href="/site/images/far-wall.jpg"><img src="/site/images/far-wall.jpg" srcset="/site/images/far-wall-800.jpg 800w, /site/images/far-wall.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The Moon photograph hung on the far wall with a brass plaque that reads: Full Moon in the darkness of the night sky." loading="lazy" decoding="async" /></a>
-            <figcaption>The far wall and its plaque.</figcaption>
+            <a href="/site/images/forms-results.jpg"><img src="/site/images/forms-results.jpg" srcset="/site/images/forms-results-800.jpg 800w, /site/images/forms-results.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="A results room for the Fieldfare Market fixture, an invented grocery-style test market, not Tesco: a detail-rich Search form kept as a wall panel with filters, results on posters, and a menu board, with no form on the podium." loading="lazy" decoding="async" /></a>
+            <figcaption>A filter-rich Search stays on the wall. Fieldfare Market fixture, an invented grocery-style test market, not Tesco.</figcaption>
           </figure>
               <figure class="shot">
-            <a href="/site/images/inside-johnlewis.jpg"><img src="/site/images/inside-johnlewis.jpg" srcset="/site/images/inside-johnlewis-800.jpg 800w, /site/images/inside-johnlewis.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The John Lewis building, in cream patterned wallpaper with grey beams, boards of offers on the walls and the shop's name on a podium." loading="lazy" decoding="async" /></a>
-            <figcaption>A shop in its own colours.</figcaption>
+            <a href="/site/images/forms-keyboard.jpg"><img src="/site/images/forms-keyboard.jpg" srcset="/site/images/forms-keyboard-800.jpg 800w, /site/images/forms-keyboard.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The HUD keyboard open while typing Cable into a Search form in a Fieldfare Market fixture cabin, an invented grocery-style test market, not Tesco. It shows the field label, the current value with a caret, and letter, digit and editing keys." loading="lazy" decoding="async" /></a>
+            <figcaption>Typing on the HUD keyboard. Fieldfare Market fixture, an invented grocery-style test market, not Tesco.</figcaption>
           </figure>
             </div>
           </div>
@@ -117,8 +121,9 @@
           <div class="feature-text reveal">
             <span class="kicker">3 · Doors and hatches</span>
             <h2 id="doors-title">Links are doors you open</h2>
-            <p>A site's main menu becomes a row of doors by the entrance, each with the title and logo of the page behind it. Paging links, like a comic's <em>Previous</em> and <em>Next</em>, stand either side of the far wall's picture.</p>
-            <p>Other menus, topic lists and grids of cards become <strong>boards of hatches</strong>: little doors, one to each link, carrying the card's picture, title and price or blurb. Point at one to see where it leads, and open it to walk on.</p>
+            <p>A site's main menu becomes doors by the entrance, each with the title and logo of the page behind it. The menu is filtered before those doors are chosen. Grouped categories then take turns, while a flat menu keeps its order; paging links, like a comic's <em>Previous</em> and <em>Next</em>, come first and stand either side of the far wall's picture. Only eight doors fit, so once those are chosen any further eligible links wait on an entrance-adjacent board at the front of the first wall, rather than after the page’s other content. Point at a hatch to see where it leads, and open it to walk on.</p>
+            <p>Doors and hatches lead to content, not basket-changing actions, checkout, payment, donations, files or feeds. Basket and cart views are content you can open; adding something, buying it or paying is not. Account links are treated in context: on an ordinary page they are filtered, while on a personalised page they may be kept as content for that person’s own pages. Forms are used through their controls, not link destinations.</p>
+            <p>Other menus, topic lists and grids of cards become <strong>boards of hatches</strong>: little doors, one to each content link, carrying the card's picture, title and price or blurb.</p>
             <p>Every room also has a door back to the valley, which swings open onto the night sky.</p>
           </div>
           <div class="feature-media reveal">
@@ -211,6 +216,7 @@
               <li><strong>Buttons</strong> for everything the keyboard does, and a slider that sets how fast you walk, from a quarter to four times normal.</li>
               <li><strong>Bookmarks</strong> to add, rename, reorder or move to a site; <strong>Places</strong>, once there's a feed or a friend's village to go to; and the <strong>Settings</strong> cog at the bottom right, for your landscape, friends and feeds.</li>
               <li><strong>Hide</strong>, beside the cog (or <kbd>U</kbd>), puts it all away for a clear view; a small arrow at the top right brings it back.</li>
+              <li><strong>Development mode</strong>, only when the deployment turns it on in <code>config.json</code>, adds two HUD buttons: <strong>Original</strong>, for the script-free page HyperSpace laid out, and <strong>Decisions</strong>, for why the cabin looks as it does. They are ray-clickable like the other HUD controls, and each toggles its panel. A semi-transparent panel offers a centred Transparency slider, labelled “0 opaque · 100 clear” with a live percentage; it starts at 25%, holds while you switch panels, and resets when the cabin is torn down or the page reloads. It is off by default, not a Settings toggle.</li>
             </ul>
             <p>On a phone the buttons stay big enough to tap, and the line of keyboard help is left off.</p>
             <figure class="shot shot-phone">
@@ -230,8 +236,8 @@
             <figcaption>Settings: pick your landscape.</figcaption>
           </figure>
               <figure class="shot">
-            <a href="/site/images/places.jpg"><img src="/site/images/places.jpg" srcset="/site/images/places-800.jpg 800w, /site/images/places.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The Places panel listing Your cabins and the xkcd.com feed village, each with a button to go there." loading="lazy" decoding="async" /></a>
-            <figcaption>Places: jump to any village.</figcaption>
+            <a href="/site/images/forms-development.jpg"><img src="/site/images/forms-development.jpg" srcset="/site/images/forms-development-800.jpg 800w, /site/images/forms-development.jpg 1600w" sizes="(min-width: 1180px) 310px, (min-width: 900px) 27vw, 50vw" width="1600" height="900" alt="The Decisions development panel over a Fieldfare Market fixture cabin, an invented grocery-style test market, not Tesco. Transparency is at 0, an opaque panel. Planner diagnostics name doors, overflow, search, the podium and content filtering." loading="lazy" decoding="async" /></a>
+            <figcaption>Decisions in Development mode. Fieldfare Market fixture, an invented grocery-style test market, not Tesco.</figcaption>
           </figure>
             </div>
           </div>
@@ -294,15 +300,16 @@
               <li>A WebXR headset, such as a Meta Quest, using its own browser.</li>
               <li>A secure (HTTPS) address, which WebXR requires.</li>
               <li>Press <strong>Enter VR</strong>, then walk with the left stick and open with the trigger.</li>
+              <li>Controller-ray HUD buttons work in VR. A text field’s HUD keyboard and Development panels are DOM content: the session needs WebXR’s optional DOM Overlay, support varies, and without it those panels cannot be shown. Podium typing keys remain the fallback. No physical headset has validated these.</li>
             </ul>
           </div>
           <div class="info reveal">
-            <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg></span> No site scripts run</h3>
-            <p>Pages are cleaned before they're shown: scripts and event handlers are removed, and the page is laid out in a sandboxed frame that isn't allowed to run anything. Pages built entirely by JavaScript may open as an empty room, with a note saying so.</p>
+            <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg></span> A script-free page, sandboxed form behaviour</h3>
+            <p>The page itself is cleaned before it’s shown: scripts and event handlers are removed, and it is laid out in a sandboxed frame that isn’t allowed to run anything. When you use a form, behaviour the page ships can run as data in an isolated Web Worker and WebAssembly sandbox, with time and memory limits. It can check the form, change its fields or make its requests through this browser’s guarded route, but it never enters the page, your room or your HyperSpace account. A recognised checkout, payment or card form is refused through the same unsupported-form path as one with password or file controls; that is a heuristic over the page’s signals, not a promise a real checkout is detected. A page can be too large or complex for that sandbox: then ordinary forms may still be sent as ordinary web forms, with a note saying the site’s scripts and custom validation didn’t run, while a form with its own inline behaviour is not sent. Pages built entirely by JavaScript may still open empty.</p>
           </div>
           <div class="info reveal">
             <h3><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></svg></span> A sandboxed proxy</h3>
-            <p>Pages and pictures are fetched through HyperSpace's own server, which refuses private addresses, sends no cookies and caps sizes and time. Sites never see your sign-ins, and forms aren't shown. A server can require signing in with Google, so that only people with an account can use it.</p>
+            <p>Pages and pictures are fetched through HyperSpace's own server, which refuses private addresses and caps sizes and time. Cabin previews, link titles, logos and search-result dressing are fetched without site cookies. Pages you enter use a temporary, per-browser cookie jar kept in the server’s memory, as do form and Ajax requests and eligible first-party form scripts: a shop can keep a basket for that browser and server until the jar expires or the server restarts. Your HyperSpace sign-in is never sent to sites, and jar cookies are never given to your browser. A server can require signing in with Google, so that only people with an account can use it.</p>
           </div>
         </div>
       </div>
@@ -321,11 +328,11 @@
           </details>
           <details>
             <summary>Does every website work?</summary>
-            <div class="answer"><p>Most server-rendered sites work well: news, encyclopaedias, blogs, shops and web comics. Pages that are built entirely by JavaScript can come out empty, since no site scripts run. Some large sites refuse automated visitors; their cabins say so rather than showing nothing.</p></div>
+            <div class="answer"><p>Most server-rendered sites work well for reading: news, encyclopaedias, blogs, web comics and many shops and catalogues. Pages built entirely by JavaScript can come out empty: the page itself never runs scripts, and only limited form behaviour can run, in the sandbox. Some large sites refuse automated visitors; their cabins say so rather than showing nothing. Even when a site opens, a form is not guaranteed to work: client-side-only carts, account and checkout flows, and sites that need browser scripts aren’t general support. The current Alpha build had a read-only live smoke on 18 December 2026: Adafruit Home reached a Search podium and then real GET search results through the room; GOV.UK and Wikipedia reached real GET results too; Excalidraw and YouTube opened as limited/no-JavaScript cabins; and Tesco.com returned Akamai Access Denied, so no Tesco search, categories or forms could be tested. These are one environment’s results at the time, not a guarantee that any of these sites works today, that a result page is useful, or that a product/basket action would succeed.</p></div>
           </details>
           <details>
             <summary>Can I sign in to sites or fill in forms?</summary>
-            <div class="answer"><p>No. Cookies are never sent to the sites you visit and forms aren't shown, so there's no signing in to them. That's part of what keeps browsing in HyperSpace safe.</p></div>
+            <div class="answer"><h4>Forms: yes, within limits.</h4><p>Ordinary, labelled forms can be filled and sent: searches, filters, questions and many ordinary server-rendered Add to Basket forms. A form that posts somewhere other than the page’s own origin asks you to activate it a second time. Links and buttons that simply add to baskets aren’t treated as ordinary links; use the form itself. Limited site validation and behaviour can run in the sandbox described above; if the page is too large or complex and the form has its own inline behaviour, HyperSpace won’t send it. Password and file inputs aren’t supported, so signing in through an account password form or uploading a file isn’t. Checkout and payment aren’t supported uses, and HyperSpace provides no checkout flow. Recognised checkout, payment and card fields and actions are refused automatically too, but that detection is a heuristic over extracted signals: it can miss a real checkout, so don’t use HyperSpace to pay just because a form appears. Submission results are judged before a GET or script navigation becomes a new room: changed readable results enter, while a script-only page, problem response or unchanged visible page keeps you in the room with your entries and a message; POST responses keep their own full-page or Ajax behaviour. Your HyperSpace account doesn’t sign you in to sites or sync their baskets.</p><p>Site cookies are kept only in that browser’s temporary server-side jar for the target site, not shown to you, not shared with your HyperSpace account, and never sent to another origin. They don’t follow you to another device or survive a server restart. Submitted GET form fields, including hidden ones, become part of the results URL, and that URL is kept in your history, locally if you’re signed out or with your HyperSpace account if you’re signed in; avoid GET forms for private words. Activating a text field opens a semi-transparent HUD keyboard showing the field and its value with a caret; on a desktop your physical keyboard keeps working in the same hidden input, and in a headset the overlay needs the browser’s WebXR DOM Overlay, with the podium keys as fallback. Unsubmitted field text isn’t saved.</p></div>
           </details>
           <details>
             <summary>Do I need an account?</summary>

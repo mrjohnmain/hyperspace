@@ -42,5 +42,9 @@
   ],
   "engines": {
     "node": ">=22.13"
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "quickjs-emscripten": "^0.32.0"
   }
 }

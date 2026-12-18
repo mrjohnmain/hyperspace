@@ -43,6 +43,14 @@ export interface AppConfig {
     /** Pot plants, ornaments and the like, at most this many to a room, around its edges. 0 for none. */
     decorations: number;
   };
+  development: {
+    /**
+     * Development aids, off by default and not exposed in Settings. When true, the HUD carries
+     * two extra buttons: Original shows the page source HyperSpace laid out, read-only, and
+     * Decisions shows why the room looks as it does. They are for development, not normal browsing.
+     */
+    enabled: boolean;
+  };
   world: {
     /** How many trees stand around the village. */
     trees: number;
@@ -100,6 +108,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
   },
   rooms: { decorations: 6 },
+  development: { enabled: false },
   world: { trees: 40, treeSeed: 7, wildlife: 12, skyTurnMinutes: 30, environment: 'mountains', layout: 'scattered' },
 };
 

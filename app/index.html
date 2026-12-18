@@ -139,7 +139,8 @@
       :is(#bookmarks, #settings, #places) .signin-link { display: inline-block; padding: 7px 12px; font-weight: 600; color: #10163a; background: #ffd166; border-radius: 6px;
         text-decoration: none; }
       :is(#bookmarks, #settings, #places) button:focus-visible, :is(#bookmarks, #settings, #places) .signin-link:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-      #search-input { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; }
+      #search-input, #form-entry, #form-entry-textarea { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; }
+      #form-entry:focus-visible, #form-entry-textarea:focus-visible { outline: none; }
       #VRButton { left: auto !important; right: 16px !important; bottom: 16px !important; }
       @media (max-width: 760px), (max-height: 520px) {
         #help { display: none; }

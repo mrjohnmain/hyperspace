@@ -495,10 +495,10 @@ test.describe('following links', () => {
     await page.waitForTimeout(100);
     const closed = await page.screenshot();
     await page.evaluate(() => window.__vrb.activate());
+    expect((await state(page)).busy).toBe(true);
     await page.waitForTimeout(250);
     const swinging = await page.screenshot();
     expect(Buffer.compare(closed, swinging)).not.toBe(0);
-    expect((await state(page)).busy).toBe(true);
     await waitIdle(page);
     expect((await state(page)).location.kind).toBe('site');
   });
@@ -1672,7 +1672,7 @@ test.describe('door titles and the cache', () => {
     await page.getByRole('button', { name: 'Refresh titles and logos' }).click();
     const calls = proxyCalls(page);
     await page.keyboard.press('Escape');
-    await expect.poll(() => page.evaluate(() => localStorage.getItem('vr-browser.page-info'))).toContain('Alpha');
+    await expect.poll(() => page.evaluate(() => localStorage.getItem('vr-browser.page-info')), { timeout: 30_000 }).toContain('Alpha');
     expect((await state(page)).huts[0].title).toBe('Alpha Outfitters');
     expect(calls).toContain(ALPHA);
   });

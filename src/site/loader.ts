@@ -23,6 +23,8 @@ export interface FetchedPage {
   /** False for a site's own error page. */
   ok?: boolean;
   status?: number;
+  /** True when the proxy saw or set site cookies for this page; its contents are per-browser. */
+  personalized?: boolean;
 }
 
 /** Fetches through the proxy, distinguishing proxy failures from a site's own error pages. */
@@ -44,7 +46,8 @@ export async function fetchPage(url: string, fetchFn: typeof fetch = fetch): Pro
     // The connection dropped part way through the page.
     throw new SiteLoadError('The page stopped arriving part way through');
   }
-  return { body, contentType, finalUrl: final ? decodeHeaderUrl(final) : url, ok: response.ok, status: response.status };
+  const personalized = response.headers.get('X-HyperSpace-Personalized') === '1';
+  return { body, contentType, finalUrl: final ? decodeHeaderUrl(final) : url, ok: response.ok, status: response.status, ...(personalized ? { personalized: true } : {}) };
 }
 
 /** The proxy escapes the final address to keep the header ASCII; a malformed one is taken as it is. */
@@ -64,7 +67,9 @@ export function asHtml(page: FetchedPage): string {
   const type = page.contentType.toLowerCase();
   if (type.includes('html') || type.includes('xml') || type === '') return page.body;
   if (type.startsWith('image/')) return `<!doctype html><title>${escapeHtml(page.finalUrl)}</title><img src="${escapeHtml(page.finalUrl)}" alt="">`;
-  if (type.startsWith('text/')) return `<!doctype html><title>${escapeHtml(page.finalUrl)}</title><pre>${escapeHtml(page.body)}</pre>`;
+  if (type.startsWith('text/') || type.includes('json') || type.includes('+json') || type.includes('javascript')) {
+    return `<!doctype html><title>${escapeHtml(page.finalUrl)}</title><main><h1>Response from ${escapeHtml(new URL(page.finalUrl).hostname)}</h1><pre>${escapeHtml(page.body)}</pre></main>`;
+  }
   throw new SiteLoadError(`Can't display ${type.split(';')[0]} content`);
 }
 
@@ -112,6 +117,8 @@ function blockText(block: Block): string {
       return block.entries.map((entry) => runsText(entry.term) + entry.details.map(runsText).join('')).join('');
     case 'links':
       return block.items.map((item) => item.label + (item.description ?? '')).join('');
+    case 'form':
+      return block.label + block.controls.map((control) => control.label + ' ' + control.value).join('') + block.fieldsets.map((fieldset) => fieldset.legend ?? '').join('');
     default:
       return '';
   }
@@ -137,7 +144,11 @@ function usedStacks(model: SiteModel): Set<string> {
 
 /** Runs the whole pipeline for one URL. Browser only. */
 export async function loadSite(url: string, fetchFn: typeof fetch = fetch.bind(globalThis)): Promise<SiteModel> {
-  const page = await fetchPage(url, fetchFn);
+  return loadFetchedPage(await fetchPage(url, fetchFn), fetchFn);
+}
+
+/** Turns an already-received page into a model, for form submissions that must not be fetched twice. */
+export async function loadFetchedPage(page: FetchedPage, fetchFn: typeof fetch = fetch.bind(globalThis)): Promise<SiteModel> {
   const fetchCss = async (cssUrl: string) => {
     const res = await fetchFn(proxied(cssUrl));
     if (!res.ok) throw new Error(`stylesheet ${res.status}`);
@@ -152,21 +163,41 @@ export async function loadSite(url: string, fetchFn: typeof fetch = fetch.bind(g
   // Either the status says it's an error page, or the page does: some answer 200 with one.
   const failed = page.ok === false || isErrorTitle(model.title);
   const problem = failed ? (isErrorTitle(model.title) ? model.title : `Error ${page.status}`) : undefined;
-  return { ...model, logo, ...(problem ? { problem, ...(page.ok === false && page.status ? { problemStatus: page.status } : {}) } : {}) };
+  return {
+    ...model,
+    logo,
+    execution: prepared.execution,
+    source: { srcdoc: prepared.srcdoc, finalUrl: page.finalUrl },
+    ...(page.personalized ? { personalized: true } : {}),
+    ...(problem ? { problem, ...(page.ok === false && page.status ? { problemStatus: page.status } : {}) } : {}),
+  };
 }
 
 /** Memoises loads (including in-flight ones) and evicts the least recently used. */
 export class SiteCache {
   private readonly entries = new Map<string, Promise<SiteModel>>();
+  /** Bumped whenever the cache is emptied, so an older in-flight page cannot reappear afterwards. */
+  private generation = 0;
+  /** Per-page epochs, bumped by invalidate(); a page loaded before a form submission is stale. */
+  private readonly epochs = new Map<string, number>();
 
   constructor(
     private readonly load: (url: string) => Promise<SiteModel>,
     private readonly capacity = 32,
   ) {}
 
+  /** Forgets one page, so a form submission to it reads it afresh rather than reusing its room. */
+  invalidate(url: string): void {
+    const key = pageKey(url);
+    this.entries.delete(key);
+    this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+  }
+
   /** Forgets everything, so that pages are fetched afresh. */
   clear(): void {
     this.entries.clear();
+    this.generation++;
+    this.epochs.clear(); // A global clear makes every per-page epoch stale at once.
   }
 
   get(url: string): Promise<SiteModel> {
@@ -177,14 +208,18 @@ export class SiteCache {
       this.entries.set(key, existing);
       return existing;
     }
+    const epoch = this.epochs.get(key) ?? 0;
+    const generation = this.generation;
     const promise = this.load(url);
     this.entries.set(key, promise);
     // Failures aren't cached, so walking back through the door retries.
     const forget = () => {
       if (this.entries.get(key) === promise) this.entries.delete(key);
     };
+    const stale = () => this.generation !== generation || (this.epochs.get(key) ?? 0) !== epoch;
     promise.then((model) => {
-      if (model.problem) forget();
+      // A clear/invalidate while this was in flight makes it stale; don't put it back.
+      if (stale() || model.problem) forget();
     }, forget);
     while (this.entries.size > this.capacity) {
       this.entries.delete(this.entries.keys().next().value as string);

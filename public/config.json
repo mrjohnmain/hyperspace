@@ -58,6 +58,9 @@
   "rooms": {
     "decorations": 6
   },
+  "development": {
+    "enabled": true
+  },
   "world": {
     "trees": 40,
     "treeSeed": 7,

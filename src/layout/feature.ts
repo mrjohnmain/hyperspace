@@ -63,8 +63,13 @@ export function pickFeature(blocks: Block[]): Feature {
   let chars = 0;
   let paragraphs = 0;
   let leadEnd = -1;
+  let leadClosed = false;
   near.forEach((block, i) => {
-    if (!isProse(block) || paragraphs >= LEAD_MAX_PARAGRAPHS || chars >= LEAD_GOOD_CHARS) return;
+    if (leadClosed || paragraphs >= LEAD_MAX_PARAGRAPHS || chars >= LEAD_GOOD_CHARS) return;
+    if (!isProse(block)) {
+      if (paragraphs > 0) leadClosed = true;
+      return;
+    }
     chars += textOf(block.runs).length;
     paragraphs++;
     leadEnd = i;

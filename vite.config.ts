@@ -86,11 +86,31 @@ export default defineConfig(({ mode, isSsrBuild }) => ({
   test: {
     include: ['tests/unit/**/*.test.ts'],
     environment: 'node',
+    // Focused suites can force a longer timeout for the heavy world-limit cases on slow machines.
+    testTimeout: 10000,
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts', 'server/**/*.ts'],
       exclude: ['src/main.ts'],
-      reporter: ['text-summary', 'text'],
+      reporter: ['text-summary', 'text', 'json-summary'],
+      // Global ratchet from the milestone tool run, not a claim of 99% whole-repo coverage.
+      // Raise it when the suite improves; do not lower it just to make a change pass.
+      thresholds: {
+        statements: 83,
+        branches: 75,
+        functions: 83,
+        lines: 86,
+        // New logic in this milestone carries a much stronger gate; browser execution is tested separately.
+        'src/site/navigation.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/site/intelligence.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/layout/pagePlan.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/layout/feature.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/app/formOutcome.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/app/hudKeyboard.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/app/development.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/app/hudOverlay.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+        'src/site/linkFilter.ts': { perFile: true, statements: 99, branches: 99, functions: 99, lines: 99 },
+      },
     },
   },
 }));

@@ -5,7 +5,7 @@
  * adapter, or an array of them, is registered. See ./registry.ts.
  */
 import type { RGBA } from '../color';
-import type { Align, Block, BoxStyle, Edge, InlineRun, LinkRole, PagerKind, TextStyle } from '../model';
+import type { Align, Block, BoxStyle, Edge, FormControl, InlineRun, LinkRole, PagerKind, TextStyle } from '../model';
 
 /** Where the walk is in the page, passed down to each element. */
 export interface WalkContext {
@@ -57,7 +57,9 @@ export interface ExtractionContext {
 
   /** The href to follow, or undefined for non-web schemes and links to this same page. */
   linkHref(a: Element): string | undefined;
-  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string, pager?: PagerKind): void;
+  registerLink(href: string, label: string, role: LinkRole, imageSrc?: string, pager?: PagerKind, group?: string, current?: boolean): void;
+  /** Explicit navigation/category words and current-item state for a link, when present. */
+  linkSemantics?(el: Element): { group?: string; current?: boolean };
   /** Classifies links in a finished block; returns whether the block is nothing but links. */
   classifyLinks(runs: InlineRun[], ctx: WalkContext): boolean;
   imageSource(img: HTMLImageElement): string | null;
@@ -89,6 +91,28 @@ export interface ExtractionContext {
   capture(read: () => void): Block[];
   /** Whether this is the page's principal menu, whose links become doors. */
   isMainNav(el: Element): boolean;
+  /** Reads one form control with this page's tag adapter, when it has one. */
+  formControl?(el: Element, form: FormReading): FormControl | null;
+}
+
+/** What a form adapter has already worked out that each control needs. */
+export interface FormReading {
+  /** The form's absolute action, for submitter overrides. */
+  action: string;
+  /** Label text by id, for <label for>. */
+  labels: Map<string, string>;
+  /** Text for an aria-describedby list. */
+  describedBy(el: Element): string;
+  /** The model fieldset id around a control, if any. */
+  fieldsetOf(el: Element): string | undefined;
+  /** The actual disabled state, including fieldsets. */
+  disabled(el: Element): boolean;
+  /** Whether the page shows this control (hidden inputs count as not shown, but are submitted). */
+  visible(el: Element): boolean;
+  /** A control's stable id within its form. */
+  controlId(el: Element): string;
+  /** What the page calls this control. */
+  label(el: Element): string;
 }
 
 export interface TagAdapter {
@@ -113,6 +137,8 @@ export interface TagAdapter {
   inlineRuns?(el: Element, href: string | undefined, page: ExtractionContext): InlineRun[];
   /** Within a line of text: the link its contents lead to, given the one around it. */
   linkFor?(el: Element, href: string | undefined, page: ExtractionContext): string | undefined;
+  /** Reads this element as a control in a form. Other tags leave this out. */
+  formControl?(el: Element, page: ExtractionContext, form: FormReading): FormControl | null;
 }
 
 /** Declares an adapter, checking it against the contract. */

@@ -8,13 +8,15 @@ OAuth client and, if you want real emails, a local mail catcher.
 
 | Command | What it runs | How long |
 | --- | --- | --- |
-| `npm run typecheck` | TypeScript over everything, tests included | ~10 s |
-| `npm test` | Unit tests (Vitest, in `tests/unit/`) | ~10 s |
+| `npm run typecheck` | TypeScript over everything, tests included | seconds; varies |
+| `npm test` | Unit tests (Vitest, in `tests/unit/`) | seconds to tens of seconds; ~50 s in one audited container, not a one-second guarantee |
 | `npm run test:watch` | Unit tests, again on every save | |
-| `npm run test:coverage` | Unit tests with a coverage summary | ~20 s |
-| `npm run test:e2e` | End-to-end tests (Playwright) in Chromium and, for `firefox.spec.ts`, Firefox | ~25 min |
-| `npm run test:all` | Typecheck, unit tests, then end-to-end | ~25 min |
-| `npm run build` | The production build: typecheck, the client, and `dist/server.js` | ~15 s |
+| `npm run test:coverage` | Unit tests (Vitest) with V8 coverage, the global ratchet and per-file gates below | longer than unit run |
+| `npm run test:e2e` | End-to-end tests (Playwright) in Chromium and, for `firefox.spec.ts`, Firefox | historically ~25–37 min in this workspace |
+| `npm run test:all` | Typecheck, unit tests, then end-to-end | as above plus unit/typecheck |
+| `npm run build` | The production build: typecheck, the client, and `dist/server.js` | ~15 s in one audited container; varies |
+
+Those are environment observations, not promises; this Alpha has no lint script. Use `npm run typecheck` for TypeScript and the builds/tests above. The current Vitest config sets `testTimeout: 10000` (10 seconds per unit test), raised from an earlier five-second limit for heavy world-generation cases; that is a timeout budget, not a claim any machine will finish in ten seconds, and not a performance measurement. Playwright’s configured default is 60 seconds per test, while several integration fixtures raise their own timeout to 180–240 seconds.
 
 Before the first end-to-end run: `npx playwright install chromium firefox`.
 
@@ -29,12 +31,133 @@ npx playwright test --project=firefox                  # just the Firefox checks
 npx playwright show-report                             # the last run's report, with traces of failures
 ```
 
+## Forms, Ajax and fixture-shop coverage
+
+The ordinary form browser/unit coverage lives alongside the rest of the suite, not behind a separate command. For the integrated cabin/forms milestone, the most direct browser check is:
+
+```sh
+npx playwright test --project=chromium intelligent-integration.spec.ts
+```
+
+That spec serves the deterministic **Fieldfare Market** shop from `tests/e2e/shopFixture.ts` through the usual fixture server (`tests/e2e/fixtureServer.ts`) and drives the production app in Chromium with software WebGL. Fieldfare Market is an invented grocery-style test market, not Tesco, not a retailer, and not a source of real catalogue/basket/checkout behaviour. Its cases include:
+
+- the home room’s product, price, stock and fragment content; category-diverse doors, with Basket views kept as content and Add/account/checkout links not turned into ordinary doors or hatches; and the menu overflow board at the front of the first wall run, followed by a ray activation of one overflow link;
+- a thin fixture page keeping that overflow board first;
+- a focused GET Search taking the podium while a detail-rich filter Search stays a hoisted wall panel (measured below the 95% podium-scale minimum, about 90% in this fixture), real filter/search interaction by ray, submission, and products narrowed in the results cabin;
+- a supported single POST Add winning the podium over a hoisted Search, quantity editing, native basket outcome and Basket page;
+- HUD typing: real desktop hidden-input activation/typing, one HUD key edit sharing the caret, Enter through the same submission path, and a results room whose Search stays on the wall;
+- Development mode’s actual **Original** and **Decisions** HUD buttons, source/decisions panels, transparency pointer/keyboard behavior, content filtering and live form attention;
+- GET-outcome fixtures: script-only SPA content staying in the current room with the form/history/values and a no-results message; mixed SSR results with a JavaScript note entering one new cabin; and unchanged SSR content staying rather than opening an identical results room.
+
+Each case sets its own 180-second timeout and runs serially under Playwright’s single-worker config; the file is not a quick smoke test, and a pass is evidence for those fixture scenarios in that run, not for every Chromium, site, or later change. The standalone files below cover more of the same surfaces independently, including keyboard and development cases that are not all repeated in the integrated spec.
+
+```sh
+npx playwright test --project=chromium forms.spec.ts formsOutcome.spec.ts hud-keyboard.spec.ts development.spec.ts
+```
+
+- `tests/e2e/forms.spec.ts` runs real Chromium/software-WebGL against the deterministic fixture shop (`tests/e2e/shopFixture.ts`, served by the same fixture server): product podium Add to basket and basket page, search and filter forms, native full-page submission, Ajax staying in the room with basket/state refresh, both success and error messaging, validation and an endless inline handler being cut off, and form interactions. This is earlier feature coverage, not the integrated cabin suite above. In the final focused Chromium work, six fixture form tests passed and the typing test failed for a test-seam reason (it forced the whole XR state, which also moved ray assembly); after narrowing the seam to text activation, the typing test passed on rerun, giving 7/7 across those runs, not one uninterrupted all-green invocation. These are local fixture sites, not a third-party basket guarantee.
+- `tests/unit/form*.test.ts`, especially `formBehaviour.test.ts`, cover the execution-cap behaviour: a truncated snapshot detection list built before caps from inline `on*` attributes around each form, native validation running before the behaviour refusal, target handlers blocking submit/click/reset/change with values kept and no confirm/network/navigation, handler-free capped forms using native GET/POST/reset/state behaviour, script-registered-only behaviour being missed and disclosed by fallback rather than run, and non-truncated pages keeping isolated fail-closed behaviour.
+- `formController.test.ts`, `formRuntime.test.ts`, `formLayout.test.ts`, `formPatterns.test.ts`, `formLazy.test.ts` and the executor/proxy test files cover state, successful controls, layout, validation/pattern budgets, submission/Ajax outcomes, redirects, isolation and failure behaviour where they apply; `executor-network.test.ts` and `siteFetch.test.ts` exercise execution network and the proxy’s redirect/header/jar contract. Check the files for exact cases rather than treating this list as exhaustive.
+
+Form behaviour is Chromium-covered; Firefox runs only `firefox.spec.ts` (currently what differs in page layout/CSP behaviour), not the form suite, HUD keyboard or development suite. Chromium form cases include desktop activation of the real hidden input/textarea, the HUD keyboard showing that field’s value and caret, HUD and physical typing sharing one state/caret, Shift/Symbols, textareas’ Enter-as-newline, Done committing without sending, Enter submitting, caret/Clear/Backspace keys, pointer-down not stealing focus, narrow-window key layout, non-text activation leaving editing, and reload/leaving hiding the keyboard. A headset-typing case sets `?debug`’s `setHeadsetTextEntry(true)`, which steers text activation into the headset branch while leaving ordinary desktop aiming/rendering in place, aims at a text control on the fixture page, activates it through the ray path, and edits through DOM/ray keys. Development cases include config-off absence, distinct HUD buttons used through mouse and ray paths, panel switching, transparency by pointer and keyboard, panel reset/reload, and real decisions/form attention. Outcome cases go beyond the three integrated ones: SSR results and Enter into one cabin/history entry, script-only/noscript/loading/empty answers staying with values, 403/500/soft-problem answers naming the problem, identical and redirect-identical content staying, honest no-results with a noscript note and image-only/form-only results entering, network failures staying with a caught-up message, hidden-token changes not counting as new, and cross-origin GET confirmation followed by either entering target results or staying for a script-only reply.
+
+These are browser tests through the debug seam, not a WebXR session, physical controller, device keyboard, performance/comfort run, or cross-browser headset claim. The DOM Overlay handed to WebXR is requested as an optional feature, but the automated tests do not prove that any real headset browser grants it: a desktop/presenting seam can show DOM content without a headset having granted overlay, and no physical headset has validated the keyboard or panels. A real headset remains manual verification; painted podium keys are the tested fallback/compat path, not evidence of headset usability.
+
+### Coverage: unit suite, ratchet and limits
+
+`npm run test:coverage` runs Vitest with V8 coverage over `src/**/*.ts` and `server/**/*.ts`, excluding `src/main.ts`. It is a ratchet for this milestone, not a 99% whole-repository result and not input from the browser tests: Playwright/integration execution, assertions and screenshots are behavior evidence, but none of those lines count toward this coverage report.
+
+The configured global thresholds are **statements 83, branches 75, functions 83, lines 86**. The measured run that set them was approximately **83.60% statements** (19,944/23,854), **75.90% branches** (11,512/15,167), **83.69% functions** (3,157/3,772) and **86.31% lines** (16,910/19,590). Treat these as the milestone measurement on that code, not a promise about future edits; the command fails when a threshold is missed.
+
+Separately, each of these new or substantially new logic modules must stay at **≥99%** for statements, branches, functions and lines:
+
+- `src/site/navigation.ts`
+- `src/site/intelligence.ts`
+- `src/layout/pagePlan.ts`
+- `src/layout/feature.ts`
+- `src/app/formOutcome.ts`
+- `src/app/hudKeyboard.ts`
+- `src/app/development.ts`
+- `src/app/hudOverlay.ts`
+- `src/site/linkFilter.ts`
+
+On the measured run these were at or above the gate, with most at 100% and `formOutcome.ts` about 99.2% statements/branches and 99.5% lines. Per-file thresholds protect those modules; they do not cover the rest of the app at 99%, prove each browser path, or say anything about real sites. Do not add exclusions to hit a number.
+
+The final unit run for this milestone was **85 test files, 3,243 tests, all passing**. That includes the form-intelligence, planner, navigation, feature, outcome, keyboard, development/overlay and related unit suites. It does not mean “99% coverage”: a literal at-least-99% repository-wide target was not met and never has been. Meeting it would need an agreed scope and a separate, much larger program over big currently unmeasured/low-covered application, canvas, renderer, Worker and server-entry surfaces; this milestone offers a ratchet plus per-file gates instead.
+
+The deeper narrative — Tesco investigation result, Fieldfare Market fixture status, design decisions, integrated scenarios, post-integration live smoke, limitations and recommended next steps — is in [CABIN-FORMS-REPORT.md](CABIN-FORMS-REPORT.md). Use that alongside this command/run log, not as a live-site guarantee.
+
+### Integration and development screenshot captures
+
+`npx playwright test --project=chromium intelligent-integration.spec.ts` writes each test’s screenshots under Playwright’s `testInfo.outputPath`, normally `test-results/intelligent-integration-…/`. At the time of this milestone the saved Chromium run reported `passed` in `test-results/.last-run.json`, and the output folders include `intel-home-entry.png`, `intel-home-entrance-board.png`, `intel-thin-frontpage.png`, `intel-hud-keyboard-cable.png`, `intel-results-room.png`, `intel-filter-panel-before/applied.png`, `intel-results-wall-filters.png`, `intel-product-podium.png`, `intel-basket-after-add.png`, `development-original-source.png`, `development-transparency-100.png`, `development-decisions.png`, `intel-outcome-stay-spa.png`, `intel-outcome-noscript-enter.png` and `intel-outcome-unchanged-same.png`, among others. Those are local SwiftShader captures at 1600×900, not public assets, and they show test fixture pages in that run.
+
+The public site includes the reviewed files named `forms-cabin.jpg` / `forms-cabin-800.jpg`, `forms-keyboard.jpg` / `forms-keyboard-800.jpg`, `forms-results.jpg` / `forms-results-800.jpg`, and `forms-development.jpg` / `forms-development-800.jpg` under `public/site/images/`. They are full screenshots (1600×900) with 800×450 small versions, copied from the Fieldfare Market integration runs after visual review and image optimisation, not generated by the site build. `forms-cabin.jpg` is the cabin overview; `forms-keyboard.jpg` is Search with the HUD keyboard; `forms-results.jpg` is the filter-rich wall Search results cabin; `forms-development.jpg` is the real Decisions panel in Development mode. If regenerating evidence, run the integration spec, inspect the newly written `test-results/intelligent-integration-…/*.png` against the scenarios and sizes, then replace only files you have deliberately reviewed; different run images/builds may differ. Do not copy development captures that show real personal/site content; use invented fixture pages and label them as such, never as Tesco or another retailer. `capture-forms.spec.ts` remains the older, opt-in product/basket/results fixture capture path described below.
+
+### Optional live Adafruit assessment
+
+These tests are skipped unless explicitly enabled because they need Internet access and can create state on a third party’s site. They aren’t CI and don’t prove current Adafruit behaviour beyond what they observe.
+
+```sh
+# Read-only: search/filter page, then product page; 1600x900, screenshots under test-results/
+LIVE_ADAFRUIT=1 npx playwright test --project=chromium live-adafruit.spec.ts
+
+# Also add ONE smallest priced item to a real anonymous Adafruit basket: product 3922,
+# a $0.95 cable. No checkout, payment or sign-in. Use only if you intend a real basket addition.
+LIVE_ADAFRUIT=1 LIVE_ADAFRUIT_ADD=1 npx playwright test --project=chromium live-adafruit.spec.ts
+```
+
+`LIVE_ADAFRUIT=1` runs the fixtures’ live counterparts against `https://www.adafruit.com/search?q=pico`, `/product/3922` and `/shopping_cart`. Searching and submitting a filter are exercised by opening/using those real pages; this is not an assertion that the filter necessarily narrows the result count, because the Availability controls can already be selected (the captured filter URL includes both in-stock and out-of-stock selections). Add/basket behaviour may write to a real anonymous basket only with `LIVE_ADAFRUIT_ADD=1`. The product test checks the added outcome and then opens the basket; don’t run it to “try it out”. `LIVE_CAPTURE=1` additionally saves product/podium screenshots alongside the other output. Output is under Playwright’s `test-results/` for these tests unless your reporter configuration changes it; look there for `adafruit-search.png`, `adafruit-filtered.png`, `adafruit-product.png`, `adafruit-added.png`, etc.
+
+Two earlier optional/live runs passed search/filter and product/add-basket with page URL/title/content assertions and screenshots; other runs failed on 403 resource console errors or products/tests changed. Those checks predate the final integration changes and were not rerun as a whole after them. That is evidence for the dated Alpha assessment, not a stable service contract, current Adafruit behavior, or a guarantee for another retailer. Under the current capped-page rule, large Adafruit catalogue pages are truncated and supported Add/search/filter forms use native submission with the “too large or complex … scripts and custom validation code don’t run” notice; a form with a detected inline handler is refused instead. John Lewis imagery in the site came from earlier development, did not prove forms/checkout, and did not respond reliably in our environment; Adafruit is the forms assessment target, not a guarantee for either retailer.
+
+### Live assessment policy, comparative sites and the Tesco report
+
+Optional live tests are deliberately not CI and are not a general claim about the web after this integration. On **18 December 2026**, after the integrated build, a separate non-CI smoke used ordinary headless Chromium at 1600×900 through `?debug` and Development mode as diagnostics, one fresh context per target, no stealth, no account, no basket add/remove, no checkout/payment/contact/account changes, and public nonpersonal searches only. It inspected actual cabin state (rooms/doors/hatches/posters/forms/runtime/diagnostics) plus screenshots/network; it is not a site contract, load test, accessibility audit, or guarantee for later behavior, other regions/accounts, or hardware. Captures live in `/workdir/scratch/final-live/` (not committed screenshots).
+
+- **Adafruit Home:** 200; two rooms; category-ish/un grouped nav doors, product hatches, room-0 Search podium at 98% face scale, capped-page notice. Actual ray focus + typed HUD `pico` + HUD Enter submitted GET and landed on `Search Results for 'pico' on Adafruit Industries` with products/pagination. Product 3922 separately loaded (POST Add podium, hoisted Search wall panel, notice); Add was never activated/changed and no cart/basket action was made. Earlier basket/product assessment is not rerun evidence for this smoke.
+- **GOV.UK:** 200; Home Search podium; only Menu door; real HUD `tax` Enter → `tax - Search - GOV.UK`; results spread across rooms, room 0 dominated by wall filters/Sort order panels, planner diagnostics withheld podium for their size. Outcome observed, filter semantics/content not exhaustively validated.
+- **Wikipedia Main Page:** 200; Search podium; no eligible nav doors; real HUD `HyperSpace assessment` (including Shift/Space) → `HyperSpace assessment - Search results - Wikipedia`; result rooms with article posters/forms. No account/edit action.
+- **Excalidraw:** 200; only a JavaScript-needed paragraph; one podium-less room, no readable app. **YouTube results:** 200 with large client scripts; zero model blocks, no-JavaScript room. Neither is represented as working client app content.
+- Across these, default-view clipping, tiny body/filter text, results/form-first rooms and resource issues were real limitations; door/label/poster results otherwise matched planner diagnostics and no confirmed placement/focus regression was found. Every result is one run in this environment/time.
+
+These are not a live guarantee for Adafruit, GOV.UK, Wikipedia, Excalidraw, YouTube or any later deployment, browser/headset, account/session, region, response, or every form/path. Do not turn a successful read-only Search into support for Add, checkout, account, personalized, filter, Sort, availability, Ajax or basket behavior beyond what that smoke actually did.
+
+A reported Tesco search problem is a reported case, not a measured Tesco result. The checks for that issue found **Tesco’s homepage, category and search pages all answered Akamai 403 Access Denied**: curl, headless Chromium, and headful Chromium with automation/UA exposed, with preview/entry forced where tried, all hit refusal. No real Tesco page content was loaded; no Tesco form was found or submitted; no results were observed; and no Tesco-specific bug was proven fixed or even identified. Normal app bookmark preview received 403 and the hut was hidden for about 24 hours through blocked-sites; forced diagnostic entry rooms had titles such as Access Denied/Error. A report that Tesco site search did not work in HyperSpace could therefore be blocking, an error page, client-rendered content this app cannot present, a general feature gap, or something else; these checks cannot distinguish those. Do not document generic cabin/search/form work as a Tesco fix, Tesco basket/search support, or any Tesco measurement. Fieldfare Market is only an invented fixture for HyperSpace tests, never evidence about Tesco or trademark/product claims.
+
+### Regenerating form screenshots
+
+`capture-forms.spec.ts` is skipped by default and makes screenshots, not assertions:
+
+```sh
+CAPTURE_FORMS=1 npx playwright test --project=chromium capture-forms.spec.ts
+```
+
+It opens the local fixture product, basket and filtered results pages at 1600×900, interacts through the debug ray helpers, and writes `form-podium.png`, `basket.png` and `results.png` under Playwright’s output directories (normally `test-results/…`). These are deterministic fixture captures for local review, not live Adafruit assessment and not automatically public site assets; don't copy them to `public/` without reviewing what they show and intending to publish them. Read outputs before copying anything; regeneration can reflect deliberate UI changes.
+
+### What the historical broad runs did, and what the integrated work did not
+
+Before this integration, the final unit run after removing a non-portable development probe passed completely: 75 files, 2,738 tests, TypeScript check clean. That is historical, not the current coverage evidence; the integrated unit result is 85 files, 3,243 tests, passing, documented above. Earlier in this work one heavy 120-cabin world-limit test exceeded Vitest’s then-five-second timeout; it passed with a 20-second timeout and in a later complete run. The current config uses a 10-second unit timeout, and world-generation/performance limits remain environment-sensitive rather than product assertions either way. The production build and packaging smoke after the final changes passed (asset requests, correct MIME types, and a dry-run package); that checks serving, not behaviour. The last full Chromium Playwright run supplied before the cap and redirect changes, and well before this integration, consisted of 235 tests: 229 passed, 3 failed and 3 skipped, in about 37 minutes. That is not a final whole-browser suite for the integrated work. Fixture form tests passed 7/7 in that earlier focused evidence. One account/village test passed on retry. Two failures persisted and were not adjudicated as code versus timing/environment:
+
+- `browser.spec.ts` around line 489, “following links › the door really swings before you go in”: an expected busy state after roughly 250 ms and the subsequent screenshot comparison under SwiftShader.
+- `browser.spec.ts` around line 1675, “door titles and cache” / refresh titles: local-storage `page-info` was empty when expected to contain Alpha within 5 s.
+
+Those two failures were later adjudicated with traces and fixed as test timing, not product behaviour:
+
+- Door swing: screenshots took about 2.3 s and 4.7 s under SwiftShader, so the old test measured a short-lived busy flag only after seconds had passed (and after the door had opened and the site entered). It now checks busy immediately after activation, then keeps the screenshot comparison and final location assertions.
+- Refresh titles: the Alpha fetch reached the fixture at roughly 31.3 s and its CSS at 32.7 s, while the old five-second poll was expiring. It now polls up to 30 s. Both targeted tests passed afterward (2/2, about 40 s including two cold builds).
+
+Don't report the historical 235-test run as all green or as certifying later cap/redirect, cabin-intelligence, keyboard, development or GET-outcome changes. Since then, the integrated work has targeted fixture/browser coverage through `intelligent-integration.spec.ts`, `formsOutcome.spec.ts`, `hud-keyboard.spec.ts`, `development.spec.ts` and related files, with many Chromium checks and screenshots, plus a passing run report for the integrated spec. It has **not** rerun the whole final end-to-end suite after every change, and it has not run those form/development suites in Firefox or on a physical headset. Rerun the relevant section or the full suite on your machine after changes; a fresh pass, when you have one, supersedes this note but doesn't cover real retailers or a real headset. Firefox remains scoped to `firefox.spec.ts`.
+
+### Packaging and asset smoke
+
+`npm run build` typechecks, builds the client to `dist/public`, and bundles the server to `dist/server.js`; form behaviours travel as separate Worker and WebAssembly assets, loaded only when a room uses behaviour or pattern validation. `npm pack` runs the build through `prepack` and produces a tarball with `dist`, the `hyperspace` bin. A useful manual smoke after `npm run build` is to start `PORT=4173 node dist/server.js`, fetch `/app/`, then fetch each emitted file under `dist/public/assets/` from the server and check MIME type/status (`.wasm` should be `application/wasm`). That checks packaging/serving, not form behaviour itself; use the browser tests for that. There is no lint script in `package.json`.
+
 ### What the end-to-end tests run against
 
 `playwright.config.ts` starts two servers of its own, so they don't touch anything you have
 running:
 
-- **Fixture sites** on `http://127.0.0.1:4610`: `tests/e2e/fixtureServer.ts` serves
+- **Fixture sites** on `http://127.0.0.1:4610` (the Playwright config passes that port; `fixtureServer.ts` itself reads `FIXTURE_PORT` when run standalone): `tests/e2e/fixtureServer.ts` serves
   `tests/fixtures/` (stand-in websites, a comic, a tag gallery, an RSS feed at
   `/feed/rss.xml`) and a few deliberately misbehaving routes (`/redirect`, `/refuses`,
   `/gateway-error`, …).

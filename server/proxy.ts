@@ -17,6 +17,10 @@ import https from 'node:https';
 import zlib from 'node:zlib';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline, type Readable } from 'node:stream';
+import { JarStore } from './cookieJar.js';
+import { siteFetch } from './siteFetch.js';
+import { jarKey, jarToken } from './siteJar.js';
+import { JarRequestLocks } from './siteLocks.js';
 
 export interface ProxyOptions {
   /** Permit loopback/private targets and any port. For tests and local fixture sites only. */
@@ -27,6 +31,10 @@ export interface ProxyOptions {
   /** Longest a whole fetch may take, redirects and all, however steadily it trickles in. */
   deadlineMs?: number;
   maxRedirects?: number;
+  /** Server-side site cookie jar. Omit for the original cookie-free proxy behaviour. */
+  jar?: JarStore;
+  /** Shared per-jar/origin serialisation, so the form endpoint orders behind page loads too. */
+  locks?: JarRequestLocks;
 }
 
 export interface FetchResult {
@@ -238,9 +246,10 @@ export async function guardedFetch(rawUrl: string, options: ProxyOptions = {}): 
 
 /** Connect-style middleware serving `GET ?url=<target>`. */
 export function createProxyMiddleware(options: ProxyOptions = {}) {
-  return (req: IncomingMessage, res: ServerResponse): void => {
+  const locks = options.locks ?? new JarRequestLocks();
+  return (req: IncomingMessage, res: ServerResponse, callerKey?: string): void => {
     // Anything thrown here would be an unhandled rejection, which ends the process.
-    handle(req, res, options).catch(() => {
+    handle(req, res, options, locks, callerKey).catch(() => {
       if (res.headersSent) res.destroy();
       else fail(res, 400, 'Bad request');
     });
@@ -255,7 +264,7 @@ function fail(res: ServerResponse, status: number, message: string): void {
   res.end(message);
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse, options: ProxyOptions): Promise<void> {
+async function handle(req: IncomingMessage, res: ServerResponse, options: ProxyOptions, locks: JarRequestLocks, callerKey?: string): Promise<void> {
   if (req.method !== 'GET') return fail(res, 405, 'Method not allowed');
   const site = req.headers['sec-fetch-site'];
   if (site === 'cross-site' || site === 'same-site') return fail(res, 403, 'Cross-site use of the proxy is not allowed');
@@ -263,8 +272,23 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ProxyO
   const target = new URL(req.url ?? '', 'http://proxy.invalid').searchParams.get('url');
   if (!target) return fail(res, 400, 'Missing url parameter');
 
+  const token = options.jar ? jarToken(req) : null;
+  const jarred = !!options.jar && token !== null && locks.useJar(req);
+  const jarKeyForRequest = jarred ? jarKey(token as string, callerKey ?? `ip:${req.socket.remoteAddress ?? 'unknown'}`) : undefined;
+
   try {
-    const result = await guardedFetch(target, options);
+    const result = jarred
+      ? await locks.locked(`${jarKeyForRequest}|${new URL(target).origin}`, () => siteFetch(target, {
+          ...options,
+          jar: options.jar,
+          jarKey: jarKeyForRequest,
+          origin: new URL(target).origin,
+        }))
+      : await guardedFetch(target, options);
+    const personalized = jarred
+      ? (result as Awaited<ReturnType<typeof siteFetch>>).cookieMetadata.usedCookies
+        || (result as Awaited<ReturnType<typeof siteFetch>>).cookieMetadata.receivedSetCookie
+      : false;
     res.statusCode = result.status;
     res.setHeader('Content-Type', result.contentType);
     res.setHeader('Content-Length', result.body.length);
@@ -272,7 +296,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ProxyO
     // Proxied content shares our origin, so it must never run if opened directly.
     res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'private, max-age=300');
+    // A jarred response is per-browser state, even when the site sent no explicit cookies this time.
+    res.setHeader('Cache-Control', personalized ? 'private, no-store' : 'private, max-age=300');
+    if (personalized) res.setHeader('X-HyperSpace-Personalized', '1');
     res.end(result.body);
   } catch (err) {
     if (err instanceof ProxyError) fail(res, err.status, err.message);

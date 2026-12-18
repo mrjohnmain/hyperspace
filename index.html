@@ -122,7 +122,7 @@
           <article class="card reveal">
             <span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg></span>
             <h3>Private and safe</h3>
-            <p>No site's scripts ever run. Pages come through a sandboxed proxy, and no cookies are ever sent to the sites you visit.</p>
+            <p>Pages are laid out as script-free rooms in a sandboxed proxy. When you use a form, its limited behaviour can run in an isolated sandbox: never in the page, never with your HyperSpace sign-in, and only sending through this browser's guarded request route.</p>
           </article>
           <article class="card reveal">
             <span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 18h15"/><rect x="17.5" y="8.5" width="5" height="11" rx="1.2"/><path d="M20 17h.01"/></svg></span>
@@ -133,17 +133,45 @@
       </div>
     </section>
 
-    <section class="section" aria-labelledby="gallery-title">
+    <section class="section" aria-labelledby="cabin-title">
+      <div class="wrap">
+        <article class="feature-row reveal" aria-label="Cabin intelligence">
+          <div class="feature-text">
+            <span class="kicker">Inside a cabin</span>
+            <h2 id="cabin-title">Built around what the page is for</h2>
+            <p>Before a page becomes a room, HyperSpace reads it into a plan: what leads somewhere worth entering, what would clutter a wall, which form is the page’s task, and what the rest can get out of the way of.</p>
+            <ul>
+              <li><strong>Doors with judgement.</strong> Menus are filtered before they are chosen, then grouped categories take turns, so you get a representative way around a shop’s aisles, not eight adjacent links from one of them. Paging doors still come first, and extra eligible menu links wait on a board by the entrance, not at the far end of the building.</li>
+              <li><strong>Forms given their place.</strong> A single supported posting form, like a product’s Add to Basket or a contact Send, can stand on every room’s podium. Without one, a preferred site search can. If a detail-rich search would only fit the lectern by shrinking it too far, it stays a full panel on the entrance wall instead.</li>
+              <li><strong>Typing you can see.</strong> Activating a text field opens a HUD keyboard with the field, form, value and caret. Use your physical keyboard, the on-screen keys, or both; the same control state backs them.</li>
+              <li><strong>Development mode, when it’s turned on.</strong> A deployment can add two ray-clickable HUD buttons, Original and Decisions, to inspect the page HyperSpace laid out and why the cabin looks as it does. Each toggles a semi-transparent panel, with a Transparency slider from opaque to clear. It is off by default, not a Settings switch.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <figure class="shot">
+              <a href="/site/images/forms-cabin.jpg"><img src="/site/images/forms-cabin.jpg" srcset="/site/images/forms-cabin-800.jpg 800w, /site/images/forms-cabin.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="Inside a HyperSpace cabin for the Fieldfare Market fixture, an invented grocery-style test market, not Tesco: category doors to the left and right, a board of extra menu links by the entrance, product posters, and a Search form on the central podium." loading="lazy" decoding="async" /></a>
+              <figcaption><strong>A cabin planned around its page.</strong> Fieldfare Market fixture, an invented grocery-style test market, not Tesco.</figcaption>
+            </figure>
+            <figure class="shot">
+              <a href="/site/images/forms-keyboard.jpg"><img src="/site/images/forms-keyboard.jpg" srcset="/site/images/forms-keyboard-800.jpg 800w, /site/images/forms-keyboard.jpg 1600w" sizes="(min-width: 1180px) 640px, (min-width: 900px) 56vw, 100vw" width="1600" height="900" alt="The HUD keyboard open while typing Cable into a Search form on the podium of a Fieldfare Market fixture cabin, an invented grocery-style test market, not Tesco. The keyboard shows the field label, the current value with a caret, and letter, digit and editing keys." loading="lazy" decoding="async" /></a>
+              <figcaption><strong>Typing into Search.</strong> Fieldfare Market fixture, an invented grocery-style test market, not Tesco.</figcaption>
+            </figure>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section section-alt" aria-labelledby="gallery-title">
       <div class="wrap">
         <div class="section-head reveal">
           <span class="kicker">Take a look</span>
           <h2 id="gallery-title">Real sites, real rooms</h2>
-          <p>Every picture here is a screenshot of HyperSpace, showing what it makes of sites as they are today.</p>
+          <p>Every picture here is a screenshot taken while HyperSpace was being built. Sites change; the rooms are what the Alpha made of those pages, not a promise that every site or form works.</p>
         </div>
         <div class="strip">
           <figure class="shot reveal">
-            <a href="/site/images/inside-johnlewis.jpg"><img src="/site/images/inside-johnlewis.jpg" srcset="/site/images/inside-johnlewis-800.jpg 800w, /site/images/inside-johnlewis.jpg 1600w" sizes="(min-width: 1100px) 280px, (min-width: 720px) 42vw, 78vw" width="1600" height="900" alt="Inside the John Lewis building: cream patterned wallpaper, panelled walls and boards of offers, with the shop's name on a podium." loading="lazy" decoding="async" /></a>
-            <figcaption><strong>A shop</strong> in its own cream and grey, with its offers on boards.</figcaption>
+            <a href="/site/images/inside-shop.jpg"><img src="/site/images/inside-shop.jpg" srcset="/site/images/inside-shop-800.jpg 800w, /site/images/inside-shop.jpg 1600w" sizes="(min-width: 1100px) 280px, (min-width: 720px) 42vw, 78vw" width="1600" height="900" alt="Inside Adafruit Industries' real product page in an earlier HyperSpace Alpha capture: a central podium labelled Add to Cart, with a quantity field and an Add to Cart button, posters of the product, technical details and suggested parts on the walls." loading="lazy" decoding="async" /></a>
+            <figcaption><strong>An earlier Alpha capture</strong> of Adafruit Industries’ real product page: Add to Cart on the podium under the page-size notice. A historical capture, not a current Adafruit assessment.</figcaption>
           </figure>
           <figure class="shot reveal">
             <a href="/site/images/far-wall.jpg"><img src="/site/images/far-wall.jpg" srcset="/site/images/far-wall-800.jpg 800w, /site/images/far-wall.jpg 1600w" sizes="(min-width: 1100px) 280px, (min-width: 720px) 42vw, 78vw" width="1600" height="900" alt="A framed photograph of the full Moon on the far wall of the Wikipedia building, beside a brass plaque describing it." loading="lazy" decoding="async" /></a>

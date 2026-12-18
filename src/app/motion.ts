@@ -1,5 +1,5 @@
 /** Turns held keys and HUD buttons into movement. Pure, so it's easily tested. */
-import type { HudButtonId } from './hud';
+import type { HudControlId } from './hud';
 
 export interface Motion {
   /** +1 walks forward, -1 back. */
@@ -18,9 +18,9 @@ const clampUnit = (n: number) => Math.max(-1, Math.min(1, n));
  * Left and right (arrows or A/D) turn, or step sideways with Shift. Up and down arrows walk, or
  * look up and down with Shift. The letter keys are left free for shortcuts.
  */
-export function readMotion(keys: ReadonlySet<string>, held: ReadonlySet<HudButtonId>): Motion {
+export function readMotion(keys: ReadonlySet<string>, held: ReadonlySet<HudControlId>): Motion {
   const has = (code: string) => (keys.has(code) ? 1 : 0);
-  const on = (id: HudButtonId) => (held.has(id) ? 1 : 0);
+  const on = (id: HudControlId) => (held.has(id) ? 1 : 0);
   const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
   const sideways = clampUnit(has('ArrowRight') - has('ArrowLeft'));
   const upDown = has('ArrowUp') - has('ArrowDown');

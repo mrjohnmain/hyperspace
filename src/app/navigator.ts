@@ -56,6 +56,15 @@ export class Navigator {
     return { location: entry.location, pose: entry.pose };
   }
 
+  /** Replaces the current page without a new history entry, for an Ajax reply shown as the page. */
+  replaceCurrent(url?: string, title?: string): void {
+    const entry = this.stack[this.stack.length - 1];
+    if (entry.location.kind !== 'site') return;
+    if (url !== undefined) entry.location.url = url;
+    entry.location.room = 0;
+    if (title === undefined) delete entry.title; else entry.title = title;
+  }
+
   /** Moves within the current building; rooms are not separate history entries. */
   goToRoom(room: number): void {
     const location = this.current;
