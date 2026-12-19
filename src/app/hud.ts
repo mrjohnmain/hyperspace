@@ -171,9 +171,12 @@ export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: Reado
   // Development controls add two full-width rows. Include their space when giving way on small views.
   const developmentButtons = shownDevelopmentButtons();
   const columnButtons = COLUMN_IN_BUTTONS + (developmentButtons.length ? developmentButtons.length * 1.12 : 0);
-  // Never smaller than can be hit or read, unless the column then wouldn't fit down the view.
-  const fits = (halfH * 2 - brandRoom) / columnButtons;
-  const size = Math.max(Math.min(halfH * 0.09, halfW * 0.07) * scale, Math.min(room.minSize ?? 0, fits));
+  // Size the column to the view: honor an enlarged/headset scale and the least hit size, but if the
+  // requested column (normal buttons plus any Development rows) cannot fit, give way rather than
+  // pushing its bottom off the screen. Below the least hit size only when there is no other way.
+  const fits = Math.max(0, (halfH * 2 - brandRoom) / columnButtons);
+  const requested = Math.max(Math.min(halfH * 0.09, halfW * 0.07) * scale, room.minSize ?? 0);
+  const size = Math.min(requested, fits);
   const gap = size * 0.12;
   const margin = size * 0.35;
   const gridW = size * 3 + gap * 2;

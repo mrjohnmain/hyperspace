@@ -24,6 +24,8 @@ export interface HudOverlayOptions {
 
 /** Transparency is the share of what is behind that shows through: 0 is opaque, 100 clear. */
 export const DEFAULT_DEVELOPMENT_TRANSPARENCY = 25;
+/** The keyboard has its own session-only transparency, independent of the Development panel. */
+export const DEFAULT_KEYBOARD_TRANSPARENCY = DEFAULT_DEVELOPMENT_TRANSPARENCY;
 
 /** The width a page is laid out at before scaling to the development panel. */
 const SOURCE_LAYOUT_WIDTH = 1280;
@@ -58,15 +60,15 @@ const STYLE = `
 #hud-overlay { position: fixed; inset: 0; z-index: 8; pointer-events: none; font: 14px/1.35 system-ui, sans-serif; color: #eef2ff; }
 #hud-overlay [hidden] { display: none !important; }
 #hud-overlay button, #hud-overlay input { font: inherit; }
-#hud-keyboard { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); box-sizing: border-box; width: min(700px, calc(100vw - 240px)); min-width: 520px; padding: 10px 12px 12px; border-radius: 14px; pointer-events: auto; background: rgb(3 5 15 / 78%); border: 1px solid rgb(220 228 255 / 32%); box-shadow: 0 10px 32px rgb(0 0 0 / 52%); backdrop-filter: blur(5px); }
-#hud-keyboard .keyboard-context { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin: 0 0 6px; }
-#hud-keyboard .keyboard-field { min-width: 0; font-weight: 750; color: #fff; overflow-wrap: anywhere; }
-#hud-keyboard .keyboard-form { color: #b9c2e4; font-size: 12px; }
-#hud-keyboard .keyboard-required { color: #ffd166; font-size: 12px; margin-left: 6px; }
+#hud-keyboard { z-index: 2; position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); box-sizing: border-box; width: min(700px, calc(100vw - 240px)); min-width: 520px; max-height: calc(100vh - 36px); max-height: calc(100dvh - 36px); overflow-y: auto; overflow-x: hidden; padding: 10px 12px 12px; border-radius: 14px; pointer-events: auto; background: rgb(3 5 15 / var(--hud-keyboard-alpha, 0.75)); border: 1px solid rgb(220 228 255 / calc(0.16 + var(--hud-keyboard-alpha, 0.75) * 0.30)); box-shadow: 0 10px 32px rgb(0 0 0 / 52%); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
+#hud-keyboard .keyboard-context { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; box-sizing: border-box; margin: 0 0 6px; padding: 4px 7px; border-radius: 8px; /* Contrast floor: the panel backing may be fully clear, these reading surfaces never are. */ background: rgb(3 5 15 / calc(0.68 + var(--hud-keyboard-alpha, 0.75) * 0.25)); border: 1px solid rgb(220 228 255 / calc(0.14 + var(--hud-keyboard-alpha, 0.75) * 0.14)); }
+#hud-keyboard .keyboard-field { min-width: 0; font-weight: 750; color: #fff; overflow-wrap: anywhere; text-shadow: 0 1px 2px rgb(0 0 0 / 92%), 0 0 8px rgb(0 0 0 / 82%); }
+#hud-keyboard .keyboard-form { color: #c3cbe8; font-size: 12px; text-shadow: 0 1px 2px rgb(0 0 0 / 92%), 0 0 7px rgb(0 0 0 / 82%); }
+#hud-keyboard .keyboard-required { color: #ffd166; font-size: 12px; margin-left: 6px; text-shadow: 0 1px 2px rgb(0 0 0 / 92%); }
 #hud-keyboard .keyboard-value { box-sizing: border-box; min-height: 38px; max-height: 88px; overflow: auto; margin: 0 0 6px; padding: 7px 9px; border-radius: 8px; background: rgb(10 14 31 / 82%); border: 1px solid rgb(223 230 255 / 24%); color: #fff; font: 15px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 #hud-keyboard .keyboard-caret { display: inline-block; width: 2px; height: 1.05em; margin: 0 -1px; vertical-align: -0.18em; background: #ffd166; animation: hud-caret-blink 1.05s steps(1) infinite; }
 @keyframes hud-caret-blink { 0%, 58% { opacity: 1; } 59%, 100% { opacity: 0.18; } }
-#hud-keyboard .keyboard-hint { margin: -2px 0 7px; color: #b9c2e4; font-size: 11px; }
+#hud-keyboard .keyboard-hint { box-sizing: border-box; display: block; width: fit-content; max-width: 100%; margin: -2px 0 7px; padding: 3px 7px; border-radius: 7px; color: #c3cbe8; font-size: 11px; background: rgb(3 5 15 / calc(0.68 + var(--hud-keyboard-alpha, 0.75) * 0.25)); border: 1px solid rgb(220 228 255 / calc(0.14 + var(--hud-keyboard-alpha, 0.75) * 0.14)); text-shadow: 0 1px 2px rgb(0 0 0 / 92%), 0 0 7px rgb(0 0 0 / 82%); }
 #hud-keyboard .keyboard-row { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 5px; margin: 0 0 5px; }
 #hud-keyboard .keyboard-controls { display: flex; flex-wrap: wrap; gap: 5px; }
 #hud-keyboard button { box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 4px 7px; border: 1px solid rgb(223 230 255 / 24%); border-radius: 8px; background: rgb(39 42 61 / 84%); color: #f5f1e2; font-weight: 650; text-align: center; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
@@ -74,27 +76,41 @@ const STYLE = `
 #hud-keyboard .keyboard-controls button { flex: 1 1 74px; }
 #hud-keyboard button:hover { background: rgb(61 66 94 / 92%); }
 #hud-keyboard button:active { transform: translateY(1px); }
-#hud-keyboard button:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
+#hud-keyboard button:focus-visible, #hud-keyboard input[type="range"]:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
 #hud-keyboard button[aria-pressed="true"] { color: #181820; background: rgb(213 169 63 / 92%); border-color: #ffd166; }
 #hud-keyboard button.keyboard-enter, #hud-keyboard button.keyboard-done { color: #181820; background: rgb(213 169 63 / 92%); }
-@media (max-width: 900px) { #hud-keyboard { width: calc(100vw - 20px); min-width: 0; bottom: 58px; padding-left: 8px; padding-right: 8px; } #hud-keyboard .keyboard-row { gap: 3px; } #hud-keyboard .keyboard-controls button { flex-basis: 62px; padding-left: 4px; padding-right: 4px; } }
+@media (max-width: 900px) { #hud-keyboard { width: calc(100vw - 20px); min-width: 0; bottom: 58px; max-height: calc(100vh - 70px); max-height: calc(100dvh - 70px); padding-left: 8px; padding-right: 8px; } #hud-keyboard .keyboard-row { gap: 3px; } #hud-keyboard .keyboard-controls button { flex-basis: 62px; padding-left: 4px; padding-right: 4px; } }
 @media (max-width: 560px) {
   /* Five usable columns on a narrow screen, rather than ten tiny ones. Rows wrap; the panel scrolls if height forces it. */
-  #hud-keyboard { max-height: calc(100vh - 12px); overflow: auto; bottom: 6px; }
+  #hud-keyboard { max-height: calc(100vh - 12px); max-height: calc(100dvh - 12px); bottom: 6px; }
   #hud-keyboard .keyboard-row { grid-template-columns: repeat(5, minmax(44px, 1fr)); gap: 4px; }
   #hud-keyboard button { min-height: 48px; font-size: 15px; }
 }
-@media (max-height: 560px) { #hud-keyboard { bottom: 6px; padding-top: 6px; } #hud-keyboard .keyboard-value { min-height: 28px; max-height: 52px; padding-top: 4px; padding-bottom: 4px; } #hud-keyboard .keyboard-hint { display: none; } #hud-keyboard button { min-height: 36px; } #hud-keyboard .keyboard-row { margin-bottom: 3px; } }
-#development-panel { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); box-sizing: border-box; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 16px 18px 18px; border-radius: 14px; pointer-events: auto; color: #eef2ff; background: rgb(3 5 15 / var(--development-panel-alpha, 0.75)); border: 1px solid rgb(223 230 255 / calc(0.16 + var(--development-panel-alpha, 0.75) * 0.30)); box-shadow: 0 12px 38px rgb(0 0 0 / 58%); backdrop-filter: blur(5px); }
+@media (max-height: 560px) {
+  /* Short landscape: keep the complete control reachable by scrolling, never shrink hit targets below a finger. */
+  #hud-keyboard { bottom: 6px; max-height: calc(100vh - 12px); max-height: calc(100dvh - 12px); padding-top: 6px; }
+  #hud-keyboard .keyboard-value { min-height: 28px; max-height: 52px; padding-top: 4px; padding-bottom: 4px; }
+  #hud-keyboard .keyboard-hint { margin-bottom: 5px; }
+  #hud-keyboard button { min-height: 44px; }
+  #hud-keyboard .keyboard-row { margin-bottom: 3px; }
+  #hud-keyboard .keyboard-transparency { margin-bottom: 5px; }
+  #hud-keyboard .keyboard-transparency output { font-size: 12px; }
+}
+#development-panel { z-index: 1; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); box-sizing: border-box; width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; padding: 16px 18px 18px; border-radius: 14px; pointer-events: auto; color: #eef2ff; background: rgb(3 5 15 / var(--development-panel-alpha, 0.75)); border: 1px solid rgb(223 230 255 / calc(0.16 + var(--development-panel-alpha, 0.75) * 0.30)); box-shadow: 0 12px 38px rgb(0 0 0 / 58%); backdrop-filter: blur(5px); }
 #development-panel .development-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 4px; }
 #development-panel h2 { margin: 0; font-size: 19px; }
 #development-panel button { border: 1px solid rgb(223 230 255 / 28%); border-radius: 8px; padding: 7px 12px; color: #eef2ff; background: rgb(35 39 60 / calc(0.36 + var(--development-panel-alpha, 0.75) * 0.62)); font-weight: 650; cursor: pointer; }
 #development-panel button:focus-visible, #development-panel input:focus-visible { outline: 3px solid #ffd166; outline-offset: 2px; }
-#development-panel .development-transparency { display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: min(440px, 100%); margin: 8px auto 12px; font-weight: 650; }
-#development-panel .development-transparency-head { display: flex; align-items: baseline; justify-content: center; gap: 10px; text-align: center; }
-#development-panel .development-transparency output { font-variant-numeric: tabular-nums; color: #ffd166; }
-#development-panel input[type="range"] { width: 100%; height: 28px; margin: 0; accent-color: #ffd166; cursor: pointer; }
-#development-panel .development-transparency-note { color: #c3cbe8; font-size: 11px; font-weight: 500; text-align: center; }
+:is(#development-panel .development-transparency, #hud-keyboard .keyboard-transparency) { display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: min(440px, 100%); font-weight: 650; }
+#development-panel .development-transparency { margin: 8px auto 12px; }
+#hud-keyboard .keyboard-transparency { box-sizing: border-box; margin: 0 auto 8px; padding: 5px 9px 7px; border-radius: 10px; color: #eef2ff; background: rgb(3 5 15 / calc(0.68 + var(--hud-keyboard-alpha, 0.75) * 0.25)); border: 1px solid rgb(220 228 255 / calc(0.14 + var(--hud-keyboard-alpha, 0.75) * 0.14)); }
+:is(#development-panel .development-transparency-head, #hud-keyboard .keyboard-transparency-head) { display: flex; align-items: baseline; justify-content: center; gap: 10px; text-align: center; }
+:is(#development-panel .development-transparency, #hud-keyboard .keyboard-transparency) output { font-variant-numeric: tabular-nums; color: #ffd166; }
+#hud-keyboard .keyboard-transparency-head label, #hud-keyboard .keyboard-transparency-note, #hud-keyboard .keyboard-transparency output { text-shadow: 0 1px 2px rgb(0 0 0 / 92%), 0 0 7px rgb(0 0 0 / 82%); }
+:is(#development-panel input[type="range"], #hud-keyboard input[type="range"]) { box-sizing: border-box; width: 100%; margin: 0; accent-color: #ffd166; cursor: pointer; }
+#development-panel input[type="range"] { height: 28px; }
+#hud-keyboard input[type="range"] { height: 44px; touch-action: pan-y; }
+:is(#development-panel .development-transparency-note, #hud-keyboard .keyboard-transparency-note) { color: #c3cbe8; font-size: 11px; font-weight: 500; text-align: center; }
 #development-panel .development-url { margin: 4px 0; overflow-wrap: anywhere; color: #c3cbe8; font-size: 12px; }
 #development-panel .development-url strong { color: #fff; }
 #development-panel .development-note { margin: 8px 0 10px; color: #c3cbe8; font-size: 12px; }
@@ -120,6 +136,28 @@ interface KeyboardElements {
   hint: HTMLElement;
   characterSlots: { row: number; col: number; button: HTMLButtonElement }[];
   controlButtons: Map<string, HTMLButtonElement>;
+  transparency: TransparencyControlElements;
+}
+
+/** The shared slider DOM used by the Development panel and the keyboard, with separate state/ids. */
+interface TransparencyControlElements {
+  row: HTMLElement;
+  label: HTMLLabelElement;
+  slider: HTMLInputElement;
+  note: HTMLElement;
+  output: HTMLOutputElement;
+}
+
+interface TransparencyControlSpec {
+  inputId: string;
+  labelId: string;
+  noteId: string;
+  outputId: string;
+  rowClass: string;
+  headClass: string;
+  noteClass: string;
+  initial: number;
+  onInput: (value: number) => void;
 }
 
 interface DevelopmentElements {
@@ -128,6 +166,7 @@ interface DevelopmentElements {
   close: HTMLButtonElement;
   slider: HTMLInputElement;
   output: HTMLOutputElement;
+  transparency: TransparencyControlElements;
   original: HTMLElement;
   frame: HTMLIFrameElement;
   frameWrap: HTMLElement;
@@ -178,7 +217,12 @@ export class HudOverlay {
   private development?: DevelopmentElements;
   private activePanel: DevelopmentPanelKind | null = null;
   private transparencyValue = DEFAULT_DEVELOPMENT_TRANSPARENCY;
+  private keyboardTransparencyValue = DEFAULT_KEYBOARD_TRANSPARENCY;
+  private keyboardSessionActive = false;
+  /** The real editing field whose focus a keyboard slider may temporarily take, on a screen. */
+  private editingFocus: HTMLElement | null = null;
   private readonly options: HudOverlayOptions;
+  private readonly onFocusCapture = (event: FocusEvent): void => this.keyboardFocusCapture(event);
 
   constructor(container: HTMLElement, options: HudOverlayOptions) {
     this.options = options;
@@ -191,12 +235,16 @@ export class HudOverlay {
     for (const type of ['keydown', 'keyup', 'keypress']) root.addEventListener(type, (event) => event.stopPropagation());
     container.append(root);
     this.root = root;
+    // A focused range necessarily blurs the hidden editing field. Intercept that blur before it
+    // reaches the app, which would otherwise hear it and finish editing, hiding the keyboard.
+    for (const type of ['blur', 'focusout'] as const) this.doc.addEventListener(type, this.onFocusCapture, true);
     this.transparencyValue = this.clampTransparency(options.transparency ?? DEFAULT_DEVELOPMENT_TRANSPARENCY);
     this.keyboard = this.buildKeyboard();
     if (options.development) this.development = this.buildDevelopmentPanel();
   }
 
   dispose(): void {
+    for (const type of ['blur', 'focusout'] as const) this.doc.removeEventListener(type, this.onFocusCapture, true);
     this.root.remove();
   }
 
@@ -204,12 +252,27 @@ export class HudOverlay {
   showKeyboard(model: HudKeyboardModel): void {
     const keyboard = this.keyboard;
     if (!keyboard) return;
+    // A hidden keyboard is a finished editing session. A visible one being painted again
+    // (every keystroke, layer change or caret move) keeps the person's chosen transparency.
+    if (!this.keyboardSessionActive) {
+      this.keyboardSessionActive = true;
+      this.editingFocus = null;
+      this.setKeyboardTransparency(DEFAULT_KEYBOARD_TRANSPARENCY);
+    }
     this.updateKeyboard(model);
     keyboard.panel.hidden = false;
   }
 
+  /** Ends the keyboard editing surface and leaves it at its fresh default, ready for next time. */
   hideKeyboard(): void {
-    if (this.keyboard) this.keyboard.panel.hidden = true;
+    const keyboard = this.keyboard;
+    if (!keyboard) return;
+    keyboard.panel.hidden = true;
+    this.keyboardSessionActive = false;
+    this.editingFocus = null;
+    const active = this.doc.activeElement;
+    if (active && keyboard.panel.contains(active)) (active as HTMLElement).blur();
+    this.setKeyboardTransparency(DEFAULT_KEYBOARD_TRANSPARENCY);
   }
 
   get keyboardVisible(): boolean {
@@ -239,12 +302,21 @@ export class HudOverlay {
   /** Sets the slider as a user would, including its visible value and live panel opacity. */
   setTransparency(value: number): void {
     this.transparencyValue = this.clampTransparency(value);
-    if (this.development) {
-      this.development.slider.value = String(this.transparencyValue);
-      this.development.output.value = `${this.transparencyValue}%`;
-      this.development.output.textContent = `${this.transparencyValue}%`;
-    }
-    this.applyTransparency();
+    if (this.development) this.paintTransparencyControl(this.development.transparency, this.development.panel, '--development-panel-alpha', this.transparencyValue);
+  }
+
+  /** Keyboard transparency as shown, independently of the Development panel's, 0 to 100. */
+  get keyboardTransparency(): number {
+    return this.keyboardTransparencyValue;
+  }
+
+  /**
+   * Sets the keyboard slider as a user would: value/output/ARIA and live backing alpha.
+   * This is per editing session, not persisted config or shared with Development.
+   */
+  setKeyboardTransparency(value: number): void {
+    this.keyboardTransparencyValue = this.clampTransparency(value);
+    if (this.keyboard) this.paintTransparencyControl(this.keyboard.transparency, this.keyboard.panel, '--hud-keyboard-alpha', this.keyboardTransparencyValue);
   }
 
   /** Toggles one of the two development panels; showing the other switches rather than stacks. */
@@ -283,6 +355,10 @@ export class HudOverlay {
       this.hideDevelopmentPanel();
       this.setTransparency(DEFAULT_DEVELOPMENT_TRANSPARENCY);
     }
+    // Cabin teardown/fresh edit is the boundary for the keyboard too, even in a build with Development off:
+    // hide its surface and leave it at the fresh default, independently of Development's own reset.
+    this.hideKeyboard();
+    this.setKeyboardTransparency(DEFAULT_KEYBOARD_TRANSPARENCY); // covers the no-keyboard defensive case
   }
 
   /** Shows (or clears) the source panel. Null is an honest "no cabin loaded", not an error look. */
@@ -405,11 +481,146 @@ export class HudOverlay {
     return Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : DEFAULT_DEVELOPMENT_TRANSPARENCY;
   }
 
-  private applyTransparency(): void {
-    if (this.development) {
-      this.applyTransparencyTo(this.development.panel);
-      this.development.slider.setAttribute('aria-valuetext', `${this.transparencyValue}% transparent`);
+  /** The hidden real field behind HUD editing, if the target is one. Never a control inside the HUD. */
+  private editingField(target: EventTarget | null): HTMLElement | null {
+    const el = target as HTMLElement | null;
+    if (!el || el.nodeType !== 1 || this.root.contains(el)) return null;
+    const tag = el.tagName?.toLowerCase();
+    return tag === 'input' || tag === 'textarea' ? el : null;
+  }
+
+  /** The live field to type into for this keyboard session, or null for headset/painted editing. */
+  private keyboardEditingField(): HTMLElement | null {
+    if (!this.keyboard || !this.keyboardSessionActive || this.keyboard.panel.hidden) return null;
+    const active = this.editingField(this.doc.activeElement);
+    if (active?.isConnected) return active;
+    return this.editingFocus?.isConnected ? this.editingFocus : null;
+  }
+
+  /** Hand focus back to the real field before a HUD key edits, if this is a screen editing session. */
+  private focusKeyboardEditingField(): void {
+    const active = this.doc.activeElement as HTMLElement | null;
+    const activeField = this.editingField(active);
+    if (activeField) { this.editingFocus = activeField; return; } // keys must not disturb an already-focused field
+    const field = this.keyboardEditingField();
+    if (!field || active === field) return;
+    this.focusElement(field);
+  }
+
+  private focusElement(field: HTMLElement): void {
+    try { field.focus({ preventScroll: true }); } catch { field.focus(); } // jsdom/older DOM implementations
+  }
+
+  /** Native range keyboard behaviour that must reach the slider rather than be turned into typing. */
+  private static readonly RANGE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+  private static readonly MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock']);
+
+  /**
+   * Keyboard contract for the transparency range: arrows/Home/End/PageUp/PageDown stay native and never
+   * become app input (the overlay root stops their bubbles). Any other editing key means “type in the
+   * field again”: focus the live hidden field before the browser performs the key's default action, so
+   * letters, Backspace, Delete, selection shortcuts and textarea newlines keep working after the slider
+   * has been used. Enter in a single-line field and Escape need the app's own keydown path, so they are
+   * delivered there exactly once; the original range event is cancelled.
+   */
+  private keyboardSliderKeydown(event: KeyboardEvent): void {
+    const field = this.keyboardEditingField();
+    if (!field || event.isComposing) return;
+    const key = event.key;
+    if (HudOverlay.RANGE_KEYS.has(key) || HudOverlay.MODIFIER_KEYS.has(key) || key === 'Tab') return;
+    const textarea = field.tagName?.toLowerCase() === 'textarea';
+    if (key === 'Escape' || (key === 'Enter' && !textarea)) {
+      event.preventDefault();
+      this.focusElement(field);
+      const delivered = new KeyboardEvent('keydown', {
+        key, code: event.code, bubbles: true, cancelable: true,
+        shiftKey: event.shiftKey, ctrlKey: event.ctrlKey, altKey: event.altKey, metaKey: event.metaKey, repeat: event.repeat,
+      });
+      field.dispatchEvent(delivered);
+      return;
     }
+    // The keydown target remains the range, but the default editing action happens on the element that
+    // is focused by default-action time. Moving focus here preserves the field's selection and lets the
+    // browser do ordinary text input rather than reimplementing it in the overlay.
+    this.focusElement(field);
+  }
+
+  /**
+   * Document-capture focus policy for the keyboard range. Moving focus field → range must not reach the
+   * app's blur listener (which commits and hides editing); the controller's value/caret stay live and the
+   * hidden field keeps its selection for when focus returns. When focus later leaves the range (to anything
+   * other than that same field), deliver one real blur to the preserved field so the app ends editing exactly
+   * as if focus had left it normally. Focus returning to the field is not an edit and must not commit twice.
+   */
+  private keyboardFocusCapture(event: FocusEvent): void {
+    const keyboard = this.keyboard;
+    if (!keyboard || !this.keyboardSessionActive || keyboard.panel.hidden) return;
+    const target = event.target;
+    const related = event.relatedTarget;
+    const slider = keyboard.transparency.slider;
+    const targetField = this.editingField(target);
+    if (targetField && related === slider) {
+      // Stop at document capture, ahead of the field's own blur listener; focus() still completes normally.
+      this.editingFocus = targetField;
+      event.stopPropagation();
+      return;
+    }
+    if (target !== slider || !this.editingFocus) return;
+    if (related === this.editingFocus) return; // HUD key or manual return; the field never sees a blur
+    const field = this.editingFocus;
+    this.editingFocus = null;
+    // A focus leaving the editing surface must behave like a field blur, even though the field was already
+    // blurred physically when the range took focus and that blur was deliberately withheld. Real browsers
+    // fire blur then focusout; hideKeyboard ends the session on the first, so the second is inert. jsdom
+    // tests may fire either one.
+    if (field.isConnected) field.dispatchEvent(new Event('blur'));
+  }
+
+  /** Builds the labelled horizontal range shared by Development and the keyboard. */
+  private buildTransparencyControl(spec: TransparencyControlSpec): TransparencyControlElements {
+    const doc = this.doc;
+    const row = doc.createElement('div');
+    row.className = spec.rowClass;
+    const head = doc.createElement('div');
+    head.className = spec.headClass;
+    const label = doc.createElement('label');
+    label.htmlFor = spec.inputId;
+    label.id = spec.labelId;
+    label.textContent = 'Transparency';
+    const output = doc.createElement('output');
+    output.id = spec.outputId;
+    output.htmlFor = spec.inputId;
+    output.setAttribute('aria-live', 'polite');
+    const slider = doc.createElement('input');
+    slider.type = 'range';
+    slider.id = spec.inputId;
+    slider.min = '0';
+    slider.max = '100';
+    slider.step = '1';
+    slider.tabIndex = 0; // native range keyboard behaviour, unlike pointer-only keys
+    slider.setAttribute('aria-describedby', `${spec.noteId} ${spec.outputId}`);
+    const note = doc.createElement('span');
+    note.className = spec.noteClass;
+    note.id = spec.noteId;
+    note.textContent = '0 opaque · 100 clear';
+    slider.addEventListener('input', () => spec.onInput(Number(slider.value)));
+    head.append(label, output);
+    row.append(head, slider, note);
+    const control = { row, label, slider, note, output };
+    this.paintTransparencyControl(control, null, null, spec.initial);
+    return control;
+  }
+
+  /**
+   * Live transparency: output, ARIA value text and background alpha follow one clamp/round path.
+   * The panel variable is the alpha of the backing itself; text and keys stay on their own dark surfaces.
+   */
+  private paintTransparencyControl(control: TransparencyControlElements, panel: HTMLElement | null, cssVariable: string | null, value: number): void {
+    control.slider.value = String(value);
+    control.output.value = `${value}%`;
+    control.output.textContent = `${value}%`;
+    control.slider.setAttribute('aria-valuetext', `${value}% transparent`);
+    if (panel && cssVariable) panel.style.setProperty(cssVariable, String(panelBackgroundAlpha(value)));
   }
 
   /**
@@ -465,7 +676,26 @@ export class HudOverlay {
     const hint = doc.createElement('p');
     hint.className = 'keyboard-hint';
     hint.id = 'hud-keyboard-hint';
-    panel.append(context, value, hint);
+    const transparency = this.buildTransparencyControl({
+      inputId: 'hud-keyboard-transparency',
+      labelId: 'hud-keyboard-transparency-label',
+      noteId: 'hud-keyboard-transparency-note',
+      outputId: 'hud-keyboard-transparency-value',
+      rowClass: 'keyboard-transparency',
+      headClass: 'keyboard-transparency-head',
+      noteClass: 'keyboard-transparency-note',
+      initial: this.keyboardTransparencyValue,
+      onInput: (next) => this.setKeyboardTransparency(next),
+    });
+    // A range is a real focusable control, not a pointer-only key. It keeps native keyboard behaviour,
+    // and (on desktop) its focus must not tell the app that the hidden editing field was left.
+    transparency.slider.setAttribute('aria-orientation', 'horizontal');
+    transparency.slider.addEventListener('keydown', (event) => this.keyboardSliderKeydown(event as KeyboardEvent));
+    // Clicking the visible label must mean the same thing as clicking the range, whether the field or the
+    // range currently has focus. A plain label click would first mouse-focus nothing, which looks like focus
+    // leaving the editing surface and would end a desktop edit; take over pointer focus explicitly instead.
+    for (const type of ['pointerdown', 'mousedown'] as const) transparency.label.addEventListener(type, (event) => { event.preventDefault(); this.focusElement(transparency.slider); });
+    panel.append(context, value, hint, transparency.row);
     // Build every character slot the three layers can need, then show the live layer in them.
     const rows = Math.max(...Object.values(FORM_KEYBOARD_ROWS).map((layer) => layer.length));
     const cols = Math.max(...Object.values(FORM_KEYBOARD_ROWS).flatMap((layer) => layer.map((row) => row.length)));
@@ -493,7 +723,8 @@ export class HudOverlay {
     }
     panel.append(controls);
     this.root.append(panel);
-    return { panel, field, form, required, value, hint, characterSlots, controlButtons };
+    this.paintTransparencyControl(transparency, panel, '--hud-keyboard-alpha', this.keyboardTransparencyValue);
+    return { panel, field, form, required, value, hint, characterSlots, controlButtons, transparency };
   }
 
   private keyButton(className: string): HTMLButtonElement {
@@ -501,9 +732,12 @@ export class HudOverlay {
     button.type = 'button';
     button.className = className;
     button.tabIndex = -1; // typing belongs to the hidden field, not to whichever key was last touched
-    // Keep the real field focused and selected, so HUD and system keyboard work together.
-    for (const type of ['pointerdown', 'mousedown'] as const) button.addEventListener(type, (event) => event.preventDefault());
+    // Keep the real field focused and selected, so HUD and system keyboard work together. If the
+    // transparency range currently has focus, hand it back before the key acts; otherwise the range
+    // would keep physical typing after a pointer keypress.
+    for (const type of ['pointerdown', 'mousedown'] as const) button.addEventListener(type, (event) => { event.preventDefault(); this.focusKeyboardEditingField(); });
     button.addEventListener('click', () => {
+      this.focusKeyboardEditingField();
       const action = button.dataset.action;
       if (action) this.options.onKeyboardKey(action);
     });
@@ -529,35 +763,18 @@ export class HudOverlay {
     close.textContent = 'Close';
     close.addEventListener('click', () => this.hideDevelopmentPanel());
     head.append(title, close);
-    const sliderRow = doc.createElement('div');
-    sliderRow.className = 'development-transparency';
-    const sliderHead = doc.createElement('div');
-    sliderHead.className = 'development-transparency-head';
-    const label = doc.createElement('label');
-    label.htmlFor = 'development-transparency';
-    label.id = 'development-transparency-label';
-    label.textContent = 'Transparency';
-    const slider = doc.createElement('input');
-    slider.type = 'range';
-    slider.id = 'development-transparency';
-    slider.min = '0';
-    slider.max = '100';
-    slider.step = '1';
-    slider.value = String(this.transparencyValue);
-    slider.setAttribute('aria-describedby', 'development-transparency-note development-transparency-value');
-    slider.setAttribute('aria-valuetext', `${this.transparencyValue}% transparent`);
-    const note = doc.createElement('span');
-    note.className = 'development-transparency-note';
-    note.id = 'development-transparency-note';
-    note.textContent = '0 opaque · 100 clear';
-    const output = doc.createElement('output');
-    output.id = 'development-transparency-value';
-    output.htmlFor = 'development-transparency';
-    output.value = `${this.transparencyValue}%`;
-    output.textContent = `${this.transparencyValue}%`;
-    slider.addEventListener('input', () => this.setTransparency(Number(slider.value)));
-    sliderHead.append(label, output);
-    sliderRow.append(sliderHead, slider, note);
+    const transparency = this.buildTransparencyControl({
+      inputId: 'development-transparency',
+      labelId: 'development-transparency-label',
+      noteId: 'development-transparency-note',
+      outputId: 'development-transparency-value',
+      rowClass: 'development-transparency',
+      headClass: 'development-transparency-head',
+      noteClass: 'development-transparency-note',
+      initial: this.transparencyValue,
+      onInput: (next) => this.setTransparency(next),
+    });
+    const { slider, output } = transparency;
     const original = doc.createElement('div');
     original.id = 'development-original';
     original.hidden = true;
@@ -590,14 +807,10 @@ export class HudOverlay {
     const decisionsContent = doc.createElement('div');
     decisionsContent.id = 'development-decisions-content';
     decisions.append(decisionsContent);
-    panel.append(head, sliderRow, original, decisions);
+    panel.append(head, transparency.row, original, decisions);
     this.root.append(panel);
-    this.applyTransparencyTo(panel);
-    return { panel, title, close, slider, output, original, frame, frameWrap, originalUrls, originalMissing, decisions, decisionsContent };
-  }
-
-  private applyTransparencyTo(panel: HTMLElement): void {
-    panel.style.setProperty('--development-panel-alpha', String(panelBackgroundAlpha(this.transparencyValue)));
+    this.paintTransparencyControl(transparency, panel, '--development-panel-alpha', this.transparencyValue);
+    return { panel, title, close, slider, output, transparency, original, frame, frameWrap, originalUrls, originalMissing, decisions, decisionsContent };
   }
 
   /** Shows the source panel again after a resize, keeping the scale true to the current panel width. */

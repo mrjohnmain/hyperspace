@@ -12,7 +12,7 @@ test.skip(!CAPTURE, 'set CAPTURE_FORMS=1 to regenerate the form screenshots');
 test.setTimeout(120_000);
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
-  await page.addInitScript(() => localStorage.setItem('vr-browser.splash', 'hidden'));
+  await page.addInitScript(() => { try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ } });
 });
 const forms = async (page: any) => (await state(page)).forms ?? [];
 const find = (fs: any[], needle: string) => fs.find((f: any) => f.label.toLowerCase().includes(needle.toLowerCase()));

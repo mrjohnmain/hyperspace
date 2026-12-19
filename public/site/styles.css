@@ -251,6 +251,8 @@ kbd {
 .shot img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; transition: transform 0.4s; }
 .shot a:hover img { transform: scale(1.02); }
 .shot figcaption { margin-top: 10px; font-size: 0.92rem; color: var(--muted); }
+/* The Avatar Settings capture is a panel, not a 16:9 scene: keep its legend and notes visible. */
+.avatar-settings-shot img { aspect-ratio: auto; object-fit: contain; }
 .shot figcaption strong { color: var(--text); font-weight: 600; }
 
 /* Closing CTA */

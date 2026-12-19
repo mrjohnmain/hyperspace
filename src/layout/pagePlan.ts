@@ -18,6 +18,7 @@ import { analyseLink, analysePage, formIntent, normalizeFormIntelligence } from 
 import type { LinkInsight } from '../site/intelligence';
 import { PAGER_LABEL, PAGER_ORDER } from '../site/pager';
 import { collapseText } from '../site/navigation';
+import { analysePageAction, type AcceptedPageAction } from './pageAction';
 
 export interface CabinDiagnostic {
   id: string;
@@ -42,6 +43,7 @@ export interface CabinPagePlan {
   /** Whether primary is a search (GET relief/podium even without POST). */
   primarySearch: boolean;
   diagnostics: CabinDiagnostic[];
+  pageAction?: AcceptedPageAction;
 }
 
 interface DiagnosticSeed {
@@ -1041,6 +1043,28 @@ export function planCabinPage(model: SiteModel): CabinPagePlan {
   const navPlan = navigationPlan(model, anonymous);
   diagnostics.push(...navPlan.diagnostics);
 
+  const pageAction = analysePageAction({ pageUrl: model.url, blocks: displayBlocks, taskPost: singlePost, personalized: model.personalized });
+  let acceptedAction: AcceptedPageAction | undefined;
+  if (pageAction.status === 'accepted') {
+    acceptedAction = pageAction;
+    const podiumContext = primary
+      ? ` Preferred form ${quoted(formSubject(primary, finalOrigins.get(primary)!), 48)} remains the real form podium; this link is not a second podium or a form.`
+      : ' No supported form qualifies for the podium, so the link stands as the page’s emphasised poster action rather than a form.';
+    diagnostics.push({
+      kind: 'feature',
+      subject: pageAction.label,
+      action: 'emphasise poster CTA',
+      reason: `${pageAction.reason}${podiumContext} It stays where the outcome content appears in the reading order, as a real link hotspot rather than a podium control, form submission, or basket mutation.`,
+    });
+  } else if (pageAction.status === 'rejected') {
+    diagnostics.push({
+      kind: 'content',
+      subject: pageAction.label,
+      action: 'ordinary poster link',
+      reason: pageAction.reason,
+    });
+  }
+
   const finalDiagnostics: CabinDiagnostic[] = diagnostics.map((diagnostic, index) => ({ id: `d${index + 1}`, ...diagnostic }));
   return {
     blocks: displayBlocks,
@@ -1050,6 +1074,7 @@ export function planCabinPage(model: SiteModel): CabinPagePlan {
     search: searchBlock,
     primary,
     primarySearch,
+    ...(acceptedAction ? { pageAction: acceptedAction } : {}),
     diagnostics: finalDiagnostics,
   };
 }

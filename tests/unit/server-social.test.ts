@@ -319,6 +319,52 @@ describe('with accounts', () => {
       expect((await store.state(ada.id)).session).toEqual(big);
     });
 
+    it('keeps avatar only as a catalog choice, deletes it with null, and keeps accounts apart', async () => {
+      // Every browser/profile Selection uses one of the same five ids; the API does not accept arbitrary strings.
+      for (const id of ['doctor', 'engineer', 'police', 'farmer', 'chef']) {
+        expect((await send('PUT', '/api/state', 'ada', { avatar: id })).status).toBe(200);
+        expect((await (await get('/api/state', 'ada')).json()).state).toEqual({ avatar: id });
+      }
+      expect((await send('PUT', '/api/state', 'bob', { avatar: 'chef' })).status).toBe(200);
+      expect((await (await get('/api/state', 'ada')).json()).state.avatar).toBe('chef');
+      expect((await (await get('/api/state', 'bob')).json()).state.avatar).toBe('chef');
+      // Null forgets it; another key is untouched and a sentinel is never stored.
+      expect((await send('PUT', '/api/state', 'ada', { speed: 2, avatar: null })).status).toBe(200);
+      expect((await (await get('/api/state', 'ada')).json()).state).toEqual({ speed: 2 });
+      expect((await (await get('/api/state', 'bob')).json()).state).toEqual({ avatar: 'chef' }); // Ada's null does not wipe Bob
+    });
+
+    it.each(['Doctor', ' doctor', 'doctor ', 'nurse', 'null', 'undefined', '', 'doctor\n', 'doctor chief', 7, false])('rejects non-catalog avatar values without saving them (%#)', async (bad) => {
+      // null is legal deletion, so replace the accidental null case with an object for this row.
+      const value = bad === null ? { id: 'doctor' } : bad;
+      expect((await send('PUT', '/api/state', 'ada', { speed: 2, avatar: value })).status).toBe(400);
+      expect((await (await get('/api/state', 'ada')).json()).state).toEqual({}); // whole save refused, including speed
+    });
+
+    it('refuses over-cap avatar strings, accepts null, and rejects the body when the whole state is too large', async () => {
+      const atCap = 'd'.repeat(62); // JSON value is exactly 64 bytes incl. quotes: size allows, catalog rejects with 400
+      expect((await send('PUT', '/api/state', 'ada', { avatar: atCap })).status).toBe(400);
+      const overCap = 'd'.repeat(63); // 65 JSON bytes incl. quotes
+      expect((await send('PUT', '/api/state', 'ada', { avatar: overCap })).status).toBe(413);
+      // A raw corrupt/oversized row already in the database is not handed back as a choice; other state survives.
+      await store.driver.run('INSERT INTO user_state (user_id, name, value_json, updated_at) VALUES (?, ?, ?, ?)', [ada.id, 'avatar', JSON.stringify('x'.repeat(5000)), now]);
+      await store.setState(ada.id, { speed: 3 });
+      expect((await (await get('/api/state', 'ada')).json()).state).toEqual({ speed: 3 });
+      // Invalid catalog shape written by an older/direct store call is skipped on read, and direct writes are dropped.
+      await store.driver.run('UPDATE user_state SET value_json = ? WHERE user_id = ? AND name = ?', [JSON.stringify('wizard'), ada.id, 'avatar']);
+      await store.setState(ada.id, { avatar: 'wizard' as never });
+      expect((await store.state(ada.id)).avatar).toBeUndefined();
+      await store.setState(ada.id, { avatar: null }); // deletion of a corrupt row is still allowed
+      expect((await store.state(ada.id)).avatar).toBeUndefined();
+    });
+
+    it('trait: avatar state follows the same sign-in/out lifetime as account state, not a second store', async () => {
+      expect((await send('PUT', '/api/state', 'ada', { avatar: 'doctor' })).status).toBe(200);
+      expect((await get('/api/state', undefined)).status).toBe(401); // no anonymous avatar lane
+      // Signing Ada out server-side does not mutate her account; another browser signing in sees the same key.
+      expect((await (await get('/api/state', 'ada')).json()).state).toEqual({ avatar: 'doctor' });
+    });
+
     it('refuses a change from another site, as a form, or by POST', async () => {
       expect((await send('PUT', '/api/state', 'ada', { speed: 2 }, { 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' })).status).toBe(403);
       expect((await send('PUT', '/api/state', 'ada', { speed: 2 }, { ...SAME, 'content-type': 'text/plain' })).status).toBe(415);

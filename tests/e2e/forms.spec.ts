@@ -14,7 +14,7 @@ const BASKET = `${FIXTURES}/shop/cart`;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    if (!new URLSearchParams(location.search).has('splash')) localStorage.setItem('vr-browser.splash', 'hidden');
+    try { if (!new URLSearchParams(location.search).has('splash')) localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ }
   });
 });
 

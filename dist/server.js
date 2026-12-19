@@ -94,6 +94,50 @@ function parseBookmarks(data) {
 		rejected
 	};
 }
+// src/scene/avatars/catalog.ts
+/** True only for an exact catalog id; no trimming, case folding or aliases. */
+function isAvatarId(value) {
+	return typeof value === "string" && AVATAR_IDS.includes(value);
+}
+/**
+* Whether a value coming from storage or the account is a usable avatar choice. Unlike the catalog check,
+* this also caps length before looking anything up, so a corrupt account row cannot make every startup walk a
+* megabyte-sized string. Stored null/absent are handled by the caller as “no avatar”; this predicate is only for a value present.
+*/
+function isAvatarStateValue(value) {
+	return typeof value === "string" && value.length <= 64 && isAvatarId(value);
+}
+var AVATAR_CATALOG, AVATAR_IDS;
+var init_catalog = __esmMin((() => {
+	AVATAR_CATALOG = [
+		{
+			id: "doctor",
+			label: "Doctor",
+			description: "A cheerful physician caricature in teal scrubs and an off-white coat, with a red cross, head mirror and stethoscope."
+		},
+		{
+			id: "engineer",
+			label: "Engineer",
+			description: "A sturdy builder caricature in an orange high-visibility vest with pale stripes, a hard hat, safety glasses and an oversized wrench."
+		},
+		{
+			id: "police",
+			label: "Police officer",
+			description: "A friendly public-safety caricature in navy, with a peaked cap, plain gold badge, belt pouches, baton and linked cuffs."
+		},
+		{
+			id: "farmer",
+			label: "Farmer",
+			description: "A sturdy rural caricature in a red shirt and denim overalls, with a wide straw hat, neckerchief, boots and an upright pitchfork."
+		},
+		{
+			id: "chef",
+			label: "Chef",
+			description: "A round, welcoming cook caricature in a white double-breasted coat with black buttons, a red scarf and apron, a tall toque and a big spoon."
+		}
+	];
+	AVATAR_IDS = AVATAR_CATALOG.map((entry) => entry.id);
+}));
 // node_modules/sql-escaper/lib/index.js
 var require_lib$3 = /* @__PURE__ */ __commonJSMin(((exports) => {
 	Object.defineProperty(exports, "__esModule", { value: true });
@@ -19713,6 +19757,7 @@ async function openStore(config, now = Date.now) {
 }
 var ENVIRONMENTS, SHARE_MODES, LAYOUTS, TREE_DENSITIES, isTreeDensity, STATE_NAMES, isStateName, DAY_MS$1, SESSION_TTL_MS, TOUCH_EVERY_MS, DEFAULT_SETTINGS, hashToken, one, toUser, toInvite, toSettings, pair, INSERT_BATCH, SqlStore;
 var init_store = __esmMin((() => {
+	init_catalog();
 	ENVIRONMENTS = [
 		"mountains",
 		"island",
@@ -19735,7 +19780,8 @@ var init_store = __esmMin((() => {
 		"ignore",
 		"speed",
 		"splash",
-		"help"
+		"help",
+		"avatar"
 	];
 	isStateName = (name) => STATE_NAMES.includes(name);
 	DAY_MS$1 = 864e5;
@@ -19886,13 +19932,15 @@ var init_store = __esmMin((() => {
 				const name = String(row.name);
 				if (!isStateName(name)) continue;
 				try {
-					state[name] = JSON.parse(String(row.value_json));
+					const value = JSON.parse(String(row.value_json));
+					if (name === "avatar" && !isAvatarStateValue(value)) continue;
+					state[name] = value;
 				} catch {}
 			}
 			return state;
 		}
 		async setState(userId, changes) {
-			const entries = Object.entries(changes).filter(([name, value]) => isStateName(name) && value !== void 0);
+			const entries = Object.entries(changes).filter(([name, value]) => isStateName(name) && value !== void 0 && (name !== "avatar" || value === null || isAvatarStateValue(value)));
 			if (!entries.length) return;
 			const now = this.now();
 			const upsert = this.driver.dialect === "sqlite" ? "ON CONFLICT (user_id, name) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at" : "ON DUPLICATE KEY UPDATE value_json = VALUES(value_json), updated_at = VALUES(updated_at)";
@@ -35351,6 +35399,7 @@ function contactEmail(details) {
 * Everything that changes something needs a same-origin request, and JSON where there's a body,
 * which a form or script on another site can't send.
 */
+init_catalog();
 init_store();
 var PROXY_PATH = "/api/fetch";
 var SITE_REQUEST_PATH = "/api/site-request";
@@ -35374,7 +35423,8 @@ var MAX_STATE_VALUE_BYTES = {
 	ignore: 16384,
 	speed: 16384,
 	splash: 16384,
-	help: 1024
+	help: 1024,
+	avatar: 64
 };
 /** A save of the state: every piece at its largest, and room for the names. */
 var MAX_STATE_BYTES = Object.values(MAX_STATE_VALUE_BYTES).reduce((sum, n) => sum + n, 0) + 4096;
@@ -35599,7 +35649,8 @@ function createApi(options = {}) {
 			if (!isStateName(name)) return sendJson(res, 400, { error: `Unknown state "${name.slice(0, 40)}"; expected ${STATE_NAMES.join(", ")}` });
 			if (value === void 0) continue;
 			const limit = MAX_STATE_VALUE_BYTES[name];
-			if (value !== null && Buffer.byteLength(JSON.stringify(value)) > limit) return sendJson(res, 413, { error: `${name} should be at most ${limit / 1024} KB` });
+			if (value !== null && Buffer.byteLength(JSON.stringify(value)) > limit) return sendJson(res, 413, { error: `${name} should be at most ${name === "avatar" ? `${limit} bytes` : `${limit / 1024} KB`}` });
+			if (name === "avatar" && value !== null && !isAvatarStateValue(value)) return sendJson(res, 400, { error: `avatar should be null or one of the catalog avatars` });
 			changes[name] = value;
 		}
 		await store.setState(user.id, changes);

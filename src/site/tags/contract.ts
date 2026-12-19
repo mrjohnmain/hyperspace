@@ -26,6 +26,7 @@ export interface BlockFormatting {
   box?: BoxStyle;
   marginTopPx?: number;
   marginBottomPx?: number;
+  control?: 'element' | 'anchor';
 }
 
 /**

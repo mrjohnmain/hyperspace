@@ -30,6 +30,13 @@ export interface Shadow {
   color: string;
 }
 
+export interface BoxMetrics {
+  display?: string;
+  widthPx?: number;
+  heightPx?: number;
+  paddingPx?: { top: number; right: number; bottom: number; left: number };
+}
+
 export interface Edge {
   width: number;
   color: string;
@@ -47,6 +54,8 @@ export interface BoxStyle {
   shadow?: Shadow;
   /** Spans the page, so it runs the full width of the poster. */
   wide: boolean;
+  metrics?: BoxMetrics;
+  backdrop?: { color: string; wide: boolean };
 }
 
 export interface TextStyle {
@@ -91,6 +100,7 @@ interface Formatted {
   /** CSS margins, for spacing blocks as the site does. */
   marginTopPx?: number;
   marginBottomPx?: number;
+  control?: 'element' | 'anchor';
 }
 
 export interface HeadingBlock extends Formatted {

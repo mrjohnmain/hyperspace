@@ -15,9 +15,13 @@ const { Hud, HUD_BUTTONS, DEVELOPMENT_HUD_BUTTONS, hudLayout, shownDevelopmentBu
 
 afterEach(() => setConfig(DEFAULT_CONFIG));
 const enable = () => setConfig(parseConfig({ development: { enabled: true } }).config);
+const disable = () => setConfig(parseConfig({ development: { enabled: false } }).config);
 
 describe('shownDevelopmentButtons', () => {
-  it('is empty by default and two distinct actions when development is on', () => {
+  it('is on by default for the Alpha review build and can be switched off', () => {
+    // The shipped review default is visible, not privacy-gated; the config switch still works both ways.
+    expect(shownDevelopmentButtons().map((b) => b.id)).toEqual(['originalPage', 'decisions']);
+    disable();
     expect(shownDevelopmentButtons()).toEqual([]);
     enable();
     expect(shownDevelopmentButtons().map((b) => b.id)).toEqual(['originalPage', 'decisions']);
@@ -27,13 +31,21 @@ describe('shownDevelopmentButtons', () => {
 });
 
 describe('hudLayout development buttons', () => {
-  it('are absent otherwise, and do not disturb the normal layout', () => {
-    const before = hudLayout(1.24, 0.7);
-    expect(before.development).toBeUndefined();
-    expect(Object.keys(before.buttons).sort()).toEqual(HUD_BUTTONS.map((b) => b.id).sort());
+  it('are present by default, absent when disabled, and do not disturb the normal grid', () => {
+    disable();
+    const normal = hudLayout(1.24, 0.7);
+    expect(normal.development).toBeUndefined();
+    expect(Object.keys(normal.buttons).sort()).toEqual(HUD_BUTTONS.map((b) => b.id).sort());
     enable();
-    const after = hudLayout(1.24, 0.7);
-    expect(Object.keys(after.buttons).sort()).toEqual(HUD_BUTTONS.map((b) => b.id).sort());
+    const withDevelopment = hudLayout(1.24, 0.7);
+    expect(Object.keys(withDevelopment.development!).sort()).toEqual(['decisions', 'originalPage']);
+    expect(Object.keys(withDevelopment.buttons).sort()).toEqual(HUD_BUTTONS.map((b) => b.id).sort());
+    // Only the column below the ordinary buttons gives way; their places are untouched.
+    for (const id of ['origin', 'forward', 'bookmarks', 'places'] as const) {
+      expect(withDevelopment.buttons[id]).toEqual(normal.buttons[id]);
+    }
+    disable();
+    expect(hudLayout(1.24, 0.7)).toEqual(normal);
   });
 
   it.each([[1.24, 0.7], [0.62, 0.46], [0.35, 0.7], [2.4, 0.7]] as [number, number][])('fit below Places and above the slider in a %f x %f view', (w, h) => {
@@ -67,9 +79,14 @@ describe('hudLayout development buttons', () => {
 
 describe('Hud development buttons', () => {
   const camera = () => new THREE.PerspectiveCamera();
-  it('are not built by default, and are built, laid out, hovered, pressed and recoverable when on', () => {
+  it('are built by default, absent when disabled, and built, laid out, hovered, pressed and recoverable when on', () => {
+    const reviewDefault = new Hud(camera());
+    expect(reviewDefault.hasButton('originalPage')).toBe(true);
+    expect(reviewDefault.hasButton('decisions')).toBe(true);
+    disable();
     const plain = new Hud(camera());
     expect(plain.hasButton('originalPage' as never)).toBe(false);
+    expect(plain.hasButton('decisions' as never)).toBe(false);
     enable();
     const hud = new Hud(camera());
     for (const def of DEVELOPMENT_HUD_BUTTONS) {

@@ -39,12 +39,12 @@ declare global {
   }
 }
 
-/** Opens the app with the given bookmark list, and waits for the cabins to be dressed. */
+/** Opens the app with the given bookmark list. By default this uses the shipped config (Development on in this Alpha); pass development: false to exercise the off path or true to force it on without relying on the default. */
 export async function openApp(page: Page, bookmarks: unknown[], options: { awaitPreviews?: boolean; development?: boolean } = {}): Promise<void> {
   await page.route('**/bookmarks.json', (route) => route.fulfill({ json: bookmarks }));
-  if (options.development) {
+  if (typeof options.development === 'boolean') {
     const shipped = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/config.json', import.meta.url)), 'utf8')) as { development?: { enabled: boolean } };
-    await page.route('**/config.json', (route) => route.fulfill({ json: { ...shipped, development: { enabled: true } } }));
+    await page.route('**/config.json', (route) => route.fulfill({ json: { ...shipped, development: { enabled: options.development } } }));
   }
   await page.goto('/app/?debug');
   await page.waitForFunction(() => !!window.__vrb);

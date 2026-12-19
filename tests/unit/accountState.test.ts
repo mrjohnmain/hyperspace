@@ -319,3 +319,84 @@ describe('who is signed in', () => {
     expect((await fetchAccount(mock.fetch)).user).toEqual({ name: 'Ann', email: 'a@x.test', picture: 'https://p.test/a.png' });
   });
 });
+
+describe('avatar account state lane', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  const make = (state: Record<string, unknown> = {}, routes: Parameters<typeof mockFetch>[0] = { 'PUT /api/state': { body: { ok: true } } }) => {
+    const mock = mockFetch(routes);
+    const local = memoryStorage();
+    const kept = new AccountStorage(state, { fallback: local, fetchFn: mock.fetch });
+    return { mock, local, kept };
+  };
+
+  it('maps only through vr-browser.avatar ↔ avatar, reads/writes/removes, and batches like speed/help', async () => {
+    const { kept, mock } = make({ speed: 1.5 });
+    expect(kept.getItem('vr-browser.avatar')).toBeNull(); // existing account with no avatar -> first person
+    kept.setItem('vr-browser.avatar', 'doctor');
+    expect(kept.getItem('vr-browser.avatar')).toBe('doctor');
+    await vi.advanceTimersByTimeAsync(STATE_SAVE_DELAY_MS);
+    expect(puts(mock).map((put) => put.body)).toEqual([{ avatar: 'doctor' }]);
+    // Deselect with removeItem -> null in PUT, never a sentinel string; later changes share the batch.
+    kept.removeItem('vr-browser.avatar'); kept.setItem('vr-browser.speed', '2');
+    await vi.advanceTimersByTimeAsync(STATE_SAVE_DELAY_MS);
+    expect(puts(mock).at(-1)!.body).toEqual({ avatar: null, speed: 2 });
+    expect(kept.getItem('vr-browser.avatar')).toBeNull();
+    // Removing again when absent sends nothing.
+    kept.removeItem('vr-browser.avatar'); await vi.advanceTimersByTimeAsync(STATE_SAVE_DELAY_MS); expect(puts(mock)).toHaveLength(2);
+  });
+
+  it('adopts only valid browser avatar values into a first sign-in account, and leaves the browser copy', async () => {
+    const { kept, local } = make(); local.setItem('vr-browser.avatar', 'farmer'); local.setItem('vr-browser.speed', '2');
+    const result = settleAccountStorage(kept, { environment: null });
+    expect(result.adopted).toContain('vr-browser.avatar'); expect(kept.getItem('vr-browser.avatar')).toBe('farmer'); expect(local.getItem('vr-browser.avatar')).toBe('farmer');
+    // Invalid browser values are not uploaded and do not make the account non-empty; valid other state still adopts.
+    for (const bad of ['Doctor', ' doctor', 'nurse', '', 'x'.repeat(5000)]) {
+      const { kept: k, local: l } = make(); l.setItem('vr-browser.avatar', bad); l.setItem('vr-browser.speed', '3');
+      const r = settleAccountStorage(k, { environment: null });
+      expect(r.adopted).not.toContain('vr-browser.avatar'); expect(k.getItem('vr-browser.avatar')).toBeNull(); expect(r.adopted).toContain('vr-browser.speed'); expect(l.getItem('vr-browser.avatar')).toBe(bad); // left for signed-out semantics, ignored on read
+    }
+  });
+
+  it('server/account state that is invalid or oversized is ignored at construction and adopt does not resurrect it', async () => {
+    for (const bad of ['Doctor', ' doctor', 'nurse', 7, false, { id: 'doctor' }, ['doctor'], 'x'.repeat(5000), null]) {
+      const { kept } = make({ avatar: bad, speed: 2 });
+      expect(kept.getItem('vr-browser.avatar')).toBeNull(); // first person, other state intact
+      expect(kept.getItem('vr-browser.speed')).toBe('2');
+    }
+    // A valid avatar still makes an account non-empty, preventing browser adoption from overwriting it on first sign-in.
+    const { kept, local } = make({ avatar: 'chef' }); local.setItem('vr-browser.avatar', 'doctor'); local.setItem('vr-browser.speed', '9');
+    const result = settleAccountStorage(kept, { environment: null });
+    expect(result.adopted).toEqual([]); expect(kept.getItem('vr-browser.avatar')).toBe('chef'); expect(local.getItem('vr-browser.avatar')).toBe('doctor');
+    // Invalid account state alone is treated as empty, so valid browser state may be adopted (except the invalid avatar itself).
+    const { kept: invalidOnly, local: invalidLocal } = make({ avatar: 'wizard' }); invalidLocal.setItem('vr-browser.avatar', 'engineer'); invalidLocal.setItem('vr-browser.speed', '1.25');
+    const adopted = settleAccountStorage(invalidOnly, { environment: null });
+    expect(adopted.adopted).toEqual(expect.arrayContaining(['vr-browser.speed', 'vr-browser.avatar'])); expect(invalidOnly.getItem('vr-browser.avatar')).toBe('engineer');
+  });
+
+  it('flushOnLeave carries a pending avatar removal/change in the usual keepalive request', async () => {
+    const { kept, mock } = make({ avatar: 'doctor' }); kept.removeItem('vr-browser.avatar');
+    const listeners = new Map<string, () => void>();
+    kept.flushOnLeave({ addEventListener: (name: string, fn: () => void) => listeners.set(name, fn), document: { visibilityState: 'hidden', addEventListener: (name: string, fn: () => void) => listeners.set(name, fn) } } as never);
+    listeners.get('pagehide')!(); expect(puts(mock).at(-1)).toEqual({ body: { avatar: null }, keepalive: true });
+  });
+
+  it('forgetPersonalData removes only local browser avatar along with other personal keys', () => {
+    const local = memoryStorage(); for (const key of ['vr-browser.avatar', 'vr-browser.speed', 'vr-browser.help', 'vr-browser.splash', 'vr-browser.session', 'vr-browser.ignore', 'vr-browser.trees', 'vr-browser.page-info']) local.setItem(key, 'keepme');
+    forgetPersonalData(local);
+    for (const key of ['vr-browser.avatar', 'vr-browser.speed', 'vr-browser.help', 'vr-browser.splash', 'vr-browser.session', 'vr-browser.ignore', 'vr-browser.trees']) expect(local.getItem(key)).toBeNull();
+    expect(local.getItem('vr-browser.page-info')).toBe('keepme'); // cache stays, as established
+  });
+
+  it('sign-out/reload keeps each lane distinct: account is authoritative while signed in, browser remains for signed out', async () => {
+    // Signed in: AccountStorage answers from account, never from a different browser choice.
+    const account = new AccountStorage({ avatar: 'chef' }, { fallback: (() => { const s = memoryStorage(); s.setItem('vr-browser.avatar', 'doctor'); return s; })(), fetchFn: mockFetch({}).fetch });
+    expect(account.getItem('vr-browser.avatar')).toBe('chef');
+    // Sign-out reload uses plain browser storage; the account's in-memory choice cannot leak into it.
+    const browserStore = memoryStorage(); browserStore.setItem('vr-browser.avatar', 'doctor'); expect(browserStore.getItem('vr-browser.avatar')).toBe('doctor');
+    // And signing back in with an account that has no avatar does not inherit this browser's choice except through first-sign-in adoption.
+    const noAvatar = new AccountStorage({}, { fallback: browserStore, fetchFn: mockFetch({}).fetch }); expect(noAvatar.getItem('vr-browser.avatar')).toBeNull(); // before adopt
+    const adopted = settleAccountStorage(noAvatar, { environment: null }); // first sign-in: bring up browser choice deliberately
+    expect(adopted.adopted).toContain('vr-browser.avatar'); expect(noAvatar.getItem('vr-browser.avatar')).toBe('doctor');
+  });
+});

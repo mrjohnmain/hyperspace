@@ -354,7 +354,9 @@ class Extractor implements ExtractionContext {
     if (painted || Object.keys(edges).length) {
       const shadow = parseShadow(css.boxShadow);
       const r = this.rect(el);
+      const metrics = this.boxMetrics(css, r);
       const pageWidth = this.hasLayout ? this.doc.body.getBoundingClientRect().width : 0;
+      const backdrop = this.sectionBackdrop(el, pageWidth);
       box = {
         id: this.nextBoxId++,
         surface,
@@ -363,10 +365,49 @@ class Extractor implements ExtractionContext {
         radiusPx: parseFloat(css.borderTopLeftRadius) || 0,
         wide: !!r && r.width >= pageWidth * WIDE_FRACTION,
         ...(shadow ? { shadow } : {}),
+        ...(metrics ? { metrics } : {}),
+        ...(backdrop ? { backdrop } : {}),
       };
     }
     this.boxes.set(el, box);
     return box;
+  }
+
+  private sectionBackdrop(el: Element, pageWidth: number): BoxStyle['backdrop'] {
+    for (let node = el.parentElement; node && node !== this.doc.body && node !== this.doc.documentElement; node = node.parentElement) {
+      const own = parseColor(this.css(node).backgroundColor);
+      if (!own || own.a <= 0) continue;
+      const parent = node.parentElement;
+      const before = parent ? toHex(this.backgroundOf(parent)) : toHex(this.pageBackground);
+      const after = toHex(this.backgroundOf(node));
+      if (after === before || after === toHex(this.pageBackground)) continue;
+      const rect = this.rect(node);
+      return { color: after, wide: !!rect && pageWidth > 0 && rect.width >= pageWidth * WIDE_FRACTION };
+    }
+    return undefined;
+  }
+
+  private boxMetrics(css: CSSStyleDeclaration, rect: { width: number; height: number } | null): BoxStyle['metrics'] {
+    const positive = (value: string | undefined, used?: number): number | undefined => {
+      const usedWidth = used ?? NaN;
+      const cssPx = /^\s*(\d+(?:\.\d+)?)px\s*$/.exec(value ?? '')?.[1] ? parseFloat(value as string) : NaN;
+      const size = Number.isFinite(usedWidth) && usedWidth > 0 ? usedWidth : cssPx;
+      return Number.isFinite(size) && size > 0 ? size : undefined;
+    };
+    const side = (which: 'Top' | 'Right' | 'Bottom' | 'Left'): number => {
+      const value = parseFloat(css[`padding${which}` as keyof CSSStyleDeclaration] as string);
+      return Number.isFinite(value) && value > 0 ? value : 0;
+    };
+    const metrics: NonNullable<BoxStyle['metrics']> = {};
+    const display = (css.display ?? '').trim();
+    if (display) metrics.display = display;
+    const width = positive(css.width, rect?.width);
+    const height = positive(css.height, rect?.height);
+    if (width !== undefined) metrics.widthPx = width;
+    if (height !== undefined) metrics.heightPx = height;
+    const padding = { top: side('Top'), right: side('Right'), bottom: side('Bottom'), left: side('Left') };
+    if (padding.top || padding.right || padding.bottom || padding.left) metrics.paddingPx = padding;
+    return Object.keys(metrics).length ? metrics : undefined;
   }
 
   /** The nearest decorated element at or above this one. */
@@ -381,7 +422,9 @@ class Extractor implements ExtractionContext {
   /** The formatting every kind of block shares. */
   formatting(el: Element): BlockFormatting {
     const background = this.blockBackground(el);
+    const own = this.ownBox(el);
     const box = this.boxFor(el);
+    const control = own && box === own ? (el.matches('a[href]') ? 'anchor' as const : 'element' as const) : undefined;
     const css = this.css(el);
     const margins = this.tags.usesMargins(el);
     const top = margins ? parseFloat(css.marginTop) : NaN;
@@ -391,6 +434,7 @@ class Extractor implements ExtractionContext {
       ...(box ? { box } : {}),
       ...(Number.isNaN(top) ? {} : { marginTopPx: top }),
       ...(Number.isNaN(bottom) ? {} : { marginBottomPx: bottom }),
+      ...(control ? { control } : {}),
     };
   }
 
@@ -594,6 +638,23 @@ class Extractor implements ExtractionContext {
     return allLinks;
   }
 
+  private soleControlAnchor(el: Element, runs: InlineRun[]): Element | undefined {
+    const anchors = el.matches('a[href]') ? [el] : Array.from(el.querySelectorAll('a[href]'));
+    if (anchors.length !== 1) return undefined;
+    const anchor = anchors[0];
+    const text = (list: InlineRun[]) => list.map((run) => run.text).join('').replace(/\s+/g, ' ').trim();
+    const paragraphText = text(runs);
+    if ((anchor.textContent ?? '').replace(/\s+/g, ' ').trim() !== paragraphText) {
+      const anchorRuns: InlineRun[] = [];
+      this.collectRuns(anchor, this.linkHref(anchor), anchorRuns);
+      if (!text(anchorRuns) || text(anchorRuns) !== paragraphText) return undefined;
+    }
+    if (el === anchor) return anchor;
+    const anchorBox = this.boxFor(anchor);
+    if (!anchorBox || anchorBox === this.boxFor(el)) return undefined;
+    return anchor;
+  }
+
   flushRuns(raw: InlineRun[], el: Element, ctx: WalkContext): void {
     const runs = this.tidyRuns(raw);
     raw.length = 0;
@@ -602,7 +663,8 @@ class Extractor implements ExtractionContext {
     if (isAdLabel(runs.map((run) => run.text).join(''))) return;
     const allLinks = this.classifyLinks(runs, ctx);
     if (ctx.inNav) return;
-    const paragraph: Block = { kind: 'paragraph', runs, align: this.align(el), ...this.formatting(el) };
+    const control = this.soleControlAnchor(el, runs);
+    const paragraph: Block = { kind: 'paragraph', runs, align: this.align(control ?? el), ...this.formatting(control ?? el) };
     if (ctx.inHeader && allLinks) {
       // Sign-in links and the like: not the main menu, but not to be lost either.
       if (!this.headerIsNav) this.deferred.push(paragraph);

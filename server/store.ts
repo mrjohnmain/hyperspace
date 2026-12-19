@@ -11,6 +11,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import type { Bookmark } from '../src/app/bookmarks';
+import { isAvatarStateValue } from '../src/scene/avatars/catalog';
 
 export interface User {
   id: number;
@@ -56,9 +57,10 @@ export function cleanDisplayName(raw: unknown): string | null {
 /**
  * What else of someone's is kept with their account, by name: where they were (`session`: where
  * they stood, which way they looked, their history and the search cabin), the links they ignore,
- * their walking speed and whether to show the welcome. Each is any JSON the app chooses.
+ * their walking speed, whether to show the welcome, and their desktop avatar choice. Each is any JSON the app chooses,
+ * except avatar, which must be one of the five catalog ids (or null to forget it); the app validates it again on read.
  */
-export const STATE_NAMES = ['session', 'ignore', 'speed', 'splash', 'help'] as const;
+export const STATE_NAMES = ['session', 'ignore', 'speed', 'splash', 'help', 'avatar'] as const;
 export type StateName = (typeof STATE_NAMES)[number];
 export type UserState = Partial<Record<StateName, unknown>>;
 export const isStateName = (name: unknown): name is StateName => (STATE_NAMES as readonly unknown[]).includes(name);
@@ -320,7 +322,10 @@ export class SqlStore implements Store {
       const name = String(row.name);
       if (!isStateName(name)) continue;
       try {
-        state[name] = JSON.parse(String(row.value_json));
+        const value: unknown = JSON.parse(String(row.value_json));
+        // A corrupt avatar row is not a choice anyone can be put into; ignore it and leave first person.
+        if (name === 'avatar' && !isAvatarStateValue(value)) continue;
+        state[name] = value;
       } catch {
         // Not JSON, which this never writes: left out rather than breaking the rest.
       }
@@ -329,7 +334,8 @@ export class SqlStore implements Store {
   }
 
   async setState(userId: number, changes: Partial<Record<StateName, unknown>>): Promise<void> {
-    const entries = Object.entries(changes).filter(([name, value]) => isStateName(name) && value !== undefined);
+    const entries = Object.entries(changes).filter(([name, value]) =>
+      isStateName(name) && value !== undefined && (name !== 'avatar' || value === null || isAvatarStateValue(value)));
     if (!entries.length) return;
     const now = this.now();
     const upsert =

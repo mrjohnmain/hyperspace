@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { handleShop } from './shopFixture.ts';
+import { handleHistory } from './historyFixture.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..', 'fixtures');
@@ -18,8 +19,10 @@ const port = Number(process.env.FIXTURE_PORT ?? 4610);
 let flakyHealthy = false;
 
 createServer(async (req, res) => {
-  const path = new URL(req.url ?? '/', 'http://x').pathname;
+  const url = new URL(req.url ?? '/', 'http://x');
+  const path = url.pathname;
   if (await handleShop(req, res)) return;
+  if (await handleHistory(req, res, url)) return;
   if (path === '/redirect') {
     res.writeHead(302, { Location: '/alpha/gear.html' }).end();
     return;

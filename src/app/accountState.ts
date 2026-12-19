@@ -2,7 +2,7 @@
  * Where someone was and how they like things, kept with their account when they're signed in, so
  * that another browser or another computer picks up where they left off: the session (where they
  * stood, which way they looked, their history and the search cabin), the links they ignore, their
- * walking speed and whether to show the welcome. The landscape and the layout are account settings,
+ * walking speed, whether to show the welcome, and the desktop avatar choice. The landscape and the layout are account settings,
  * saved through SocialState; here they're only remembered for this visit.
  *
  * AccountStorage stands in for the browser's storage. It's loaded once as the app starts, answers
@@ -10,6 +10,7 @@
  * isn't a request a frame. Whatever's waiting goes as the page is hidden or closed. Everything that
  * isn't personal, such as the cache of page titles, stays in the browser's own storage.
  */
+import { isAvatarStateValue } from '../scene/avatars/catalog';
 import { isEnvironmentName } from '../scene/environments/catalog';
 import { ENVIRONMENT_KEY } from '../scene/environments/choice';
 import type { KeyValueStore } from './bookmarkStore';
@@ -23,6 +24,7 @@ export const ACCOUNT_STATE_KEYS = {
   'vr-browser.speed': 'speed',
   'vr-browser.splash': 'splash',
   'vr-browser.help': 'help',
+  'vr-browser.avatar': 'avatar',
 } as const;
 export type StateName = (typeof ACCOUNT_STATE_KEYS)[keyof typeof ACCOUNT_STATE_KEYS];
 
@@ -87,7 +89,11 @@ export class AccountStorage implements KeyValueStore {
     this.fetchFn = options.fetchFn ?? fetch.bind(globalThis);
     this.delayMs = options.delayMs ?? STATE_SAVE_DELAY_MS;
     for (const name of Object.values(ACCOUNT_STATE_KEYS)) {
-      if (state[name] !== undefined && state[name] !== null) this.values.set(name, state[name]);
+      if (state[name] === undefined || state[name] === null) continue;
+      // Avatar choices are validated at the account boundary too. An invalid/oversized row from an old client, a manual PUT or a bug
+      // must not become the person's starting view; it is simply treated as absent (first person). Other state keeps its existing contract.
+      if (name === 'avatar' && !isAvatarStateValue(state[name])) continue;
+      this.values.set(name, state[name]);
     }
   }
 
@@ -117,6 +123,8 @@ export class AccountStorage implements KeyValueStore {
         text = null;
       }
       if (text === null || text === undefined) continue;
+      // Do not upload a corrupt browser choice to a first sign-in account. Only the five catalog ids can be adopted.
+      if (name === 'avatar' && !isAvatarStateValue(text)) continue;
       this.values.set(name, toValue(text));
       this.dirty.add(name);
       adopted.push(key);

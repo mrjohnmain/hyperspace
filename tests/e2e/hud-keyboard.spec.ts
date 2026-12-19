@@ -11,7 +11,7 @@ const BASKET = `${FIXTURES}/shop/cart`;
 const TEXTAREA = `${FIXTURES}/shop/textarea`;
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('vr-browser.splash', 'hidden'));
+  await page.addInitScript(() => { try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ } });
 });
 
 function watchForErrors(page: Page): string[] {
@@ -204,6 +204,46 @@ test('headset seam: text activation shows the HUD, and DOM and ray keys edit the
   const rt = (await forms(page)).find((f: any) => f.id === form.id).runtime;
   expect(rt.keyboard).toBeFalsy();
   expect(rt.focus).toBeFalsy();
+  expect(errors).toEqual([]);
+});
+
+test('keyboard Transparency is visible, shares the panel stack, and stays operable without stealing editing', async ({ page }) => {
+  const errors = watchForErrors(page);
+  await openApp(page, [{ title: 'Validate', url: VALIDATE }], { awaitPreviews: false });
+  await openHut(page, 0);
+  const form = await findForm(page, 'Check code');
+  const code = control(form, 'code');
+  await activateControl(page, form.id, code.id);
+  await expect(page.locator('#hud-keyboard')).toBeVisible();
+  const slider = page.locator('#hud-keyboard-transparency');
+  const output = page.locator('#hud-keyboard-transparency-value');
+  await expect(slider).toBeVisible(); await expect(output).toHaveText('25%');
+  const panel = page.locator('#hud-keyboard');
+  expect(await panel.evaluate((el) => (el as HTMLElement).style.getPropertyValue('--hud-keyboard-alpha'))).toBe('0.75');
+  // Pointer control of a real native range moves it, updates the backing, and the editing field stays the target.
+  await slider.click({ position: { x: 310, y: 10 } }); // near the right end of the 360-ish-wide panel range
+  await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(70);
+  const pointerValue = Number(await slider.inputValue());
+  await expect(output).toHaveText(`${pointerValue}%`);
+  expect(await panel.evaluate((el) => (el as HTMLElement).style.getPropertyValue('--hud-keyboard-alpha'))).toBe(String(1 - pointerValue / 100));
+  // Native keyboard focus: arrows stay on the range, but a letter returns focus and edits the real field once.
+  await slider.focus();
+  await page.keyboard.press('Home'); await expect(output).toHaveText('0%');
+  await page.keyboard.press('ArrowRight'); await expect(output).toHaveText('1%');
+  await page.keyboard.press('End'); await expect(output).toHaveText('100%');
+  await page.keyboard.press('a');
+  await expect(page.locator('#form-entry')).toBeFocused();
+  await expect(page.locator('#form-entry')).toHaveValue('a');
+  await expect(page.locator('#hud-keyboard-value')).toHaveText('a');
+  expect((await keyboardState(page))).toMatchObject({ visible: true, value: 'a', caret: 1 });
+  // A layer/key repaint does not reset transparency; finishing and starting a new edit does.
+  await page.locator('.keyboard-symbols').click();
+  await expect(slider).toHaveValue('100');
+  await page.locator('.keyboard-done').click(); // commits without submit, hides
+  await expect(page.locator('#hud-keyboard')).toBeHidden();
+  await activateControl(page, form.id, code.id);
+  await expect(page.locator('#hud-keyboard')).toBeVisible();
+  await expect(slider).toHaveValue('25'); await expect(output).toHaveText('25%');
   expect(errors).toEqual([]);
 });
 

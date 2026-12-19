@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { VRButton } from 'three/addons/webxr/VRButton.js';
 import { config } from '../config';
-import { planBuilding, ROOM_PODIUM_HALF, type BuildingPlan, type RoomPlan } from '../layout/rooms';
+import { planBuilding, type BuildingPlan, type RoomPlan } from '../layout/rooms';
 import type { PosterPage } from '../layout/poster';
 import { applyFaceKey, BOX, SUBMIT } from '../layout/searchKeys';
 import { PODIUM, type HutPlacement } from '../layout/village';
@@ -37,7 +37,12 @@ import { VILLAGE_LAYOUTS, type VillageLayout } from '../layout/clusters';
 import { Splash, splashWanted } from './splash';
 import type { Bookmark } from './bookmarks';
 import { browserStorage, normalizeSiteInput, type BookmarkStore, type KeyValueStore } from './bookmarkStore';
-import { clampToDisc, clampToRect, collideAll } from './collision';
+import { avatarCamera, aimAvatarCamera, type AvatarCameraOutput } from './avatarCamera';
+import { AvatarRuntime, applyAvatarSelection, startupAvatarFailure } from './avatarRuntime';
+import { startingAvatar } from './avatarChoice';
+import { constrainPlayerPosition, roomCollisionSpace, worldCollisionSpace, type CollisionSpace } from './avatarCollision';
+import { EYE_HEIGHT, PITCH_LIMIT } from '../scene/avatars/avatarView';
+import { HEADSET_AVATAR_NOTICE } from '../scene/avatars/catalog';
 import { cardinal, headingFromDirection, Hud, HUD_BUTTONS, sliderPosition, speedAt, viewExtents, type HudControlId, DEVELOPMENT_HUD_BUTTONS, isDevelopmentHudButton } from './hud';
 import { HudOverlay, domOverlayUsable, vrSessionInit, type DevelopmentPanelKind } from './hudOverlay';
 import { hudKeyboardModel, isFormTextControl } from './hudKeyboard';
@@ -45,6 +50,8 @@ import { originalPageView, decisionView } from './development';
 import { KeyState } from './keyState';
 import { readMotion } from './motion';
 import { loadSession, SessionWriter, type Session } from './session';
+import { captureTrailUse, resolveTrailUse, type TrailUseContext } from './trailUses';
+import type { TrailCommitResult } from './navigator';
 import { Navigator, type Location, type Pose } from './navigator';
 import { ButtonEdge, SnapTurn, stickToMovement, thumbstick } from './xrInput';
 import { FormController, type FormOutcome, type SiteRequest, type SiteResponse } from './formController';
@@ -64,11 +71,8 @@ function inputModeFor(type: string): string {
 
 const OPEN_KEYS = new Set(['Space', 'KeyE', 'Enter']);
 const MOVEMENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
-const EYE_HEIGHT = 1.6;
-const PITCH_LIMIT = 1.4;
 /** A press that moves less than this is a click rather than a drag. */
 const DRAG_THRESHOLD_PX = 5;
-const PLAYER_RADIUS = 0.4;
 /** The HUD is close, and a longer reach than this would only risk hitting something behind it. */
 const HUD_REACH = 9;
 const POINTER_LINE_LENGTH = 40;
@@ -92,6 +96,12 @@ const CABIN_RISE_FROM = -5.5;
 const CONCURRENT_DOOR_LOOKUPS = 3;
 const SPEED_KEY = 'vr-browser.speed';
 const ARRIVAL_X = 0.2;
+/**
+ * Visual screenshot tuning on top of the contract's initial -0.02 rad pitch bias: at the close 3 m boom, -0.02 frames the head/torso but cuts the feet on a 1600×900 view.
+ * -0.12 rad (~-6.9°) centres the upper body and brings the whole 1.75–2.02 m figure, including feet and held props, into frame, without moving boom, avatar yaw, pitch limits or collision.
+ * This is an App integration constant, not a change to avatarView's documented default; aim helpers use the same value.
+ */
+const APP_AVATAR_CAMERA_CONSTANTS = { pitchBias: -0.12 } as const;
 const BRAND_GAP_PX = 6;
 const SESSION_SAVE_MS = 1000;
 
@@ -158,6 +168,14 @@ export class App {
   private afterPanelClose: (() => void | Promise<void>) | null = null;
   private readonly nav = new Navigator();
   /**
+   * Last successful trail-arrival commit, for ?debug assertions and Development-adjacent diagnostics only.
+   * Form stamps are structural hashes already produced by historyTrail; field values and hidden tokens never enter it.
+   * Back/Home/restore clear it because those are trail edits, not arrivals.
+   */
+  private lastTrailCommit: { action: 'push' | 'reset' | 'replace'; index: number; depth: number; url: string; form?: { sourceKey: string; signature: string; occurrence?: string } } | null = null;
+  /** Test/debug seam: make the next actual building construction fail after a successful trail commit, to prove failure behaviour. */
+  private failNextBuildingForTest = false;
+  /**
    * Building entries and form navigations use a per-browser cookie jar. Cabin previews/search don't:
    * a preview must never put an item in a basket or make its title personal just by being looked at.
    */
@@ -213,6 +231,14 @@ export class App {
   private readonly xrSources = new Map<THREE.Group, XRInputSource>();
   private readonly snapTurn = new SnapTurn();
   private readonly xrBack = new ButtonEdge();
+  /** Live avatar owner. Created once in the constructor from storage; attached to the rig, never to the camera. */
+  private readonly avatarRuntime: AvatarRuntime;
+  /** Room/world collision inputs shared by movement and the third-person boom; built once per room/world, reused each frame. */
+  private avatarCollisionSpace: CollisionSpace | null = null;
+  /** Most recent derived view/boom, for debug output and tests; camera itself is the live source of truth. */
+  private lastAvatarCamera: AvatarCameraOutput | null = null;
+  /** Debug-only simulated presentation flag; production uses renderer.xr.isPresenting exactly. */
+  private avatarXrDebug = false;
 
   constructor(
     container: HTMLElement,
@@ -245,11 +271,14 @@ export class App {
     this.scene.add(this.world.group);
     this.scene.background = new THREE.Color(0x03040c);
 
+    this.avatarCollisionSpace = worldCollisionSpace(this.world.colliders, this.world.dims.walkRadius);
     const farPlane = this.world.dims.mountainOuter * 2;
     this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, farPlane);
     this.camera.position.y = EYE_HEIGHT;
     this.rig.add(this.camera);
     this.scene.add(this.rig);
+    // Build before the first Settings/frame can ask for it. Storage is already synchronous in memory (including AccountStorage), so invalid saved state simply starts first person. A build failure is carried to Settings/HUD, and never throws into the app.
+    this.avatarRuntime = new AvatarRuntime(startingAvatar(storage), undefined, this.rig);
     this.hud = new Hud(this.camera);
     this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
     this.hud.setSpeed(this.speed);
@@ -320,6 +349,10 @@ export class App {
           onEnvironment: (name: string) => {
             if (isEnvironmentName(name)) void this.setEnvironment(name);
           },
+          // Settings radios call this synchronously: runtime swaps the rig child, then this writes storage. Effective state is returned for the panel.
+          currentAvatar: () => this.avatarRuntime?.selection ?? null,
+          avatarStartupError: () => startupAvatarFailure(this.avatarRuntime),
+          onAvatar: (choice) => this.changeAvatar(choice),
           onFeedsChanged: () => {
             this.villagesChanged = true;
           },
@@ -365,6 +398,8 @@ export class App {
     if (splashWanted(this.storage)) this.splash.open();
     this.bindDesktopInput();
     this.bindXr();
+    const startupAvatarProblem = startupAvatarFailure(this.avatarRuntime);
+    if (startupAvatarProblem) this.hud.flash(startupAvatarProblem, 8000); // Settings also carries it in the fieldset when opened.
     void this.loadPreviews(this.world);
   }
 
@@ -731,6 +766,15 @@ export class App {
     await this.rebuildWorld();
   }
 
+  /**
+   * Applies a Settings avatar choice immediately, then keeps it. Build/swap happens before any storage write; a failed build leaves the previous avatar (or first person) selected and is reported to both the panel and HUD.
+   * Storage failure does not roll back the live avatar; it becomes visit-only and the returned detail is shown in Settings and flashed. Returns the exact shape SocialSections consumes.
+   */
+  private changeAvatar(choice: import('../scene/avatars/catalog').AvatarId | null): import('./avatarSettings').AvatarSettingsChangeResult {
+    // Runtime builds/swaps first; commit writes storage; sync then derives the real camera/visibility; failure/visit-only goes to both Settings (return) and HUD (flash).
+    return applyAvatarSelection({ runtime: this.avatarRuntime, storage: this.storage, choice, sync: () => { this.syncAvatarView(); }, flash: (message) => this.hud.flash(message, 6000) });
+  }
+
   /** Replaces the landscape to fit the current bookmarks. */
   private async rebuildWorld(): Promise<void> {
     while (this.busy) await this.animate(50, () => undefined);
@@ -748,6 +792,8 @@ export class App {
         this.hutTitles = this.cabins.map((b) => b.title);
         this.previewsDone = 0;
         this.world = this.createWorld();
+        // If outdoors, movement/boom must see this world immediately. Indoors the current room remains authoritative and its cached podium/decor/rect are untouched.
+        if (wasVisible || !this.roomPlan) this.avatarCollisionSpace = worldCollisionSpace(this.world.colliders, this.world.dims.walkRadius);
         if (this.searchCabinState) this.world.searchCabin(this.searchCabinState.style);
         this.showPodium();
         this.world.group.visible = wasVisible;
@@ -877,6 +923,7 @@ export class App {
 
   /** Fades across to somewhere in the landscape, leaving any building you're inside. */
   private async travelTo(pose: Pose): Promise<void> {
+    this.lastTrailCommit = null; // Landscape travel is not an arrival commit.
     while (this.busy) await this.animate(50, () => undefined);
     await this.exclusive(() =>
       this.faded(async () => {
@@ -1348,11 +1395,111 @@ export class App {
   private async clickPlainButton(formId: string, controlId: string): Promise<void> {
     const building = this.building; const controller = this.forms; if (!building || !controller || this.busy) return;
     this.busy = true;
+    const use = captureTrailUse(building, controller, this.nav.revision, this.nav.current, formId);
     try {
       const outcome = await controller.clickButton(formId, controlId);
-      await this.finishFormWork(building, outcome, formId);
+      await this.finishFormWork(building, outcome, formId, use);
     } finally {
       this.busy = false;
+    }
+  }
+
+  /**
+   * One trail-commit path for every successful arrival, immediately before the new building is built.
+   *
+   * Link/cabin/search/poster/hatch/door/form navigations use `entry`; an Ajax reply shown as the page uses
+   * `replacement`. Failed prefetches, validation/declined confirmation, client-stay and classified GET outcomes never call it.
+   * The URL is the model actually entered (final redirect/response), never merely the href asked for, except when no model is supplied.
+   * The leaving pose is captured here, before teardown, and matters only for a push; reset/replace start the destination afresh.
+   * A captured form context is honored only while the same room/controller and trail revision are still current; otherwise the
+   * navigation still succeeds but is committed without a stamp, as an ordinary arrival rather than a repeated-form replacement.
+   */
+  private commitTrailArrival(input: {
+    mode: 'entry' | 'replacement';
+    requestedUrl?: string;
+    enteredUrl: string;
+    title?: string;
+    use?: TrailUseContext;
+    preservePlace?: boolean;
+    freshArrival?: boolean;
+  }): TrailCommitResult | null {
+    const resolved = resolveTrailUse(input.use, this.building, this.forms, this.nav.revision, this.nav.current);
+    // A form-caused Ajax replacement must not inherit an old stamp when its own use cannot be trusted. Ordinary entries simply have no stamp.
+    const form = input.mode === 'replacement' && input.use?.intended && !resolved ? null : resolved;
+    const leavingFrom = this.pose();
+    const title = input.title;
+    const result = input.mode === 'entry'
+      ? this.nav.commitNavigation({
+          ...(input.requestedUrl !== undefined ? { requestedUrl: input.requestedUrl } : {}),
+          enteredUrl: input.enteredUrl,
+          leavingFrom,
+          ...(title ? { title } : {}), // Absent title clears an old crumb on reset/replace; push with none simply has none.
+          ...(form ? { form } : {}),
+        })
+      : this.nav.replaceCurrent(input.enteredUrl, title, form, {
+          ...(input.preservePlace ? { preservePlace: true } : {}),
+          ...(input.freshArrival ? { freshArrival: true } : {}),
+        });
+    if (!result) {
+      // The landscape-rooted trail and usable URL are App invariants; if they are ever broken, keep the old room rather than enter an untracked page.
+      this.hud.flash('Could not put this page on the trail, so it wasn’t entered.', 8000);
+      return null;
+    }
+    const entry = result.entries[result.index];
+    this.lastTrailCommit = {
+      action: result.action,
+      index: result.index,
+      depth: result.depth,
+      url: result.location.kind === 'site' ? result.location.url : 'world',
+      ...(entry?.form ? { form: { sourceKey: entry.form.sourceKey, signature: entry.form.signature, ...(entry.form.occurrence ? { occurrence: entry.form.occurrence } : {}) } } : {}),
+    };
+    return result;
+  }
+
+  /**
+   * Builds the building for an arrival already committed, or deliberately handles failure.
+   *
+   * Commit happens first because destination doors/back labels depend on the resulting trail. If room construction then throws,
+   * the trail remains committed (the site response is a real arrival), the old room is already gone, and App falls back to the landscape
+   * with a visible flash instead of leaving a half-built room or resurrecting the old entry/pose. This is the original swapBuilding failure policy,
+   * now shared by link and form arrivals and covered by tests.
+   */
+  private enterCommittedBuilding(
+    url: string,
+    model: SiteModel,
+    result: TrailCommitResult,
+    preservePlace: boolean,
+    place: { pose: (Pose & { pitch: number }) | null; room: number } | undefined,
+    outcome: Extract<FormOutcome, { kind: 'refresh' }> | undefined,
+  ): boolean {
+    // A reset is an arrival at an earlier page/current page afresh; even an Ajax refresh must not carry the discarded place onto it.
+    const preserve = preservePlace && result.action !== 'reset';
+    const beforePose = this.roomPlan ? { ...this.pose(), pitch: this.pitch } : null;
+    const beforeRoom = this.roomPlan?.index ?? 0;
+    try {
+      if (this.failNextBuildingForTest) {
+        this.failNextBuildingForTest = false;
+        throw new Error('Injected building failure for trail-arrival test');
+      }
+      this.enterBuilding(url, model, preserve ? (place?.room ?? beforeRoom) : 0, 'entry');
+      if (preserve) {
+        const pose = place?.pose ?? beforePose;
+        if (pose) {
+          this.setPose(pose);
+          this.pitch = pose.pitch;
+          this.applyOrientation();
+        }
+        this.nav.goToRoom(this.roomPlan?.index ?? 0);
+      }
+      // A reset reaches a different/fresh entry, so an outcome captured on the discarded page must not seed its form/runtime.
+      if (outcome && result.action !== 'reset') this.seedFormOutcome(outcome);
+      return true;
+    } catch (err) {
+      this.hud.flash(`The trail reached this page, but the room couldn’t be built: ${err instanceof Error ? err.message : String(err)}`, 10000);
+      this.showWorld();
+      // Keep lastTrailCommit: it is the fact of the committed arrival, while worldVisible/location expose the failure fallback.
+      console.error('Could not build room for trail arrival:', err);
+      return false;
     }
   }
 
@@ -1362,32 +1509,34 @@ export class App {
     // Submitting ends typing for every entry path, not just HUD Enter: the request owns the field now.
     this.leaveFormEditing(true);
     this.busy = true;
+    // Capture the authored logical form and trail tip before awaiting site behaviour; values/tokens/submitter never enter this stamp.
+    const use = captureTrailUse(building, controller, this.nav.revision, this.nav.current, formId);
     try {
       const outcome = await controller.submit(formId, submitterId);
-      await this.finishFormWork(building, outcome, formId);
+      await this.finishFormWork(building, outcome, formId, use);
     } finally {
       this.busy = false;
     }
   }
 
   /** Carries out what a submitted/clicked form asks for, unless the room has been left meanwhile. */
-  private async finishFormWork(building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null }, outcome: FormOutcome, formId: string): Promise<void> {
+  private async finishFormWork(building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null }, outcome: FormOutcome, formId: string, use: TrailUseContext): Promise<void> {
     if (this.building !== building) return;
     this.clearFormCaches(building, outcome, formId);
     switch (outcome.kind) {
       case 'navigate':
         // A form GET must read the results now, never reuse a room from an earlier identical URL.
         this.sites.invalidate(outcome.url);
-        await this.finishFormNavigation(building, outcome.url, formId);
+        await this.finishFormNavigation(building, outcome.url, formId, use);
         return;
       case 'enter-page':
-        await this.enterFetchedPage(building, outcome.page, outcome.message);
+        await this.enterFetchedPage(building, outcome.page, use, outcome.message);
         return;
       case 'refresh':
-        await this.refreshBuilding(building, outcome);
+        await this.refreshBuilding(building, use, outcome);
         return;
       case 'replace-page':
-        await this.replaceBuildingWithPage(building, outcome.page, outcome.message);
+        await this.replaceBuildingWithPage(building, outcome.page, use, outcome.message);
         return;
       default:
         this.refreshFormEditingViews();
@@ -1399,6 +1548,7 @@ export class App {
     building: { url: string; model: SiteModel; formsModel: SiteModel; plan: BuildingPlan; controller: FormController | null },
     target: string,
     formId: string,
+    use: TrailUseContext,
   ): Promise<void> {
     const loading = this.sites.get(target);
     loading.catch(() => undefined);
@@ -1423,7 +1573,7 @@ export class App {
       return;
     }
     if (decision.kind === 'enter') {
-      await this.visitSite(target, undefined, true, Promise.resolve(model));
+      await this.visitSite(target, undefined, Promise.resolve(model), use);
       return;
     }
     this.stayAfterFormNavigation(building, formId, decision.message, false);
@@ -1500,38 +1650,38 @@ export class App {
   }
 
   /** A full-page response to a form POST: lay it out as the next building, not as Ajax. */
-  private async enterFetchedPage(building: { url: string; model: SiteModel }, page: FetchedPage, message?: string): Promise<void> {
+  private async enterFetchedPage(building: { url: string; model: SiteModel }, page: FetchedPage, use: TrailUseContext, message?: string): Promise<void> {
     try {
       const model = await loadFetchedPage(page, this.jarFetch);
-      await this.swapBuilding(building, model, page.finalUrl, 'push', false, undefined, message);
+      await this.swapBuilding(building, model, page.finalUrl, 'push', false, undefined, use, message);
     } catch (err) {
       this.formLoadFailed(building, err, 'The site answered, but the response could not be displayed.');
     }
   }
 
   /** An Ajax reply that is itself a whole page. Show it without inventing a history entry. */
-  private async replaceBuildingWithPage(building: { url: string; model: SiteModel }, page: FetchedPage, message?: string): Promise<void> {
+  private async replaceBuildingWithPage(building: { url: string; model: SiteModel }, page: FetchedPage, use: TrailUseContext, message?: string): Promise<void> {
     try {
       const model = await loadFetchedPage(page, this.jarFetch);
-      await this.swapBuilding(building, model, page.finalUrl, 'replace', false, undefined, message);
+      await this.swapBuilding(building, model, page.finalUrl, 'replace', false, undefined, use, message, undefined, true);
     } catch (err) {
       this.formLoadFailed(building, err, 'The site answered, but the response could not be displayed.');
     }
   }
 
   /** After an Ajax/204 mutation, read the page again with GET, never replay the POST. */
-  private async refreshBuilding(building: { url: string; model: SiteModel }, outcome: Extract<FormOutcome, { kind: 'refresh' }>): Promise<void> {
+  private async refreshBuilding(building: { url: string; model: SiteModel }, use: TrailUseContext, outcome: Extract<FormOutcome, { kind: 'refresh' }>): Promise<void> {
     const pose = this.roomPlan ? { ...this.pose(), pitch: this.pitch } : null;
     const room = this.roomPlan?.index ?? 0;
     try {
       const model = await this.sites.get(building.model.url);
-      await this.swapBuilding(building, model, building.model.url, 'replace', true, { pose, room }, outcome.message, outcome);
+      await this.swapBuilding(building, model, building.model.url, 'replace', true, { pose, room }, use, outcome.message, outcome);
     } catch (err) {
       this.formLoadFailed(building, err, `The form finished, but this page could not be refreshed${err instanceof Error && err.message ? `: ${err.message}` : ''}. Check the site before sending it again.`, outcome);
     }
   }
 
-  /** Shared building swap for form responses/refreshes. Loads first, then tears the old room down. */
+  /** Shared building swap for form responses/refreshes. Loads first, then commits the trail, then that arrival's room. */
   private async swapBuilding(
     building: { url: string; model: SiteModel },
     model: SiteModel,
@@ -1539,38 +1689,31 @@ export class App {
     navMode: 'push' | 'replace',
     preservePlace: boolean,
     place: { pose: (Pose & { pitch: number }) | null; room: number } | undefined,
+    use: TrailUseContext,
     message?: string,
     outcome?: Extract<FormOutcome, { kind: 'refresh' }>,
+    freshArrival = false,
   ): Promise<void> {
     if (this.building !== building) return;
-    const beforePose = this.roomPlan ? { ...this.pose(), pitch: this.pitch } : null;
-    const beforeRoom = this.roomPlan?.index ?? 0;
-    if (navMode === 'push') this.nav.open(url, this.pose(), model.problem ? undefined : model.title);
-    else this.nav.replaceCurrent(url, model.problem ? undefined : model.title);
-    try {
-      this.enterBuilding(url, model, preservePlace ? (place?.room ?? beforeRoom) : 0, 'entry');
-      if (preservePlace) {
-        const pose = place?.pose ?? beforePose;
-        if (pose) {
-          this.setPose(pose);
-          this.pitch = pose.pitch;
-          this.applyOrientation();
-        }
-        this.nav.goToRoom(this.roomPlan?.index ?? 0);
-      }
-      if (outcome) this.seedFormOutcome(outcome);
-      const suffix = message ? ` ${message}` : '';
-      if (model.problem) this.hud.flash(`This site answered with an error: ${model.problem}.${suffix}`, 8000);
-      else if (model.blocks.length === 0) this.hud.flash(`This page has no content without JavaScript.${suffix}`, 6000);
-      else if (message) this.hud.flash(message, 6000);
-      else this.hud.flash('', 0);
-      this.saveSession();
-    } catch (err) {
-      // The old building has already been torn down by then; make the failure visible rather than blank.
-      this.hud.flash(`The form finished, but the room could not be rebuilt: ${err instanceof Error ? err.message : String(err)}`, 10000);
-      this.showWorld();
-      throw err;
-    }
+    // Commit before teardown: planBuilding uses the resulting previous crumb for the back door and the actual entry index.
+    const result = this.commitTrailArrival({
+      mode: navMode === 'push' ? 'entry' : 'replacement',
+      requestedUrl: url,
+      enteredUrl: url,
+      ...(model.problem ? {} : model.title ? { title: model.title } : {}),
+      use,
+      ...(preservePlace ? { preservePlace: true } : {}),
+      ...(freshArrival ? { freshArrival: true } : {}),
+    });
+    if (!result) return; // Keep the old room; commitTrailArrival has already explained the impossible trail invariant.
+    const built = this.enterCommittedBuilding(url, model, result, preservePlace, place, outcome);
+    if (!built) return; // Failure is visible; the successful arrival remains on the trail exactly as documented.
+    const suffix = message ? ` ${message}` : '';
+    if (model.problem) this.hud.flash(`This site answered with an error: ${model.problem}.${suffix}`, 8000);
+    else if (model.blocks.length === 0) this.hud.flash(`This page has no content without JavaScript.${suffix}`, 6000);
+    else if (message) this.hud.flash(message, 6000);
+    else this.hud.flash('', 0);
+    this.saveSession();
   }
 
   /** Puts a form-result message/values onto a refreshed room's podium, when it is still there. */
@@ -1642,11 +1785,11 @@ export class App {
   }
 
   private openPage(url: string, source?: Interactable): Promise<void> {
-    return this.exclusive(() => this.visitSite(url, source, false));
+    return this.exclusive(() => this.visitSite(url, source));
   }
 
   /** Loads and enters a page. Callers hold the one navigation slot; form submissions do. */
-  private async visitSite(url: string, source: Interactable | undefined, form: boolean, loading?: Promise<SiteModel>): Promise<void> {
+  private async visitSite(url: string, source: Interactable | undefined, loading?: Promise<SiteModel>, use?: TrailUseContext): Promise<void> {
       const door = source?.door;
       this.hud.flash('Loading…', 30_000);
       const pending = loading ?? this.sites.get(url);
@@ -1655,9 +1798,18 @@ export class App {
       await this.faded(async () => {
         try {
           const model = await pending;
-          const entered = form ? model.url : url;
-          this.nav.open(entered, this.pose(), model.problem ? undefined : model.title);
-          this.enterBuilding(entered, model, 0, 'entry');
+          // Enter the page the site actually delivered, not merely the link or form action asked for.
+          const entered = model.url;
+          const result = this.commitTrailArrival({
+            mode: 'entry',
+            requestedUrl: url,
+            enteredUrl: entered,
+            ...(model.problem ? {} : model.title ? { title: model.title } : {}),
+            ...(use ? { use } : {}),
+          });
+          if (!result) return; // Keep the old room; commitTrailArrival has explained the trail invariant.
+          const built = this.enterCommittedBuilding(entered, model, result, false, undefined, undefined);
+          if (!built) return; // The arrival is real, but its room is not; fail visibly rather than half-enter.
           // Limited form behaviour runs in an isolated worker; other page scripts never reach the room.
           if (model.problem) this.hud.flash(`This site answered with an error: ${model.problem}`, 8000);
           else if (model.blocks.length === 0) this.hud.flash('This page has no content without JavaScript', 6000);
@@ -1735,6 +1887,8 @@ export class App {
     this.interactables = room.interactables;
     this.occluders = room.occluders;
     this.hovered = null;
+    // Cache the exact player-collision podium/decor records for both movement and the boom camera. Rebuilt once per room, never per frame.
+    this.avatarCollisionSpace = roomCollisionSpace(plan.width, plan.length, plan.sign, room.colliders, plan.height);
     void this.dressLinkDoors(room, building.model.title);
     const z = arrive === 'entry' ? plan.length / 2 - 2 : -plan.length / 2 + 2;
     // Just off the room's centre line, so that walking straight on slides past the podium.
@@ -1745,6 +1899,8 @@ export class App {
     // A room change takes the focused field's place with it; the building (and decisions panel) stays.
     this.leaveFormEditing();
     this.refreshDevelopmentPanel();
+    // setPose happens after room assignment in showRoom; until then make world space current so a boom can never use a disposed room's decor.
+    this.avatarCollisionSpace = this.world ? worldCollisionSpace(this.world.colliders, this.world.dims.walkRadius) : null;
     if (this.room) {
       this.scene.remove(this.room.group);
       this.room.dispose();
@@ -1757,6 +1913,7 @@ export class App {
     this.teardownBuilding();
     this.clearRoom();
     this.building = null;
+    this.avatarCollisionSpace = worldCollisionSpace(this.world.colliders, this.world.dims.walkRadius);
     this.world.group.visible = true;
     this.scene.background = new THREE.Color(0x03040c);
     this.setWorldInteractables();
@@ -1766,6 +1923,7 @@ export class App {
 
   /** Returns to a history entry. An evicted page may fail to reload; the landscape always works. */
   private async restore(target: { location: Location; pose?: Pose }): Promise<void> {
+    this.lastTrailCommit = null; // Back/crumb/resume restore an entry; they are not fresh arrivals.
     if (target.location.kind === 'world') {
       this.showWorld(target.pose);
       return;
@@ -1821,29 +1979,106 @@ export class App {
     this.settleHeight();
   }
 
+  /**
+   * Shared avatar-specific XR entry seam used by real sessionstart and the debug flag: reset the camera child to the exact pre-avatar pose, zero pitch, hide the desktop avatar and (with a selection) flash the flat-view-only notice. The rest of real session handling (immersive HUD, splash, help, etc.) stays in bindXr.
+   */
+  private applyXrPresentationCamera(presenting: boolean): void {
+    if (presenting) {
+      this.camera.position.set(0, EYE_HEIGHT, 0);
+      this.camera.rotation.set(0, 0, 0);
+      this.pitch = 0;
+    }
+    this.syncAvatarView();
+    if (presenting && this.avatarRuntime.selection) this.hud.flash(HEADSET_AVATAR_NOTICE, 8000);
+  }
+
+  /** True in a real immersive session, or in the test/debug seam that simulates one just for avatar presentation. */
+  private avatarPresenting(): boolean {
+    return this.renderer.xr.isPresenting || this.avatarXrDebug;
+  }
+
+  /** Builds the exact input for the pure view/boom decision from current rig, room/world and presentation state. */
+  private avatarCameraInput(): Parameters<typeof avatarCamera>[0] {
+    const presenting = this.avatarPresenting();
+    const worldVisible = this.world.group.visible;
+    const room = !worldVisible && this.roomPlan ? this.roomPlan : null;
+    return {
+      selection: this.avatarRuntime?.selection ?? null, // undefined only while the constructor is still building the world, before runtime exists; then first person, harmlessly superseded immediately after creation.
+      xr: presenting,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      rigOrigin: { x: this.rig.position.x, y: this.rig.position.y, z: this.rig.position.z },
+      space: this.avatarCollisionSpace ?? undefined,
+      // Terrain varies only outdoors; rooms are flat at y=0. heightAt can be expensive-ish, so it is called only for an actual third-person camera target inside avatarCamera.
+      ...(worldVisible && !room ? { heightAt: (x: number, z: number) => this.world.heightAt(x, z) } : {}),
+      ...(room?.height !== undefined ? { ceilingHeight: room.height } : {}),
+      constants: APP_AVATAR_CAMERA_CONSTANTS,
+    };
+  }
+
+  /**
+   * The one camera-child writer. First person (no selection) and XR fallback write exactly what the app already did:
+   * ordinary (0, 1.6, 0) and pitch outside a headset; in XR the camera is left to the headset and the avatar only hidden.
+   * Otherwise this assigns the boom camera computed from the same constants as avatarView, plus real collision/terrain state.
+   * It also applies avatar visibility for this exact view: shown only in desktop third person, hidden in XR or cramped first-person fallback, selection unchanged.
+   */
+  private syncAvatarView(): AvatarCameraOutput | null {
+    if (!this.avatarRuntime) return null; // constructor order: first pose happens before the runtime is created only if future code moves it; that first pose is overwritten as soon as runtime exists.
+    const output = avatarCamera(this.avatarCameraInput());
+    this.lastAvatarCamera = output;
+    const group = this.avatarRuntime.avatarGroup;
+    if (group) group.visible = output.avatarVisible;
+    if (!output.view) return output; // XR: existing headset camera path remains authoritative, exactly as before avatars.
+    this.camera.position.set(output.view.localPosition.x, output.view.localPosition.y, output.view.localPosition.z);
+    this.camera.rotation.set(output.view.localRotation.x, output.view.localRotation.y, output.view.localRotation.z, 'XYZ');
+    this.camera.updateMatrixWorld(true);
+    return output;
+  }
+
+  /** Solves yaw/stored pitch so the actual boom camera (or ordinary first-person eye) aims at a world target. Shared by debug and form aiming. */
+  private solveAvatarAim(target: THREE.Vector3): { yaw: number; pitch: number } {
+    const base = this.avatarCameraInput();
+    return aimAvatarCamera({
+      selection: this.avatarRuntime?.selection ?? null,
+      xr: this.avatarPresenting(),
+      rigOrigin: { x: this.rig.position.x, y: this.rig.position.y, z: this.rig.position.z },
+      target: { x: target.x, y: target.y, z: target.z },
+      ...(base.space ? { space: base.space } : {}),
+      ...(base.heightAt ? { heightAt: base.heightAt } : {}),
+      ...(base.ceilingHeight !== undefined ? { ceilingHeight: base.ceilingHeight } : {}),
+      ...(base.constants ? { constants: base.constants } : {}),
+      initialYaw: this.yaw,
+      initialPitch: this.pitch,
+    });
+  }
+
   private applyOrientation(): void {
     this.rig.rotation.y = this.yaw;
-    if (!this.renderer.xr.isPresenting) this.camera.rotation.x = this.pitch;
+    // This is intentionally the only place non-XR camera orientation is written on control changes. frame() also calls it after movement/tweens/physics, so boom is never a stored offset.
+    if (!this.avatarRuntime) {
+      if (!this.renderer.xr.isPresenting) this.camera.rotation.x = this.pitch; // constructor before runtime only
+      return;
+    }
+    this.syncAvatarView();
   }
 
   private settleHeight(): void {
     const { x, z } = this.rig.position;
     this.rig.position.y = this.world.group.visible ? this.world.heightAt(x, z) : 0;
+    // Vertical rig movement affects both boom camera height and terrain clearance.
+    if (this.avatarRuntime) this.syncAvatarView();
   }
 
   private moveBy(dx: number, dz: number): void {
     let next = { x: this.rig.position.x + dx, z: this.rig.position.z + dz };
-    if (this.roomPlan) {
-      const podium = { x: this.roomPlan.sign.x, z: this.roomPlan.sign.z, halfWidth: ROOM_PODIUM_HALF, halfDepth: ROOM_PODIUM_HALF, rotationY: Math.PI / 4 };
-      next = collideAll(next, PLAYER_RADIUS, [podium, ...(this.room?.colliders ?? [])]);
-      next = clampToRect(next, this.roomPlan.width / 2 - PLAYER_RADIUS, this.roomPlan.length / 2 - PLAYER_RADIUS);
-    } else {
-      next = collideAll(next, PLAYER_RADIUS, this.world.colliders);
-      next = clampToDisc(next, this.world.dims.walkRadius);
-    }
+    const space = this.avatarCollisionSpace;
+    // Identical rules to the former inline code, now shared by the third-person boom. While a room exists its podium/decor and rect always win, even if the landscape is also loaded behind it.
+    if (space) next = constrainPlayerPosition(next, space);
     this.rig.position.x = next.x;
     this.rig.position.z = next.z;
     this.settleHeight();
+    // Boom depends on the new position and terrain under it; keep it derived, not a saved offset.
+    this.applyOrientation();
   }
 
   private updateMotion(dt: number): void {
@@ -2041,6 +2276,8 @@ export class App {
       if (!this.renderer.xr.isPresenting) this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
       this.hudOverlay.refreshFrameFit();
       this.placeBrand();
+      // Projection/viewport change never changes the selection, but the camera matrices/rays must reflect the new aspect immediately.
+      this.syncAvatarView();
     });
     window.addEventListener('keydown', (event) => {
       // Nothing behind the welcome moves while it's up.
@@ -2229,8 +2466,8 @@ export class App {
       this.splash.close();
       this.hud.setImmersive();
       this.hud.reticle.visible = false;
-      this.camera.rotation.set(0, 0, 0);
-      this.pitch = 0;
+      // XR keeps first-person headset semantics: the shared avatar-XR seam resets the camera child and hides the model, while selection persists.
+      this.applyXrPresentationCamera(true);
       document.getElementById('help')?.setAttribute('hidden', '');
     });
     this.renderer.xr.addEventListener('sessionend', () => {
@@ -2247,6 +2484,8 @@ export class App {
       this.camera.fov = 70;
       this.camera.updateProjectionMatrix();
       this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
+      // Back to flat/desktop: re-derive boom from the current rig/room/world and show the selected avatar again (if not in cramped fallback), rather than leaving the headset pose pinned.
+      this.syncAvatarView();
       document.getElementById('help')?.removeAttribute('hidden');
     });
   }
@@ -2465,6 +2704,8 @@ export class App {
       if (this.renderer.xr.isPresenting) this.updateXr(dt);
     }
     this.runTweens(now);
+    // One camera decision per frame, after input, physics, tweens and room/world visibility have settled, before hover rays and rendering use matrices.
+    this.syncAvatarView();
     this.updateHud();
     this.updateHover();
     this.hud.update(performance.now());
@@ -2474,6 +2715,52 @@ export class App {
       this.saveSession();
     }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Serializable avatar/view state for Playwright and development; live camera matrices are still read separately above. */
+  private avatarOutputState(output: AvatarCameraOutput) {
+    const view = output.view;
+    return {
+      mode: output.mode,
+      avatar: output.selection,
+      avatarVisible: output.avatarVisible,
+      localCamera: view ? [view.localPosition.x, view.localPosition.y, view.localPosition.z] : null,
+      cameraPitch: view?.localRotation.x ?? null,
+      worldCamera: view ? [view.worldPosition.x, view.worldPosition.y, view.worldPosition.z] : null,
+      yaw: view?.avatarYaw ?? null,
+      avatarFacing: [view?.avatarFacing.x ?? null, view?.avatarFacing.y ?? null, view?.avatarFacing.z ?? null],
+      desiredBoom: output.desired,
+      actualBoom: output.actual,
+      availableBack: output.availableBack,
+      limited: output.boom?.limited ?? false,
+      boomDistance: output.boom?.back ?? null,
+      boomQuality: output.boom?.quality ?? null,
+      hit: output.collision?.hit ? { kind: output.collision.hit.kind, index: output.collision.hit.index ?? null, t: output.collision.hit.t, distance: output.collision.hit.distance } : null,
+      avatarObstructed: output.collision?.avatarObstructed ?? false,
+      fallbackReason: output.fallbackReason,
+      terrainLift: output.terrainLift,
+    };
+  }
+
+  /** Exact debug state of the live avatar, including reusable group identity/visibility and actual measured bounds. */
+  private avatarDebugState() {
+    const group = this.avatarRuntime?.avatarGroup ?? null;
+    const output = this.lastAvatarCamera ?? this.syncAvatarView();
+    return {
+      selected: this.avatarRuntime?.selection ?? null,
+      stored: (() => { try { return this.storage?.getItem('vr-browser.avatar') ?? null; } catch { return null; } })(), // debug: read through AccountStorage to prove persistence lane, does not affect view
+      groupUuid: group?.uuid ?? null,
+      groupVisible: group?.visible ?? false,
+      bounds: this.avatarRuntime?.avatarBounds ?? null,
+      startupFailure: this.avatarRuntime?.startupFailure ?? null,
+      collisionSpace: this.avatarCollisionSpace ? { kind: this.avatarCollisionSpace.kind, colliders: this.avatarCollisionSpace.colliders.length, walkRadius: this.avatarCollisionSpace.walkRadius ?? null, room: this.avatarCollisionSpace.room ?? null } : null,
+      ...(output ? { view: this.avatarOutputState(output) } : {}),
+    };
+  }
+
+  /** Disposes avatar for App teardown. The rest of App retains its existing process-lifetime ownership. */
+  dispose(): void {
+    this.avatarRuntime.teardown();
   }
 
   // --- Debug surface for end-to-end tests, enabled with ?debug --------------------------
@@ -2509,10 +2796,9 @@ export class App {
     this.rig.position.x = Math.max(-plan.width / 2 + 0.45, Math.min(plan.width / 2 - 0.45, stand.x));
     this.rig.position.z = Math.max(-plan.length / 2 + 0.45, Math.min(plan.length / 2 - 0.45, stand.z));
     this.settleHeight();
-    const eye = new THREE.Vector3(this.rig.position.x, this.rig.position.y + EYE_HEIGHT, this.rig.position.z);
-    const direction = target.sub(eye).normalize();
-    this.yaw = Math.atan2(-direction.x, -direction.z);
-    this.pitch = Math.asin(THREE.MathUtils.clamp(direction.y, -1, 1));
+    const solved = this.solveAvatarAim(target); // against the actual boom/fallback camera, not the rig's eye alone
+    this.yaw = solved.yaw;
+    this.pitch = solved.pitch;
     this.pointer = null;
     this.applyOrientation();
     return true;
@@ -2545,11 +2831,13 @@ export class App {
       setLayout: (name: string) => this.setLayout(name),
       setTreeDensity: (level: number) => this.setTreeDensity(level),
       /** What's drawn at a point on the canvas, in CSS pixels from its top left: each hit's name and its parents', nearest first. */
-      objectsAt: (px: number, py: number) => {
+      /** Test/debug seam: every ray intersection from the actual camera; optional limit accommodates avatar-proof scenes, defaults to the historical five. */
+      objectsAt: (px: number, py: number, limit = 5) => {
         const rect = this.renderer.domElement.getBoundingClientRect();
         const ray = new THREE.Raycaster();
         ray.setFromCamera(new THREE.Vector2((px / rect.width) * 2 - 1, -(py / rect.height) * 2 + 1), this.camera);
-        return ray.intersectObjects(this.scene.children, true).slice(0, 5).map((hit) => {
+        const cap = Math.max(0, Math.min(100, Math.floor(limit)));
+        return ray.intersectObjects(this.scene.children, true).slice(0, cap).map((hit) => {
           const names: string[] = [];
           for (let o: THREE.Object3D | null = hit.object; o; o = o.parent) names.push(o.name || o.type);
           return { distance: hit.distance, point: hit.point.toArray(), path: names.join(' < ') };
@@ -2562,6 +2850,11 @@ export class App {
       state: () => ({
         location: this.nav.current,
         depth: this.nav.depth,
+        // Trail/debug state only with ?debug. Entries are clones; form stamps are structural hashes, never values/tokens.
+        history: this.nav.history,
+        historyIndex: this.nav.depth,
+        historyRevision: this.nav.revision,
+        lastTrailCommit: this.lastTrailCommit && { ...this.lastTrailCommit, ...(this.lastTrailCommit.form ? { form: { ...this.lastTrailCommit.form } } : {}) },
         busy: this.busy,
         message: this.hud.currentMessage,
         previewsDone: this.previewsDone,
@@ -2605,6 +2898,7 @@ export class App {
         worldVisible: this.world.group.visible,
         pose: this.pose(),
         eye: this.camera.getWorldPosition(new THREE.Vector3()).toArray(),
+        avatar: this.avatarDebugState(),
         hovered: this.hovered?.resolved.label ?? null,
         pitch: this.pitch,
         compass: { heading: this.hud.heading, label: this.hud.headingLabel, cardRotation: this.hud.cardRotation },
@@ -2704,6 +2998,26 @@ export class App {
         if (this.hudOverlay.developmentPanel === 'originalPage') this.hudOverlay.setOriginalPage(originalPageView(this.developmentBuilding()));
         return true;
       },
+      /** Test/debug only: place the rig exactly and set yaw/stored pitch, for avatar collision/ray proofs. Settles height and derives camera like real setPose + pitch control, but does not clear a scene or save anything. */
+      setPoseDebug: (x: number, z: number, yaw: number, pitch = 0) => {
+        this.rig.position.x = x;
+        this.rig.position.z = z;
+        this.yaw = yaw;
+        this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, pitch));
+        this.pointer = null;
+        this.settleHeight();
+        this.applyOrientation();
+      },
+      /** Test/debug only, for trail-arrival failure proofs: make the next building that would be built after a successful commit throw once. */
+      failNextBuilding: () => { this.failNextBuildingForTest = true; return true; },
+      /** Test/debug only: simulate the avatar-specific part of an XR session without a headset (selection persists, model hides, boom stops). Real XR uses sessionstart/end, never this. */
+      setAvatarXr: (presenting: boolean) => {
+        this.avatarXrDebug = presenting;
+        // Mirror session semantics closely enough for headless inspection: headset pitch is zeroed and desktop boom is not applied; returning to flat re-derives from current rig.
+        if (presenting) this.applyXrPresentationCamera(true); // exact same avatar-specific reset/hide/notice path as bindXr sessionstart; no duplicated semantics
+        const output = presenting ? this.lastAvatarCamera : this.syncAvatarView();
+        return { presenting, output: output ? this.avatarOutputState(output) : null };
+      },
       /**
        * Test seam for the headset ray path: builds a ray from the player's eye to the real HUD control,
        * resolves it through Hud.buttonAt, then presses it exactly as a controller selection would.
@@ -2733,10 +3047,10 @@ export class App {
         this.rig.position.x = x;
         this.rig.position.z = z;
         this.settleHeight();
-        const eye = new THREE.Vector3(x, this.rig.position.y + EYE_HEIGHT, z);
-        const dir = new THREE.Vector3(...target).sub(eye);
-        this.yaw = Math.atan2(-dir.x, -dir.z);
-        this.pitch = Math.atan2(dir.y, Math.hypot(dir.x, dir.z));
+        // Aim through the real avatar camera, including boom shortening/fallback, not the avatar's feet/eye.
+        const solved = this.solveAvatarAim(new THREE.Vector3(...target));
+        this.yaw = solved.yaw;
+        this.pitch = solved.pitch;
         this.pointer = null;
         this.applyOrientation();
       },
@@ -2764,10 +3078,11 @@ export class App {
       aimAtPodium: (fx: number, fy: number) => {
         const point = this.world.podium.face.localToWorld(new THREE.Vector3((fx - 0.5) * 1.25, (0.5 - fy) * 1.25 * (760 / 1024), 0));
         this.rig.position.set(AT_PODIUM.x, 0, AT_PODIUM.z);
-        const eye = new THREE.Vector3(AT_PODIUM.x, EYE_HEIGHT, AT_PODIUM.z);
-        const dir = point.sub(eye);
-        this.yaw = Math.atan2(-dir.x, -dir.z);
-        this.pitch = Math.atan2(dir.y, Math.hypot(dir.x, dir.z));
+        this.settleHeight();
+        // Same contract as aim(): the visible boom camera, not the rig eye, must look at the face.
+        const solved = this.solveAvatarAim(point);
+        this.yaw = solved.yaw;
+        this.pitch = solved.pitch;
         this.pointer = null;
         this.applyOrientation();
       },

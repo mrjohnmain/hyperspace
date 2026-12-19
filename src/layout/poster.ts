@@ -3,7 +3,7 @@
  * canvas, plus clickable hotspots. Pure: it needs only a text measuring function.
  */
 import { blend, contrast, ensureContrast, readableOn } from '../site/color';
-import type { Block, BoxStyle, CodeBlock, DefinitionsBlock, Edge, FormBlock, HeadingBlock, ImageBlock, InlineRun, LinkCard, LinkGridBlock, ListBlock, Palette, Shadow, SiteModel, Surface, TableBlock, TextStyle } from '../site/model';
+import type { Block, BoxStyle, CodeBlock, DefinitionsBlock, FormBlock, HeadingBlock, ImageBlock, InlineRun, LinkCard, LinkGridBlock, ListBlock, Palette, Shadow, SiteModel, Surface, TableBlock, TextStyle } from '../site/model';
 import {
   BODY_TEXT_PX,
   FLOW_IMAGE_MAX_PX,
@@ -19,6 +19,7 @@ import {
 import { compactBlocks } from './compact';
 import { fontCss, layoutPreformatted, layoutRuns, longestWord, type Fragment, type Line, type Measure } from './text';
 import { layoutForm, type FormHotspot, type FormItem, type FormLayoutRow } from './formLayout';
+import { layoutActionBox, resolveBackdrop, scaleEdges, type ActionBoxLayout } from './blockFormat';
 
 export type {
   FormActionItem,
@@ -160,7 +161,7 @@ interface PageBuilder {
   firstHeading?: string;
   /** The open backdrop, which the next block extends if it shares its key. */
   openKey?: string;
-  openItem?: RectItem | BoxItem;
+  openItems?: DrawItem[];
   /** Bottom margin of the previous block, which collapses with the next one's top margin. */
   pendingMargin: number;
   section: number;
@@ -179,6 +180,7 @@ interface PlaceOptions {
   marginTop?: number;
   marginBottom?: number;
   pageLabel?: string;
+  action?: ActionBoxLayout;
 }
 
 const TABLE_GAP = 22;
@@ -428,13 +430,7 @@ export class Paginator {
 
   /** The colour text must stand out against. Null over an image, where the site's choice stands. */
   private backdropFor(block: { background?: string; box?: BoxStyle }): string | null {
-    const surface = block.box?.surface;
-    if (block.box?.filled && surface?.image) return null;
-    if (block.box?.filled && surface?.gradient) {
-      const { stops } = surface.gradient;
-      return stops[Math.floor(stops.length / 2)].color;
-    }
-    return block.background ?? this.posterBg;
+    return resolveBackdrop(block, this.posterBg).contrast;
   }
 
   /** Text colour as the site chose, nudged only if it would be unreadable on its backdrop. */
@@ -453,35 +449,58 @@ export class Paginator {
     return lines.map((line) => this.lineRow(line, x));
   }
 
-  private makeBackdrop(options: PlaceOptions, y: number, height: number): RectItem | BoxItem {
-    const { box, background } = options;
-    if (!box) return { type: 'rect', x: 0, y, width: this.canvasW, height, color: background as string };
-    const x = box.wide ? 0 : POSTER_PADDING_PX - BOX_INSET;
-    const scaledEdge = (edge: Edge | undefined) => edge && { color: edge.color, width: Math.min(MAX_EDGE_PX, Math.max(1, edge.width * this.scale)) };
-    const edges: BoxStyle['edges'] = {};
-    for (const side of ['top', 'right', 'bottom', 'left'] as const) {
-      const edge = scaledEdge(box.edges[side]);
-      if (edge) edges[side] = edge;
+  private shadow(shadow: Shadow): Shadow {
+    return { ...shadow, x: shadow.x * this.scale, y: shadow.y * this.scale, blur: shadow.blur * this.scale };
+  }
+
+  private makeBackdropItems(options: PlaceOptions, y: number, height: number): DrawItem[] {
+    const { box, background, action } = options;
+    const overhang = action ? BACKDROP_OVERHANG : 0;
+    const resolved = resolveBackdrop({ background, box }, this.posterBg);
+    const items: DrawItem[] = [];
+    if (resolved.outer) {
+      items.push({ type: 'rect', x: 0, y: y - overhang, width: this.canvasW, height: height + overhang * 2, color: resolved.outer });
     }
-    return {
-      type: 'box',
-      x,
-      y,
-      width: box.wide ? this.canvasW : this.innerW + BOX_INSET * 2,
-      height,
-      ...(box.filled ? { surface: box.surface } : {}),
-      edges,
-      radius: Math.min(box.radiusPx * this.scale, 60),
-      ...(box.shadow ? { shadow: { ...box.shadow, x: box.shadow.x * this.scale, y: box.shadow.y * this.scale, blur: box.shadow.blur * this.scale } } : {}),
-    };
+    if (action) {
+      items.push({
+        type: 'box',
+        x: action.x,
+        y,
+        width: action.width,
+        height,
+        surface: action.surface,
+        edges: scaleEdges(action.box.edges, this.scale, MAX_EDGE_PX),
+        radius: action.radiusPx,
+        ...(action.box.shadow ? { shadow: this.shadow(action.box.shadow) } : {}),
+      });
+      return items;
+    }
+    if (!box || (resolved.base && resolved.base !== resolved.outer)) {
+      items.push({ type: 'rect', x: 0, y, width: this.canvasW, height, color: (resolved.base ?? background) as string });
+    }
+    if (box) {
+      const x = box.wide ? 0 : POSTER_PADDING_PX - BOX_INSET;
+      items.push({
+        type: 'box',
+        x,
+        y,
+        width: box.wide ? this.canvasW : this.innerW + BOX_INSET * 2,
+        height,
+        ...(resolved.paint ? { surface: resolved.paint } : {}),
+        edges: scaleEdges(box.edges, this.scale, MAX_EDGE_PX),
+        radius: Math.min(box.radiusPx * this.scale, 60),
+        ...(box.shadow ? { shadow: this.shadow(box.shadow) } : {}),
+      });
+    }
+    return items;
   }
 
   /** Places rows, moving to a new page when one doesn't fit, with a backdrop for each segment. */
   private place(rows: Row[], options: PlaceOptions = {}): void {
     if (!rows.length) return;
-    const { background, box, bar, keepWithNext = 0, marginTop = DEFAULT_GAP, marginBottom = DEFAULT_GAP, pageLabel } = options;
+    const { background, box, bar, keepWithNext = 0, marginTop = DEFAULT_GAP, marginBottom = DEFAULT_GAP, pageLabel, action } = options;
     if (pageLabel && !this.page.firstHeading) this.page.firstHeading = pageLabel;
-    const key = box ? `box:${box.id}` : background ? `bg:${background}` : undefined;
+    const key = action ? `action:${box?.id ?? '0'}` : box ? `box:${box.id}` : background ? `bg:${background}` : undefined;
     const above = this.page.y;
     if (!this.isEmpty()) this.page.y += Math.max(marginTop, this.page.pendingMargin);
     const first = rows[0].height + keepWithNext;
@@ -492,8 +511,9 @@ export class Paginator {
       if (pageLabel) this.page.firstHeading = pageLabel;
     }
 
-    const joins = !!key && !this.isEmpty() && this.page.openKey === key;
-    let joined = joins ? this.page.openItem : undefined;
+    const joins = !action && !!key && !this.isEmpty() && this.page.openKey === key;
+    const overhang = action ? 0 : BACKDROP_OVERHANG;
+    let joined = joins ? this.page.openItems : undefined;
     let segmentStart = this.page.y;
     let segmentIndex = this.page.items.length;
     const closeSegment = () => {
@@ -502,16 +522,17 @@ export class Paginator {
       const inserts: DrawItem[] = [];
       if (key) {
         if (joined) {
-          joined.height = this.page.y + BACKDROP_OVERHANG - joined.y;
+          for (const item of joined) {
+            if (item.type === 'rect' || item.type === 'box' || item.type === 'image') item.height = this.page.y + overhang - item.y;
+          }
         } else {
-          const item = this.makeBackdrop(options, segmentStart - BACKDROP_OVERHANG, height + BACKDROP_OVERHANG * 2);
-          inserts.push(item);
-          this.page.openItem = item;
+          inserts.push(...this.makeBackdropItems(options, segmentStart - overhang, height + overhang * 2));
+          this.page.openItems = inserts.filter((item) => item.type === 'rect' || item.type === 'box' || item.type === 'image');
           this.page.openKey = key;
         }
       } else {
         this.page.openKey = undefined;
-        this.page.openItem = undefined;
+        this.page.openItems = undefined;
       }
       if (bar) inserts.push({ type: 'rect', x: POSTER_PADDING_PX, y: segmentStart, width: 8, height, color: bar });
       this.page.items.splice(segmentIndex, 0, ...inserts);
@@ -570,6 +591,32 @@ export class Paginator {
     this.sectionFresh = false;
   }
 
+  private actionPlacement(block: Extract<Block, { kind: 'paragraph' }>): { rows: Row[]; options: PlaceOptions } | undefined {
+    const action = layoutActionBox(block, { left: POSTER_PADDING_PX, width: this.innerW, scale: this.scale }, this.measure, this.basePx);
+    if (!action) return undefined;
+    const row: Row = {
+      height: action.height,
+      draw: (y) => {
+        const items: DrawItem[] = [];
+        const textTop = y + (action.height - action.textHeight) / 2;
+        let lineY = textTop;
+        for (const line of action.lines) {
+          const baseline = lineY + line.height / 2 + line.sizePx * 0.34;
+          for (const fragment of line.fragments) items.push(textItem(fragment, action.textX + fragment.x, baseline));
+          lineY += line.height;
+        }
+        return {
+          items,
+          hotspots: [{ x: action.x, y, width: action.width, height: action.height, href: action.href, label: action.label }],
+        };
+      },
+    };
+    return {
+      rows: [row],
+      options: { ...this.placement(block), action },
+    };
+  }
+
   private addBlock(block: Block, previous?: Block, next?: Block): void {
     switch (block.kind) {
       case 'heading': {
@@ -584,9 +631,15 @@ export class Paginator {
         if (wasFirst) this.page.firstHeading = textOf(block.runs);
         return;
       }
-      case 'paragraph':
+      case 'paragraph': {
+        const action = this.actionPlacement(block);
+        if (action) {
+          this.place(action.rows, action.options);
+          return;
+        }
         this.place(this.textRows(block.runs, this.backdropFor(block), POSTER_PADDING_PX, this.innerW, block.align), this.placement(block));
         return;
+      }
       case 'quote': {
         const backdrop = this.backdropFor(block);
         const indent = POSTER_PADDING_PX + 32;

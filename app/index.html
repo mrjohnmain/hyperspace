@@ -134,6 +134,20 @@
       #settings .trees { margin: 0 0 18px; gap: 14px; }
       #settings .trees label { font-size: 14px; font-weight: 600; color: #eef2ff; }
       #settings .environments { gap: 10px; }
+      /* Your avatar: visible descriptions are part of each option, while the native radio remains the control. */
+      #settings .avatars { margin: 18px 0; }
+      #settings .avatars legend { margin-bottom: 6px; }
+      #settings .avatar-choice:not(.with-thumbnail) { width: 100%; box-sizing: border-box; align-items: flex-start; flex: none;
+        padding: 8px; margin: 0 0 6px; border: 1px solid rgb(223 230 255 / 18%); }
+      #settings .avatar-choice:has(input:checked) { border-color: #ffd166; background: rgb(255 209 102 / 10%); }
+      #settings .avatar-choice:has(input:focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
+      #settings .avatar-choice input[type="radio"] { margin-top: 3px; }
+      #settings .avatar-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      #settings .avatar-label { font-weight: 600; color: #eef2ff; }
+      #settings .avatar-description { color: #b9c3e4; font-size: 12px; line-height: 1.25; }
+      #settings .avatar-persistence-hint { margin-top: 8px; }
+      #settings .avatar-xr-hint { font-style: italic; }
+      #settings .avatar-error, #settings .avatar-notice { margin: 6px 0 0; }
       :is(#bookmarks, #settings, #places) button.share-toggle { padding: 3px 10px; border-radius: 999px; font-size: 12px; }
       :is(#bookmarks, #settings, #places) button.share-toggle[aria-pressed="true"] { color: #0d2a17; background: #8ee6a4; font-weight: 600; }
       :is(#bookmarks, #settings, #places) .signin-link { display: inline-block; padding: 7px 12px; font-weight: 600; color: #10163a; background: #ffd166; border-radius: 6px;

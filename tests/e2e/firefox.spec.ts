@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 import { FIXTURES, openApp } from './helpers';
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('vr-browser.splash', 'hidden'));
+  await page.addInitScript(() => { try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ } });
 });
 
 test('a picture with no size of its own is read at its real size, and nothing is blocked', async ({ page }) => {

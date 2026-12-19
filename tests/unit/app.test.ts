@@ -154,14 +154,15 @@ describe('Navigator', () => {
     expect(nav.depth).toBe(0);
   });
 
-  it('keeps separate visits to one page apart', () => {
+  it('returns to the current page as a fresh arrival, not another visit', () => {
     const nav = new Navigator();
     nav.open('https://a.test/', pose(1));
     nav.goToRoom(2);
     nav.open('https://a.test/', pose(2));
+    expect(nav.depth).toBe(1);
     expect(nav.current).toMatchObject({ room: 0 });
     nav.back();
-    expect(nav.current).toMatchObject({ room: 2 });
+    expect(nav.current).toEqual({ kind: 'world' });
   });
 });
 

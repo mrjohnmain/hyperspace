@@ -45,9 +45,10 @@ export interface AppConfig {
   };
   development: {
     /**
-     * Development aids, off by default and not exposed in Settings. When true, the HUD carries
+     * Alpha/review visibility for the two Development aids. On by default so reviewers can use them,
+     * and still a switch a deployment can turn off; not exposed in Settings. When true, the HUD carries
      * two extra buttons: Original shows the page source HyperSpace laid out, read-only, and
-     * Decisions shows why the room looks as it does. They are for development, not normal browsing.
+     * Decisions shows why the room looks as it does. This is a review default, not access control.
      */
     enabled: boolean;
   };
@@ -108,7 +109,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
   },
   rooms: { decorations: 6 },
-  development: { enabled: false },
+  development: { enabled: true },
   world: { trees: 40, treeSeed: 7, wildlife: 12, skyTurnMinutes: 30, environment: 'mountains', layout: 'scattered' },
 };
 

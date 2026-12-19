@@ -5,6 +5,7 @@ import { hudKeyboardModel } from '../../src/app/hudKeyboard';
 import { decisionView, originalPageView, type DecisionView, type DevelopmentBuilding, type OriginalPageView } from '../../src/app/development';
 import type { FormControl, SiteModel } from '../../src/site/model';
 import type { HudKeyboardModel } from '../../src/app/hudKeyboard';
+import { FORM_KEYBOARD_ROWS } from '../../src/layout/formKeyboard';
 
 const control = (overrides: Partial<FormControl> = {}): FormControl => ({ id: 'f', tag: 'input', type: 'text', label: 'Order code', value: '', disabled: false, readOnly: false, required: true, visible: true, ...overrides });
 const modelFor = (value: string, caret?: number, layer: string = 'letters', c = control()) => hudKeyboardModel('Check code', c, { value }, caret, layer)!;
@@ -1058,5 +1059,612 @@ describe('HudOverlay defensive keyboard invariants', () => {
     expect((container.querySelector('.keyboard-value') as HTMLElement).textContent).toBe('');
     expect((container.querySelector('.keyboard-field') as HTMLElement).textContent).toBe('');
     expect((container.querySelector('#hud-keyboard') as HTMLElement).hidden).toBe(true);
+  });
+});
+
+describe('HudOverlay keyboard transparency slider', () => {
+  let container: HTMLElement;
+  beforeEach(() => { document.body.innerHTML = ''; document.head.innerHTML = ''; container = document.createElement('div'); document.body.append(container); });
+  const keyboardPanel = () => container.querySelector('#hud-keyboard') as HTMLElement;
+  const keyboardRange = () => container.querySelector('#hud-keyboard-transparency') as HTMLInputElement;
+  const keyboardOutput = () => container.querySelector('#hud-keyboard-transparency-value') as HTMLOutputElement;
+  const keyboardNote = () => container.querySelector('#hud-keyboard-transparency-note') as HTMLElement;
+  const model = (value = '', caret = 0) => modelFor(value, caret);
+
+  it('sits between the hint and the character grid, named, horizontal, visible and fresh at 25', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    const panel = keyboardPanel();
+    expect([...panel.children].map((child) => child.className)).toEqual([
+      'keyboard-context', 'keyboard-value', 'keyboard-hint', 'keyboard-transparency',
+      ...Array.from({ length: Math.max(...Object.values(FORM_KEYBOARD_ROWS).map((rows) => rows.length)) }, () => 'keyboard-row'), 'keyboard-controls',
+    ]);
+    const range = keyboardRange();
+    expect(range.type).toBe('range');
+    expect(range.min).toBe('0'); expect(range.max).toBe('100'); expect(range.step).toBe('1');
+    expect(range.value).toBe('25'); expect(range.tabIndex).toBe(0);
+    expect(range.getAttribute('aria-orientation')).toBe('horizontal');
+    const label = container.querySelector('label[for="hud-keyboard-transparency"]') as HTMLLabelElement;
+    expect(label.id).toBe('hud-keyboard-transparency-label');
+    expect(label.textContent).toBe('Transparency');
+    expect(label).toBe(container.querySelector('#hud-keyboard-transparency-label'));
+    expect(keyboardNote().textContent).toBe('0 opaque · 100 clear');
+    expect(keyboardOutput().textContent).toBe('25%');
+    expect(keyboardOutput().getAttribute('for')).toBe('hud-keyboard-transparency');
+    expect(range.getAttribute('aria-describedby')).toBe('hud-keyboard-transparency-note hud-keyboard-transparency-value');
+    expect(range.getAttribute('aria-valuetext')).toBe('25% transparent');
+    // 25% of what is behind shows through: 75% of the backing remains.
+    expect(panel.style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.75');
+    expect(panel.getAttribute('aria-describedby')).toBe('hud-keyboard-hint');
+    overlay.dispose();
+  });
+
+  it('keeps keyboard and Development sliders and state independent while both are open', () => {
+    const overlay = new HudOverlay(container, { development: true, onKeyboardKey: vi.fn(), transparency: 80 });
+    overlay.showKeyboard(model('abc', 3));
+    overlay.setKeyboardTransparency(40);
+    overlay.toggleDevelopmentPanel('decisions');
+    // Both surfaces visible at once, each carrying its own value; showing/switching one leaves the other alone.
+    expect(keyboardPanel().hidden).toBe(false);
+    const development = container.querySelector('#development-panel') as HTMLElement;
+    expect(development.hidden).toBe(false);
+    expect(development.style.getPropertyValue('--development-panel-alpha')).toBe('0.2');
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.6');
+    expect(keyboardOutput().textContent).toBe('40%');
+    expect((container.querySelector('#development-transparency-value') as HTMLOutputElement).textContent).toBe('80%');
+    overlay.setTransparency(10);
+    expect(keyboardRange().value).toBe('40');
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.6');
+    overlay.setKeyboardTransparency(90);
+    expect((container.querySelector('#development-transparency') as HTMLInputElement).value).toBe('10');
+    expect(development.style.getPropertyValue('--development-panel-alpha')).toBe('0.9');
+    overlay.toggleDevelopmentPanel('originalPage');
+    expect(keyboardRange().value).toBe('90');
+    overlay.hideDevelopmentPanel();
+    expect(keyboardPanel().hidden).toBe(false);
+    expect(keyboardRange().value).toBe('90');
+    overlay.dispose();
+  });
+
+  it('keeps keyboard state through Development being absent, toggles and resets separately', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    overlay.setKeyboardTransparency(77);
+    expect(overlay.transparency).toBe(25); // Development state untouched even with no panel
+    overlay.resetDevelopmentPanel();
+    expect(overlay.keyboardTransparency).toBe(25); // teardown/fresh boundary resets keyboard too
+    expect(keyboardRange().value).toBe('25');
+    overlay.dispose();
+  });
+
+  it('clamps, rounds and defaults non-finite programmatic values at both ends', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    const cases: [number, number, string][] = [
+      [0, 0, '1'], [100, 100, '0'], [-5, 0, '1'], [105, 100, '0'], [24.4, 24, '0.76'], [24.6, 25, '0.75'], [NaN, 25, '0.75'], [Infinity, 25, '0.75'], [-Infinity, 25, '0.75'],
+    ];
+    for (const [input, expected, alpha] of cases) {
+      overlay.setKeyboardTransparency(input);
+      expect(overlay.keyboardTransparency).toBe(expected);
+      expect(keyboardRange().value).toBe(String(expected));
+      expect(keyboardOutput().value).toBe(`${expected}%`);
+      expect(keyboardOutput().textContent).toBe(`${expected}%`);
+      expect(keyboardRange().getAttribute('aria-valuetext')).toBe(`${expected}% transparent`);
+      expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe(alpha);
+    }
+    overlay.dispose();
+  });
+
+  it('applies a native range input event live, including semirange clamps and text output', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    const range = keyboardRange();
+    range.value = '63';
+    range.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(overlay.keyboardTransparency).toBe(63);
+    expect(keyboardOutput().textContent).toBe('63%');
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.37');
+    range.value = '0';
+    range.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('1');
+    range.value = '100';
+    range.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0');
+    // An unusable input cannot park the panel at NaN; it falls back to the fresh default.
+    const getter = vi.spyOn(range, 'value', 'get').mockReturnValue('not-a-number');
+    range.dispatchEvent(new Event('input', { bubbles: true }));
+    getter.mockRestore();
+    expect(overlay.keyboardTransparency).toBe(25);
+    overlay.dispose();
+  });
+
+  it('preserves choice across repaints and field updates within an editing session, then resets on hide/fresh show', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model('a', 1));
+    overlay.setKeyboardTransparency(64);
+    // Text/caret repaints, layer switches and control updates are the same editing session.
+    overlay.showKeyboard(modelFor('aB', 2, 'shift'));
+    overlay.showKeyboard(modelFor('aB\n', 3, 'symbols', control({ tag: 'textarea', type: 'textarea' })));
+    expect(overlay.keyboardTransparency).toBe(64);
+    expect(keyboardRange().value).toBe('64');
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.36');
+    expect(keyboardPanel().hidden).toBe(false);
+    overlay.hideKeyboard();
+    expect(overlay.keyboardTransparency).toBe(25);
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.75');
+    expect(keyboardOutput().textContent).toBe('25%');
+    expect(keyboardRange().getAttribute('aria-valuetext')).toBe('25% transparent');
+    overlay.showKeyboard(model('fresh', 5));
+    expect(overlay.keyboardTransparency).toBe(25);
+    expect(keyboardRange().value).toBe('25');
+    overlay.dispose();
+  });
+
+  it('resets on teardown/fresh even while hidden, and on cabin reset without disturbing Development', () => {
+    const overlay = new HudOverlay(container, { development: true, onKeyboardKey: vi.fn(), transparency: 60 });
+    overlay.showKeyboard(model());
+    overlay.setKeyboardTransparency(91);
+    overlay.hideKeyboard();
+    overlay.setKeyboardTransparency(72); // hidden/teardown remnant; a fresh show must not reuse it
+    overlay.showKeyboard(model('new', 3));
+    expect(overlay.keyboardTransparency).toBe(25);
+    overlay.setKeyboardTransparency(88);
+    overlay.showKeyboard(model('again', 5)); overlay.setKeyboardTransparency(88);
+    overlay.resetDevelopmentPanel(); // teardown boundary: keyboard surface hides and resets too
+    expect(overlay.keyboardVisible).toBe(false);
+    expect(overlay.keyboardTransparency).toBe(25);
+    expect(keyboardPanel().style.getPropertyValue('--hud-keyboard-alpha')).toBe('0.75');
+    overlay.showKeyboard(model('fresh again', 11)); // next editing session starts default
+    expect(overlay.keyboardTransparency).toBe(25);
+    expect(overlay.transparency).toBe(25); // Development reset behavior is unchanged
+    overlay.dispose();
+  });
+
+  it('label click focuses the range whether the field or the range had focus, without ending editing', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    const range = keyboardRange(); const label = container.querySelector('label[for="hud-keyboard-transparency"]') as HTMLLabelElement;
+    const field = document.createElement('input'); field.id = 'label-field'; document.body.append(field); field.focus();
+    for (const type of ['pointerdown', 'mousedown'] as const) {
+      field.focus();
+      const event = new Event(type, { cancelable: true });
+      label.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(range);
+    }
+    expect(keyboardPanel().hidden).toBe(false);
+    range.focus();
+    const event = new Event('pointerdown', { cancelable: true });
+    label.dispatchEvent(event);
+    expect(document.activeElement).toBe(range);
+    overlay.dispose();
+    field.remove();
+  });
+
+  it('hide while the range owns focus returns focus to nobody, resets, and makes the panel inert', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    const range = keyboardRange();
+    range.focus();
+    expect(document.activeElement).toBe(range);
+    overlay.hideKeyboard();
+    expect(document.activeElement).not.toBe(range);
+    expect(range.value).toBe('25');
+    expect(keyboardPanel().hidden).toBe(true);
+    overlay.dispose();
+  });
+
+  it('exposes layout hooks for responsive scroll, finger targets and centered slider', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(model());
+    const style = (document.getElementById('hyperspace-hud-overlay-style') as HTMLStyleElement).textContent!;
+    // Desktop/intermediate: width never forces overflow and the panel itself scrolls vertically.
+    expect(style).toContain('width: min(700px, calc(100vw - 240px)); min-width: 520px; max-height: calc(100vh - 36px); max-height: calc(100dvh - 36px); overflow-y: auto; overflow-x: hidden');
+    // Narrow portrait: five >=44px columns and a scrollable max-height panel.
+    expect(style).toMatch(/@media \(max-width: 560px\)[\s\S]*minmax\(44px, 1fr\)/);
+    // Short landscape/phone sideways: keep >=44px keys, scroll rather than hiding the hint or sending keys offscreen.
+    const short = style.slice(style.indexOf('@media (max-height: 560px)'));
+    expect(short).toContain('bottom: 6px');
+    expect(short).toContain('max-height: calc(100vh - 12px)');
+    expect(short).toContain('button { min-height: 44px; }');
+    expect(short).not.toContain('keyboard-hint { display: none; }');
+    // Horizontal, centred, focusable and a real touch target.
+    expect(style).toMatch(/#hud-keyboard input\[type="range"\] \{ height: 44px; touch-action: pan-y; \}/);
+    expect(style).toMatch(/:is\(#development-panel \.development-transparency, #hud-keyboard \.keyboard-transparency\) \{[^}]*width: min\(440px, 100%\)/);
+    expect(style).toContain('#hud-keyboard .keyboard-transparency { box-sizing: border-box; margin: 0 auto 8px;');
+    // Contrast floors: field/help/slider labels stay on dark chips even when the backing is clear.
+    expect((style.match(/calc\(0\.68 \+ var\(--hud-keyboard-alpha, 0\.75\) \* 0\.25\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    // Background and border follow the backing alpha; contents are all on their own dark surfaces.
+    expect(style).toContain('background: rgb(3 5 15 / var(--hud-keyboard-alpha, 0.75));');
+    expect(style).toContain('border: 1px solid rgb(220 228 255 / calc(0.16 + var(--hud-keyboard-alpha, 0.75) * 0.30));');
+    expect(style).toContain('text-shadow:'); // field, form, requirement, hint and slider labelling stay readable when clear
+    expect(keyboardRange().parentElement!.className).toBe('keyboard-transparency');
+    overlay.dispose();
+  });
+});
+
+describe('HudOverlay keyboard range focus contract', () => {
+  let container: HTMLElement;
+  let field: HTMLInputElement;
+  let area: HTMLTextAreaElement;
+  beforeEach(() => {
+    document.body.innerHTML = ''; document.head.innerHTML = '';
+    container = document.createElement('div'); document.body.append(container);
+    field = document.createElement('input'); field.id = 'form-entry'; field.value = 'abc'; document.body.append(field);
+    area = document.createElement('textarea'); area.id = 'form-entry-textarea'; area.value = 'abc'; document.body.append(area);
+  });
+  const keyboard = () => container.querySelector('#hud-keyboard') as HTMLElement;
+  const range = () => container.querySelector('#hud-keyboard-transparency') as HTMLInputElement;
+  const key = (name: string) => container.querySelector(`.keyboard-${name}`) as HTMLButtonElement;
+  const caret = () => [field.selectionStart, field.selectionEnd];
+
+  it('moves focus from the hidden field to the range without delivering blur to the app, and preserves the selection', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 2));
+    field.focus(); field.setSelectionRange(1, 2);
+    const blur = vi.fn(); const focusout = vi.fn();
+    field.addEventListener('blur', blur); field.addEventListener('focusout', focusout);
+    range().focus();
+    expect(document.activeElement).toBe(range());
+    expect(blur).not.toHaveBeenCalled(); // App's blur listener would otherwise end editing and hide the keyboard
+    expect(focusout).not.toHaveBeenCalled();
+    expect(keyboard().hidden).toBe(false);
+    expect(caret()).toEqual([1, 2]); // value/caret selection remains until focus returns
+    overlay.dispose();
+  });
+
+  it('keys stay pointer-only, preventDefault, and hand focus back to the real field before editing', () => {
+    const onKey = vi.fn(() => { expect(document.activeElement).toBe(field); });
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: onKey });
+    overlay.showKeyboard(modelFor('abc', 2));
+    field.focus(); field.setSelectionRange(1, 2); range().focus();
+    expect(document.activeElement).toBe(range());
+    const backspace = key('backspace');
+    backspace.dataset.action = 'Backspace';
+    const pointer = new Event('pointerdown', { cancelable: true });
+    backspace.dispatchEvent(pointer);
+    expect(pointer.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(field);
+    expect(caret()).toEqual([1, 2]); // App will read the live selection and restore it after editing
+    backspace.click();
+    expect(onKey).toHaveBeenCalledExactlyOnceWith('Backspace');
+    expect(document.activeElement).toBe(field);
+    // A direct click (no pointer) also returns focus, rather than leaving physical typing on the range.
+    range().focus();
+    expect(document.activeElement).toBe(range());
+    backspace.click();
+    expect(onKey).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(field);
+    overlay.dispose();
+  });
+
+  it('key activation uses the live key after a layer repaint and does not change keyboard transparency', () => {
+    const onKey = vi.fn();
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: onKey });
+    overlay.showKeyboard(modelFor('a', 1));
+    overlay.setKeyboardTransparency(70);
+    overlay.showKeyboard(modelFor('a', 1, 'shift'));
+    field.focus(); range().focus();
+    const shifted = container.querySelector('.keyboard-character[data-action="A"]') as HTMLButtonElement;
+    shifted.click();
+    expect(onKey).toHaveBeenCalledExactlyOnceWith('A');
+    expect(overlay.keyboardTransparency).toBe(70);
+    expect(keyboard().hidden).toBe(false);
+    overlay.dispose();
+  });
+
+  it('arrow/home/end page keys stay native on the range and never reach the app or walker', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 3));
+    field.focus(); range().focus();
+    const walker = vi.fn(); const appField = vi.fn();
+    document.addEventListener('keydown', walker);
+    field.addEventListener('keydown', appField);
+    for (const keyName of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']) {
+      const event = new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true });
+      range().dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false); // browser default may move the range
+      expect(document.activeElement).toBe(range()); // focus stays for the next native key
+    }
+    expect(walker).not.toHaveBeenCalled(); // overlay root stopped them before the app's walker
+    expect(appField).not.toHaveBeenCalled();
+    document.removeEventListener('keydown', walker);
+    overlay.dispose();
+  });
+
+  it('typing keys hand focus back before default, keeping caret and value for ordinary input', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 2));
+    field.focus(); field.setSelectionRange(1, 2); range().focus();
+    const appKeydown = vi.fn(); field.addEventListener('keydown', appKeydown);
+    for (const keyName of ['x', 'Backspace', 'Delete', ' ', 'Dead', 'Process']) {
+      range().focus(); field.setSelectionRange(1, 2);
+      const event = new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true });
+      range().dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false); // browser still performs text editing on the now-focused field
+      expect(document.activeElement).toBe(field);
+      expect(caret()).toEqual([1, 2]);
+    }
+    expect(appKeydown).not.toHaveBeenCalled(); // keydown target remains the range; default editing lands on the field
+    overlay.dispose();
+  });
+
+  it('Shift/Ctrl/Alt/Meta keydowns do not yank focus away from the range before the arrow', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 3));
+    field.focus(); range().focus();
+    for (const keyName of ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock']) {
+      range().dispatchEvent(new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(range());
+    }
+    overlay.dispose();
+  });
+
+  it('single-line Enter is delivered to the real field keydown exactly once, as the app expects', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); field.setSelectionRange(1, 1); range().focus();
+    const app = vi.fn((event: KeyboardEvent) => { event.preventDefault(); event.stopPropagation(); field.blur(); overlay.hideKeyboard(); }); // as App.formEntryKeydown does
+    field.addEventListener('keydown', app);
+    const docWalker = vi.fn(); document.addEventListener('keydown', docWalker);
+    const original = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, shiftKey: true });
+    range().dispatchEvent(original);
+    expect(original.defaultPrevented).toBe(true); // no double submit/default on the range
+    expect(app).toHaveBeenCalledTimes(1);
+    expect(app.mock.calls[0]![0]).toBeInstanceOf(KeyboardEvent);
+    expect((app.mock.calls[0]![0] as KeyboardEvent).key).toBe('Enter');
+    expect((app.mock.calls[0]![0] as KeyboardEvent).shiftKey).toBe(true);
+    expect(docWalker).not.toHaveBeenCalled(); // the synthetic field event is stopped by the field listener itself
+    expect(keyboard().hidden).toBe(true); // Enter can end editing once, through the real app path
+    document.removeEventListener('keydown', docWalker);
+    overlay.dispose();
+  });
+
+  it('textarea Enter is not stolen: focus returns and the browser can insert its newline', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 3, 'letters', control({ tag: 'textarea', type: 'textarea' })));
+    area.focus(); area.setSelectionRange(3, 3);
+    // Focus blur from area to range is captured just like the input field.
+    range().focus();
+    expect(document.activeElement).toBe(range());
+    const app = vi.fn(); area.addEventListener('keydown', app);
+    const original = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    range().dispatchEvent(original);
+    expect(app).not.toHaveBeenCalled(); // the app returns early for textarea; default newline stays with the browser
+    expect(original.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(area);
+    overlay.dispose();
+  });
+
+  it('Escape is delivered once to the real field keydown, even from a textarea', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 3, 'letters', control({ tag: 'textarea', type: 'textarea' })));
+    area.focus(); range().focus();
+    const app = vi.fn((event: KeyboardEvent) => { event.preventDefault(); area.blur(); overlay.hideKeyboard(); });
+    area.addEventListener('keydown', app);
+    const original = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    range().dispatchEvent(original);
+    expect(app).toHaveBeenCalledTimes(1);
+    expect(original.defaultPrevented).toBe(true);
+    expect(keyboard().hidden).toBe(true);
+    overlay.dispose();
+  });
+
+  it('composition/IME keys are left alone rather than half-delivered to a blurred field', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 3));
+    field.focus(); range().focus();
+    const event = new KeyboardEvent('keydown', { key: 'Process', bubbles: true, cancelable: true, isComposing: true });
+    range().dispatchEvent(event);
+    expect(document.activeElement).toBe(range());
+    expect(event.defaultPrevented).toBe(false);
+    overlay.dispose();
+  });
+
+  it('Tab lets focus leave naturally, then delivers the withheld field blur once to end editing', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 2));
+    field.focus(); range().focus();
+    const walker = vi.fn(); document.addEventListener('keydown', walker); // app walker stays stopped by overlay root
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    range().dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(range()); // browser performs the Tab move; jsdom does not
+    // Simulate the browser's subsequent focus change to a control outside the editing surface.
+    const outside = document.createElement('button'); document.body.append(outside);
+    const blur = vi.fn(() => overlay.hideKeyboard()); field.addEventListener('blur', blur);
+    outside.focus(); // real jsdom focus transition if supported; otherwise dispatch below
+    if (document.activeElement === range()) {
+      range().dispatchEvent(new FocusEvent('blur', { relatedTarget: outside }));
+      range().dispatchEvent(new FocusEvent('focusout', { relatedTarget: outside, bubbles: true }));
+    }
+    expect(blur).toHaveBeenCalledTimes(1); // not twice for blur+focusout
+    expect(keyboard().hidden).toBe(true);
+    expect(walker).not.toHaveBeenCalled();
+    document.removeEventListener('keydown', walker);
+    overlay.dispose();
+  });
+
+  it('focus returning from range to the real field is not an edit and never blurs/commits it', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 2));
+    field.focus(); range().focus();
+    const blur = vi.fn(); field.addEventListener('blur', blur);
+    field.focus();
+    expect(document.activeElement).toBe(field);
+    expect(blur).not.toHaveBeenCalled();
+    expect(keyboard().hidden).toBe(false);
+    // Normal direct focus change field → somewhere outside still reaches the app untouched.
+    const outside = document.createElement('button'); document.body.append(outside);
+    outside.focus();
+    expect(blur).toHaveBeenCalledTimes(1);
+    overlay.dispose();
+  });
+
+  it('picks the textarea over the input when that is the live editing field', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 2, 'letters', control({ tag: 'textarea', type: 'textarea' })));
+    area.focus(); range().focus();
+    const inputKey = vi.fn(); const areaKey = vi.fn();
+    field.addEventListener('keydown', inputKey); area.addEventListener('keydown', areaKey);
+    range().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(areaKey).toHaveBeenCalledTimes(1);
+    expect(inputKey).not.toHaveBeenCalled();
+    overlay.dispose();
+  });
+
+  it('does not invent focus for headset/painted editing with no real field focused', () => {
+    const onKey = vi.fn();
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: onKey });
+    overlay.showKeyboard(modelFor('abc', 1));
+    // Hidden fields exist in the document, but headset editing never focuses either of them.
+    expect(document.activeElement).toBe(document.body);
+    const rangeEl = range(); rangeEl.focus(); expect(document.activeElement).toBe(rangeEl);
+    rangeEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(rangeEl); // no field to type into; native range keeps handling keys that apply
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    rangeEl.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false); // no hidden App field path in a headset
+    field.value = 'untouched';
+    key('backspace').click();
+    expect(document.activeElement).toBe(rangeEl); // key must not steal a system field into headset editing
+    expect(onKey).toHaveBeenCalledExactlyOnceWith('Backspace');
+    expect(field.value).toBe('untouched');
+    overlay.dispose();
+  });
+
+  it('stale/disconnected saved fields are not refocused or delivered a blur', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); range().focus(); field.remove();
+    const blur = vi.fn(); field.addEventListener('blur', blur);
+    const backspace = key('backspace'); backspace.dataset.action = 'Backspace';
+    backspace.click(); // no live field to return to, but key still acts through the controller/app seam
+    range().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    range().dispatchEvent(new FocusEvent('blur', { relatedTarget: document.body }));
+    expect(blur).not.toHaveBeenCalled();
+    overlay.dispose();
+  });
+
+  it('focus leaving the range delivers exactly one blur even if both blur and focusout reach capture', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); range().focus();
+    const blur = vi.fn(); field.addEventListener('blur', blur); // no hide; session stays visible for the duplicate check
+    const outside = document.createElement('button'); document.body.append(outside);
+    range().dispatchEvent(new FocusEvent('blur', { relatedTarget: outside }));
+    range().dispatchEvent(new FocusEvent('focusout', { relatedTarget: outside, bubbles: true }));
+    expect(blur).toHaveBeenCalledTimes(1);
+    overlay.dispose();
+  });
+
+  it('focusout-only environments end editing rather than stranding it', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); range().focus();
+    const blur = vi.fn(); field.addEventListener('blur', blur);
+    range().dispatchEvent(new FocusEvent('focusout', { relatedTarget: document.body, bubbles: true }));
+    expect(blur).toHaveBeenCalledTimes(1);
+    overlay.dispose();
+  });
+
+  it('focus moving from field to Development range is not kept, so Development behaves as before', () => {
+    const overlay = new HudOverlay(container, { development: true, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    const dev = container.querySelector('#development-transparency') as HTMLInputElement;
+    field.focus();
+    const blur = vi.fn(() => overlay.hideKeyboard()); field.addEventListener('blur', blur);
+    // jsdom focus transition field → Development range must reach the field listener.
+    field.dispatchEvent(new FocusEvent('blur', { relatedTarget: dev }));
+    field.dispatchEvent(new FocusEvent('focusout', { relatedTarget: dev, bubbles: true }));
+    // A real focus() transition is the stronger pinned behavior; accept either delivery count from DOM implementations.
+    expect(blur.mock.calls.length).toBeGreaterThanOrEqual(1);
+    overlay.dispose();
+  });
+
+  it('slider keydown is inert when the keyboard session is over or its elements are gone', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); range().focus(); overlay.hideKeyboard();
+    // Panel hidden and session ended: a stray range keydown must not refocus the field behind its back.
+    const stray = range();
+    field.focus(); // field may still be used by the next, unrelated edit; overlay is not listening
+    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    stray.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(field);
+    // Defensive no-keyboard state: public transparency still records state, but no paint/key routing happens.
+    Reflect.deleteProperty(overlay, 'keyboard');
+    expect(() => overlay.setKeyboardTransparency(88)).not.toThrow();
+    expect(overlay.keyboardTransparency).toBe(88);
+    expect(() => stray.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }))).not.toThrow();
+    expect(() => overlay.hideKeyboard()).not.toThrow();
+    overlay.dispose();
+  });
+
+  it('does not route typing to a live-session field that is no longer connected', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus();
+    // A field can be disconnected by a browser/app edge while it remains the document activeElement in jsdom.
+    Object.defineProperty(field, 'isConnected', { configurable: true, get: () => false });
+    const event = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true });
+    range().dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    overlay.dispose();
+  });
+
+  it('uses the live focused field directly when no range has taken focus this session', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus();
+    // Dispatching at the range while the field is still the document active element: the field is the live target.
+    const event = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true });
+    range().dispatchEvent(event);
+    expect(document.activeElement).toBe(field); // already there, not blurred/refocused into a selection change
+    expect((overlay as unknown as { editingFocus: HTMLElement | null }).editingFocus).toBe(null);
+    overlay.dispose();
+  });
+
+  it('falls back to a no-options focus call when an implementation rejects preventScroll', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); range().focus();
+    const focus = vi.fn((options?: FocusOptions) => { if (options) throw new Error('unsupported'); HTMLElement.prototype.focus.call(field); });
+    Object.defineProperty(field, 'focus', { configurable: true, value: focus });
+    const event = new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true });
+    range().dispatchEvent(event);
+    expect(focus).toHaveBeenCalledTimes(2);
+    expect(focus.mock.calls[0]![0]).toEqual({ preventScroll: true });
+    expect(focus.mock.calls[1]!.length).toBe(0);
+    overlay.dispose();
+  });
+
+  it('focus capture is inert when keyboard is hidden, disposed, or absent; dispose removes the document listeners', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    // Never shown: no session, no interception.
+    field.focus(); range().focus();
+    const blur = vi.fn(); field.addEventListener('blur', blur);
+    field.dispatchEvent(new FocusEvent('blur', { relatedTarget: range() }));
+    expect(blur).toHaveBeenCalledTimes(1);
+    overlay.dispose();
+    field.dispatchEvent(new FocusEvent('blur', { relatedTarget: range() }));
+    expect(blur).toHaveBeenCalledTimes(2); // listener reached the field twice, overlay did not swallow either
+  });
+
+  it('mousedown paths also return focus, and focus-visible styling is provided by the stylesheet', () => {
+    const overlay = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    overlay.showKeyboard(modelFor('abc', 1));
+    field.focus(); range().focus();
+    const backspace = key('backspace'); backspace.dataset.action = 'Backspace';
+    const mouse = new Event('mousedown', { cancelable: true });
+    backspace.dispatchEvent(mouse);
+    expect(mouse.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(field);
+    overlay.dispose();
+    container.innerHTML = '';
+    const overlay2 = new HudOverlay(container, { development: false, onKeyboardKey: vi.fn() });
+    expect((document.getElementById('hyperspace-hud-overlay-style') as HTMLStyleElement).textContent).toContain('#hud-keyboard input[type="range"]:focus-visible');
+    overlay2.dispose();
   });
 });

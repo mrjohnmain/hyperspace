@@ -46,7 +46,7 @@ const PRODUCT_LINKS = [
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
-  await page.addInitScript(() => localStorage.setItem('vr-browser.splash', 'hidden'));
+  await page.addInitScript(() => { try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ } });
 });
 test.setTimeout(180_000);
 
@@ -209,7 +209,7 @@ test('Board hatch activation uses the real ray and opens that overflow link', as
 
 test('Search flow: hidden system field typing, one HUD key edit, HUD Enter into one results cabin', async ({ page }, testInfo) => {
   const errors = watchForErrors(page);
-  await openApp(page, [{ title: 'Fieldfare Market', url: INTEL }], { awaitPreviews: false });
+  await openApp(page, [{ title: 'Fieldfare Market', url: INTEL }], { awaitPreviews: false, development: false });
   await openHut(page, 0);
   const before = await state(page);
   expect(before.development.enabled).toBe(false);

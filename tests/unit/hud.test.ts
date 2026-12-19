@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, parseConfig, setConfig } from '../../src/config';
 import { cardinal, headingFromDirection, HUD_BUTTONS, hudLayout, layoutCrumbs, MIN_BUTTON_PX, MAX_SPEED, MIN_SPEED, sliderPosition, speedAt, viewExtents } from '../../src/app/hud';
 import { readMotion } from '../../src/app/motion';
@@ -169,12 +169,21 @@ describe('hudLayout sizing', () => {
     expect((compass.radius * 2) / (0.7 * 2)).toBeLessThan(0.25);
   });
   it('can be enlarged for a headset', () => {
+    // With the Alpha default Development rows the enlarged column gives way to fit; with them off it is exactly 1.5.
+    setConfig(parseConfig({ development: { enabled: false } }).config);
     expect(hudLayout(0.62, 0.46, 1.5).compass.radius).toBeCloseTo(hudLayout(0.62, 0.46).compass.radius * 1.5);
+    setConfig(parseConfig({ development: { enabled: true } }).config);
+    const fitted = hudLayout(0.62, 0.46, 1.5);
+    const normal = hudLayout(0.62, 0.46);
+    expect(fitted.compass.radius).toBeGreaterThan(normal.compass.radius);
   });
-  it('fits a headset view when enlarged', () => {
-    const { buttons, compass } = hudLayout(0.62, 0.46, 1.5);
+  it.each([true, false])('fits a headset view when enlarged with development=%s', (development) => {
+    setConfig(parseConfig({ development: { enabled: development } }).config);
+    const { buttons, compass, slider, development: dev } = hudLayout(0.62, 0.46, 1.5);
     expect(compass.x + compass.radius).toBeLessThanOrEqual(0.62);
     for (const place of Object.values(buttons)) expect(place.y - place.size / 2).toBeGreaterThanOrEqual(-0.46);
+    for (const place of Object.values(dev ?? {})) expect(place.y - place.size / 2).toBeGreaterThanOrEqual(-0.46);
+    expect(slider.y - slider.height / 2).toBeGreaterThanOrEqual(-0.46);
   });
   it('shrinks the status text only in narrow windows', () => {
     expect(hudLayout(1.24, 0.7).statusScale).toBe(1);
@@ -306,6 +315,7 @@ describe('layoutCrumbs', () => {
 });
 
 describe('hudLayout with buttons left out', () => {
+  beforeEach(() => setConfig(DEFAULT_CONFIG));
   afterEach(() => setConfig(DEFAULT_CONFIG));
 
   it('moves the slider up into the room the bottom row leaves', () => {

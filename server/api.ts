@@ -23,6 +23,7 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseBookmarks } from '../src/app/bookmarks';
+import { isAvatarStateValue, MAX_AVATAR_STATE_LENGTH } from '../src/scene/avatars/catalog';
 import { createAuth, emailAllowed, signInPath, type Auth, type AuthOptions } from './auth';
 import { FeedError, FeedReader, type FeedReaderOptions, type ParsedFeed } from './feeds';
 import { clientAddress, isSameOrigin, readJson, redirect, sendJson, type RequestContext } from './http';
@@ -103,7 +104,7 @@ const MAX_BOOKMARKS_BYTES = 256 * 1024;
 /** Bodies of the small requests: settings, a feed, an invitation. */
 const MAX_SMALL_BYTES = 4 * 1024;
 /** The most each piece of kept state may take, as JSON: where you were is the biggest by far. */
-const MAX_STATE_VALUE_BYTES: Record<StateName, number> = { session: 64 * 1024, ignore: 16 * 1024, speed: 16 * 1024, splash: 16 * 1024, help: 1024 };
+const MAX_STATE_VALUE_BYTES: Record<StateName, number> = { session: 64 * 1024, ignore: 16 * 1024, speed: 16 * 1024, splash: 16 * 1024, help: 1024, avatar: MAX_AVATAR_STATE_LENGTH };
 /** A save of the state: every piece at its largest, and room for the names. */
 const MAX_STATE_BYTES = Object.values(MAX_STATE_VALUE_BYTES).reduce((sum, n) => sum + n, 0) + 4 * 1024;
 /** Saves of the list, settings, state or feeds, per person per minute: editing is a handful, a script would be many. */
@@ -300,7 +301,12 @@ export function createApi(options: ApiOptions = {}): Api {
       if (!isStateName(name)) return sendJson(res, 400, { error: `Unknown state "${name.slice(0, 40)}"; expected ${STATE_NAMES.join(', ')}` });
       if (value === undefined) continue;
       const limit = MAX_STATE_VALUE_BYTES[name];
-      if (value !== null && Buffer.byteLength(JSON.stringify(value)) > limit) return sendJson(res, 413, { error: `${name} should be at most ${limit / 1024} KB` });
+      if (value !== null && Buffer.byteLength(JSON.stringify(value)) > limit) {
+        const allowance = name === 'avatar' ? `${limit} bytes` : `${limit / 1024} KB`;
+        return sendJson(res, 413, { error: `${name} should be at most ${allowance}` });
+      }
+      // Avatar is a closed catalog, not arbitrary JSON. Unknown strings, trimmed/case-changed ids, numbers and objects are refused rather than stored and later ignored.
+      if (name === 'avatar' && value !== null && !isAvatarStateValue(value)) return sendJson(res, 400, { error: `avatar should be null or one of the catalog avatars` });
       changes[name] = value;
     }
     await store.setState(user.id, changes);

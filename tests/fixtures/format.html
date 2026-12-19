@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Added to Fixture Cart</title>
+<style>
+  body { background: #fff; margin: 0; font-family: Arial, Helvetica, sans-serif; }
+  .added-black-row { background: #000; color: #fff; padding: 24px 0; }
+  .container { width: 1170px; margin: 0 auto; }
+  .row { display: flex; }
+  .col { width: 585px; padding: 0 20px; box-sizing: border-box; }
+  .white-right { border-right: 1px solid #fff; }
+  h1 { font-size: 30px; line-height: 32px; font-weight: 300; margin: 0; color: #fff; }
+  p { margin: 16px 0; font-size: 16px; line-height: 22px; }
+  .added-product-title-white, .added-product-qty-white, .added-product-price-white, .added-black-cart { color: #fff; }
+  .added-checkout-or-return { display: flex; flex-direction: row-reverse; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+  .added-checkout-or-return > a { width: 50%; }
+  .blue-button { box-sizing: border-box; display: inline-block; height: 30px; line-height: 30px; padding-left: 15px; padding-right: 15px; border: 0; border-radius: 4px; background: #0062c7; color: #fff !important; font-size: 14px; font-weight: 500; text-align: center; text-decoration: none !important; }
+  .lighter { font-weight: 100; }
+  .bold { font-weight: 500; }
+  hr { border: 0; border-top: 1px solid #0062c7; }
+  .added-black-cart { display: flex; justify-content: space-between; }
+  .add { background: #fff; color: #000; padding: 12px; margin: 12px 0; }
+</style>
+</head>
+<body>
+<div class="added-black-row" role="region" aria-labelledby="addedHeader"><div class="container"><div class="row">
+  <div class="col white-right">
+    <h1 id="addedHeader">Item added to your cart</h1>
+    <p class="added-product-title-white">Fixture prototyping board</p>
+    <p class="added-product-qty-white">Product ID: 5200</p>
+    <p class="added-product-price-white">Price: $1.95</p>
+    <p class="added-product-qty-white">Qty: 1</p>
+  </div>
+  <div class="col">
+    <div class="added-checkout-or-return"><a class="blue-button" href="/format-cart.html">View Your Cart <i class="fa fa-chevron-right" aria-hidden="true"></i></a><span class="lighter">or</span><span class="bold"><a href="#" onclick="return false" style="color:#fff;text-decoration:underline">Return to Shopping</a></span></div>
+    <hr>
+    <div class="added-black-cart"><span>Items in Your Cart:</span> <span class="bold">1</span></div>
+    <div class="added-black-cart"><span>Subtotal:</span> <span class="bold">$1.95</span></div>
+  </div>
+</div></div></div>
+<main>
+  <h2>Customers also bought</h2>
+  <form class="add" method="post" action="/format-add-a"><input type="hidden" name="pid" value="a"><label for="qty-a">Qty</label><input id="qty-a" name="qty" type="number" value="1"><button type="submit">Add Board A to Cart</button></form>
+  <form class="add" method="post" action="/format-add-b"><input type="hidden" name="pid" value="b"><label for="qty-b">Qty</label><input id="qty-b" name="qty" type="number" value="1"><button type="submit">Add Board B to Cart</button></form>
+  <form method="get" action="/format-search" role="search" aria-label="Search fixture"><label for="q">Search</label><input id="q" type="search" name="q"><button type="submit">Search</button></form>
+</main>
+</body>
+</html>

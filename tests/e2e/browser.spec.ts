@@ -24,7 +24,7 @@ function watchForErrors(page: Page): string[] {
 // The welcome would stand in front of every test. Its own tests ask for it with ?splash.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
-    if (!new URLSearchParams(location.search).has('splash')) localStorage.setItem('vr-browser.splash', 'hidden');
+    try { if (!new URLSearchParams(location.search).has('splash')) localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ }
   });
 });
 
@@ -409,7 +409,8 @@ test.describe('following links', () => {
     await aimAtPoster(page, poster, spot.x + spot.width / 2, spot.y + spot.height / 2);
     await expect.poll(async () => (await state(page)).hovered).toContain('boot guide');
     await activateAndSettle(page);
-    expect((await state(page)).location).toMatchObject({ url: `${FIXTURES}/alpha/gear.html#boots` });
+    // The trail identifies pages, not in-page anchors: a fragment is removed for entry identity.
+    expect((await state(page)).location).toMatchObject({ url: `${FIXTURES}/alpha/gear.html` });
   });
 
   test('aiming at plain poster text does nothing', async ({ page }) => {
@@ -1941,7 +1942,7 @@ test.describe('the speed slider', () => {
   });
 
   test('ignores nonsense left in storage', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('vr-browser.speed', '9999'));
+    await page.addInitScript(() => { try { localStorage.setItem('vr-browser.speed', '9999'); } catch { /* sandboxed source frames have no storage */ } });
     await openApp(page, [{ url: ALPHA }]);
     expect((await state(page)).speed).toBe(4);
   });
@@ -2217,10 +2218,12 @@ test.describe('coming back after a reload', () => {
 
   test('a page that has gone away leaves you outside', async ({ page }) => {
     await page.addInitScript((url) => {
-      if (!sessionStorage.getItem('seeded')) {
-        sessionStorage.setItem('seeded', '1');
-        localStorage.setItem('vr-browser.session', JSON.stringify({ history: [{ location: { kind: 'world' } }, { location: { kind: 'site', url, room: 0 } }], pose: { x: 0, z: 0, yaw: 0 }, pitch: 0, searchText: '' }));
-      }
+      try {
+        if (!sessionStorage.getItem('seeded')) {
+          sessionStorage.setItem('seeded', '1');
+          localStorage.setItem('vr-browser.session', JSON.stringify({ history: [{ location: { kind: 'world' } }, { location: { kind: 'site', url, room: 0 } }], pose: { x: 0, z: 0, yaw: 0 }, pitch: 0, searchText: '' }));
+        }
+      } catch { /* sandboxed source frames have no storage */ }
     }, `${FIXTURES}/hang-not-here.bin`);
     await page.route('**/api/fetch?url=*hang-not-here*', (route) => route.fulfill({ status: 502, headers: { 'X-Proxy-Error': '1' }, body: 'gone' }));
     await openApp(page, [{ url: ALPHA }]);
@@ -2269,7 +2272,7 @@ test.describe('coming back after a reload', () => {
   });
 
   test('nonsense in storage is ignored', async ({ page }) => {
-    await page.addInitScript(() => localStorage.setItem('vr-browser.session', '{"history":"no"}'));
+    await page.addInitScript(() => { try { localStorage.setItem('vr-browser.session', '{"history":"no"}'); } catch { /* sandboxed source frames have no storage */ } });
     await openApp(page, [{ url: ALPHA }]);
     expect((await state(page)).location).toEqual({ kind: 'world' });
   });
@@ -2344,11 +2347,13 @@ test.describe('error pages', () => {
 
   test('a mistaken entry left in the cache by an older version is ignored', async ({ page }) => {
     await page.addInitScript((url) => {
-      if (localStorage.getItem('vr-browser.page-info')) return;
-      localStorage.setItem('vr-browser.page-info', JSON.stringify({
-        entries: { [url]: { at: Date.now(), title: '504 Gateway Timeout', look: { background: '#000000', color: '#ffffff', font: 'serif', fontWeight: 400, accent: '#000000', pageBackground: '#000000' } } },
-        logos: {},
-      }));
+      try {
+        if (localStorage.getItem('vr-browser.page-info')) return;
+        localStorage.setItem('vr-browser.page-info', JSON.stringify({
+          entries: { [url]: { at: Date.now(), title: '504 Gateway Timeout', look: { background: '#000000', color: '#ffffff', font: 'serif', fontWeight: 400, accent: '#000000', pageBackground: '#000000' } } },
+          logos: {},
+        }));
+      } catch { /* sandboxed source frames have no storage */ }
     }, ALPHA);
     await openApp(page, [{ url: ALPHA }]);
     expect((await state(page)).huts[0].title).toBe('Alpha Outfitters');
@@ -2842,7 +2847,7 @@ test.describe('accounts', () => {
   });
 
   test('brings along what this browser had added itself, after the starting list', async ({ page }) => {
-    await page.addInitScript((url) => localStorage.setItem('vr-browser.bookmark-list', JSON.stringify([{ url, title: 'Mine' }])), ALPHA);
+    await page.addInitScript((url) => { try { localStorage.setItem('vr-browser.bookmark-list', JSON.stringify([{ url, title: 'Mine' }])); } catch { /* sandboxed source frames have no storage */ } }, ALPHA);
     const { puts } = await withAccount(page, { name: 'Ada', email: 'ada@x.test' }, null);
     await openApp(page, [], { awaitPreviews: false });
     await expect.poll(() => puts.length).toBe(1);
@@ -2851,7 +2856,7 @@ test.describe('accounts', () => {
 
   test('puts you back where you were from the account, not the browser, and saves where you go to it', async ({ page }) => {
     // Another browser, as far as this one knows: nothing of its own kept.
-    await page.addInitScript(() => localStorage.clear());
+    await page.addInitScript(() => { try { localStorage.clear(); } catch { /* sandboxed source frames have no storage */ } });
     const session = { history: [{ location: { kind: 'world' } }], pose: { x: 6, z: 5, yaw: 1 }, pitch: 0, searchText: 'from the account' };
     const { kept } = await withAccount(page, { name: 'Ada', email: 'ada@x.test' }, [], { session, splash: 'hidden' });
     await openApp(page, []);
@@ -3101,7 +3106,7 @@ test.describe('other villages', () => {
   });
 
   test("a feed's cabins wear its site's logo, each with its own title", async ({ page }) => {
-    await page.addInitScript((url) => localStorage.setItem('vr-browser.feeds', JSON.stringify([{ url, title: 'Alpha news' }])), FEED);
+    await page.addInitScript((url) => { try { localStorage.setItem('vr-browser.feeds', JSON.stringify([{ url, title: 'Alpha news' }])); } catch { /* sandboxed source frames have no storage */ } }, FEED);
     await openApp(page, [{ url: BETA }]);
     await expect.poll(async () => (await state(page)).places.length, { timeout: 30_000 }).toBe(2);
     // Every door shows the app's own logo until it has something better, so wait for that.
@@ -3113,7 +3118,7 @@ test.describe('other villages', () => {
   });
 
   test("a feed is a village of its own, signposted from yours, and the fingerpost or Places takes you there", async ({ page }) => {
-    await page.addInitScript((url) => localStorage.setItem('vr-browser.feeds', JSON.stringify([{ url, title: 'Alpha news' }])), FEED);
+    await page.addInitScript((url) => { try { localStorage.setItem('vr-browser.feeds', JSON.stringify([{ url, title: 'Alpha news' }])); } catch { /* sandboxed source frames have no storage */ } }, FEED);
     await openApp(page, [{ url: ALPHA }]);
     await expect.poll(async () => (await state(page)).places.length, { timeout: 30_000 }).toBe(2);
     const { places, signs, huts } = await state(page);

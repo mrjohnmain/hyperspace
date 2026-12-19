@@ -59,7 +59,7 @@
     "decorations": 6
   },
   "development": {
-    "enabled": false
+    "enabled": true
   },
   "world": {
     "trees": 40,

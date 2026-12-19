@@ -9,7 +9,7 @@ const PRODUCT = `${FIXTURES}/shop/product/pico`;
 const VALIDATE = `${FIXTURES}/shop/validate`;
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('vr-browser.splash', 'hidden'));
+  await page.addInitScript(() => { try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ } });
 });
 
 function watchForErrors(page: Page): string[] {
@@ -28,7 +28,7 @@ const alpha = async (page: Page) => page.locator('#development-panel').evaluate(
 
 test('config off: no development HUD buttons, no panels, but the form keyboard still appears', async ({ page }) => {
   const errors = watchForErrors(page);
-  await openApp(page, [{ title: 'Validate', url: VALIDATE }], { awaitPreviews: false }); // public config has development.enabled false
+  await openApp(page, [{ title: 'Validate', url: VALIDATE }], { awaitPreviews: false, development: false });
   const before = await state(page);
   expect(before.development.enabled).toBe(false);
   expect(before.hud.originalPage).toBeUndefined();
@@ -218,6 +218,25 @@ test('development panels reset/hide when leaving the building and when rebuilt',
   expect(await alpha(page)).toBe('0.75');
   expect((await state(page)).development.panel).toBe('decisions');
   expect(errors).toEqual([]);
+});
+
+test('the shipped config exposes Development without a routed override', async ({ page }) => {
+  // Deliberately no development option: this reads public/config.json exactly as deployed.
+  await openApp(page, [{ title: 'Validate', url: VALIDATE }], { awaitPreviews: false });
+  const stateAtCabin = await state(page);
+  expect(stateAtCabin.development.enabled).toBe(true);
+  expect(stateAtCabin.hud.originalPage).toBe(true);
+  expect(stateAtCabin.hud.decisions).toBe(true);
+  expect(stateAtCabin.hudShown.originalPage).toBe(true);
+  expect(stateAtCabin.hudShown.decisions).toBe(true);
+  for (const id of ['originalPage', 'decisions']) {
+    const point = await hudPoint(page, id);
+    expect(Number.isFinite(point.x) && Number.isFinite(point.y)).toBe(true);
+  }
+  await openHut(page, 0);
+  await clickHud(page, 'decisions'); // real HUD ray toggles the live panel, not just config/state
+  await expect(page.locator('#development-panel')).toBeVisible();
+  await expect(page.locator('#development-title')).toHaveText('Rendering decisions');
 });
 
 test('reloading the app leaves neither development panel nor keyboard visible, and starts at default transparency', async ({ page }) => {

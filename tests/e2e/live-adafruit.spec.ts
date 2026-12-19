@@ -20,7 +20,7 @@ test.setTimeout(240_000);
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
-  await page.addInitScript(() => localStorage.setItem('vr-browser.splash', 'hidden'));
+  await page.addInitScript(() => { try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* sandboxed source frames have no storage */ } });
 });
 
 const forms = async (page: Page): Promise<any[]> => (await state(page)).forms ?? [];

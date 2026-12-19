@@ -1,6 +1,8 @@
 /** The Friends, Feeds and Landscape sections of the Settings panel, built so they can be mounted in any panel. */
 import type { Bookmark } from './bookmarks';
 import { DEFAULT_TREE_DENSITY, isTreeDensity, SocialError, TREE_DENSITY_LABELS, type ShareMode, type SocialChange, type SocialState } from './social';
+import { buildAvatarSettingsFieldset, type AvatarSettingsChangeResult, type AvatarSettingsFieldset } from './avatarSettings';
+import type { AvatarId } from '../scene/avatars/catalog';
 
 export interface EnvironmentChoice {
   name: string;
@@ -40,6 +42,15 @@ export interface SocialPanelOptions {
   /** Whether the line of keyboard help along the bottom of the view is shown, and showing or hiding it. */
   showHelp?(): boolean;
   onShowHelp?(shown: boolean): void;
+  /**
+   * The avatar actually in use, or null for first person. With onAvatar, the Landscape tab has a “Your avatar” fieldset.
+   * Choices are incurred synchronously when a radio changes; the app builds the avatar, saves it and reports where it was kept.
+   */
+  currentAvatar?(): AvatarId | null;
+  /** A startup avatar build failure to show in the fieldset until the next selection; normally pairs with currentAvatar() === null. */
+  avatarStartupError?(): string | null;
+  /** Applies a choice immediately and returns the effective selection, storage outcome, and any panel detail. */
+  onAvatar?(choice: AvatarId | null): AvatarSettingsChangeResult;
   /**
    * How many trees, 0 (none) to 4 (dense), and a choice of it, once the slider settles. With
    * onTreeDensity, the Landscape tab has a slider for it; the choice is saved here, through the state.
@@ -187,6 +198,7 @@ export class SocialSections {
   private helpToggle: HTMLInputElement | null = null;
   private readonly environmentError: HTMLParagraphElement;
   private readonly environmentNotice: HTMLParagraphElement;
+  private avatarFieldset: AvatarSettingsFieldset | null = null;
 
   constructor(
     private readonly dom: PanelDom,
@@ -350,6 +362,11 @@ export class SocialSections {
       this.landscape.append(layoutSet);
     }
     if (options.onTreeDensity) this.landscape.append(this.treeControl(d));
+    if (options.onAvatar && options.currentAvatar) {
+      // Drive options and descriptions from the avatar catalog; SocialSections only supplies live state and the outcome.
+      this.avatarFieldset = buildAvatarSettingsFieldset(d.doc, { current: () => options.currentAvatar!(), change: (choice) => options.onAvatar!(choice), signedIn: this.state.signedIn, startupError: options.avatarStartupError?.() ?? null });
+      this.landscape.append(this.avatarFieldset.root);
+    }
     if (options.onShowHelp) {
       const input = d.el('input');
       input.type = 'checkbox';
@@ -680,6 +697,7 @@ export class SocialSections {
     const layout = this.options.currentLayout?.();
     for (const radio of this.layoutRadios) radio.checked = radio.value === layout;
     if (this.helpToggle) this.helpToggle.checked = this.options.showHelp?.() ?? true;
+    this.avatarFieldset?.render();
     // Not while a drag is settling, or it would jump back under the pointer.
     if (this.treeRange && !this.treeTimer) {
       const level = this.state.settings.treeDensity ?? this.options.currentTreeDensity?.();
