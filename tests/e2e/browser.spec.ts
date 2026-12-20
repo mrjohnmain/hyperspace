@@ -878,10 +878,10 @@ test.describe('head-up display', () => {
     expect((await state(page)).location).toMatchObject({ kind: 'site', url: ALPHA });
   });
 
-  test('Back is dimmed at the root and Valley is shown as the base breadcrumb', async ({ page }) => {
+  test('Back is dimmed at the root and breadcrumbs are hidden outside a cabin', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
     await expect.poll(async () => (await state(page)).hud.back).toBe(false);
-    expect((await state(page)).crumbs).toEqual(['Valley']);
+    expect((await state(page)).crumbs).toEqual([]);
     expect((await state(page)).hud).not.toHaveProperty('home');
     await clickHud(page, 'back');
     await page.waitForTimeout(100);
@@ -1135,7 +1135,11 @@ test.describe('branding and layout', () => {
     await openApp(page, []);
     const brand = (await page.locator('#brand').boundingBox())!;
     const help = (await page.locator('#help').boundingBox())!;
-    const vr = (await page.locator('#VRButton').boundingBox())!;
+    const xrSupported = await page.evaluate(async () => {
+      try { return !!navigator.xr && await navigator.xr.isSessionSupported('immersive-vr'); }
+      catch { return false; }
+    });
+    await expect(page.locator('#VRButton')).toHaveCount(xrSupported ? 1 : 0);
     expect(brand.x).toBeGreaterThan(1280 / 2);
     expect(brand.y).toBeLessThan(40);
     // Straight above the compass and everything else, its right edge in line with theirs.
@@ -1144,8 +1148,11 @@ test.describe('branding and layout', () => {
     const right = Math.max(...hud.map((control) => control.right));
     expect(Math.abs(brand.x + brand.width - right)).toBeLessThan(12);
     expect(help.y + help.height).toBeGreaterThan(720 - 40);
-    expect(help.x + help.width).toBeLessThanOrEqual(vr.x);
-    expect(vr.x + vr.width).toBeLessThanOrEqual(1280);
+    if (xrSupported) {
+      const vr = (await page.locator('#VRButton').boundingBox())!;
+      expect(help.x + help.width).toBeLessThanOrEqual(vr.x);
+      expect(vr.x + vr.width).toBeLessThanOrEqual(1280);
+    }
     await expect(page.locator('#help')).toContainText('Space');
   });
 });
@@ -1542,9 +1549,14 @@ test.describe('page-level hardening', () => {
     expect(await page.evaluate(() => typeof window.__vrb)).toBe('undefined');
   });
 
-  test('without WebXR hardware, the VR button says so and the desktop mode works', async ({ page }) => {
+  test('without WebXR hardware, no unsupported message or VR button is shown', async ({ page }) => {
     await openApp(page, []);
-    await expect(page.locator('#VRButton')).toBeVisible();
+    const supported = await page.evaluate(async () => {
+      try { return !!navigator.xr && await navigator.xr.isSessionSupported('immersive-vr'); }
+      catch { return false; }
+    });
+    if (!supported) await expect(page.locator('#VRButton')).toHaveCount(0);
+    await expect(page.locator('canvas')).toBeVisible();
   });
 });
 
@@ -2312,12 +2324,13 @@ test.describe('coming back after a reload', () => {
   });
 });
 
-test.describe('the valley breadcrumb', () => {
-  test('is always present, replacing the Home button as the way back from a building', async ({ page }) => {
+test.describe('the cabin breadcrumb', () => {
+  test('shows Valley only inside a building, replacing the Home button as the way back', async ({ page }) => {
     await openApp(page, STANDARD);
-    expect((await state(page)).crumbs).toEqual(['Valley']);
+    expect((await state(page)).crumbs).toEqual([]);
     expect((await state(page)).hudShown.origin).toBeUndefined();
     await openHut(page, 0);
+    expect((await state(page)).crumbs[0]).toBe('Valley');
     await openRoomDoor(page, (d) => d.label === 'Gear');
     const crumb = await page.evaluate(() => window.__vrb.crumbPoint(0));
     expect(crumb).not.toBeNull();
@@ -2327,7 +2340,7 @@ test.describe('the valley breadcrumb', () => {
     expect(s.location).toEqual({ kind: 'world' });
     expect(s.depth).toBe(0);
     expect(s.worldVisible).toBe(true);
-    expect(s.crumbs).toEqual(['Valley']);
+    expect(s.crumbs).toEqual([]);
   });
 });
 

@@ -33,10 +33,10 @@ describe('third person: constants, yaw, pitch, and clear boom', () => {
     for (const id of AVATAR_IDS) {
       const out = avatarCamera({ selection: id, yaw: Math.PI + 0.2, pitch: 0.65, rigOrigin: at(4, 0.5, -3), space: open });
       expect(out.mode).toBe('third-person'); expect(out.selection).toBe(id); expect(out.avatarVisible).toBe(true);
-      expect(out.desired).toEqual({ right: 0.55, up: 2.15, back: 3.0 }); expect(out.actual).toEqual(out.desired);
-      const expected = avatarView({ avatar: id, yaw: Math.PI + 0.2, pitch: 0.65, rigOrigin: at(4, 0.5, -3), offsets: { right: 0.55, up: 2.15, back: 3.0 }, pitchBias: -0.02 });
+      expect(out.desired).toEqual({ right: 0, up: 1.9, back: 1.2 }); expect(out.actual).toEqual(out.desired);
+      const expected = avatarView({ avatar: id, yaw: Math.PI + 0.2, pitch: 0.65, rigOrigin: at(4, 0.5, -3), offsets: { right: 0, up: 1.9, back: 1.2 }, pitchBias: -0.02 });
       expect(out.view).toEqual(expected); // no heightAt/ceiling means no lift; exact object equality
-      expect(out.collision?.hit).toBeNull(); expect(out.boom?.limited).toBe(false); expect(out.boom?.back).toBeCloseTo(Math.hypot(0.55, 3), 12); expect(out.fallbackReason).toBeNull(); expect(out.availableBack).toBeCloseTo(3, 12);
+      expect(out.collision?.hit).toBeNull(); expect(out.boom?.limited).toBe(false); expect(out.boom?.back).toBeCloseTo(1.2, 12); expect(out.fallbackReason).toBeNull(); expect(out.availableBack).toBeCloseTo(1.2, 12);
     }
   });
 
@@ -57,8 +57,8 @@ describe('third person: constants, yaw, pitch, and clear boom', () => {
   test('rig yaw rotates the physical boom; local child offset stays +x/+z while world camera goes behind the avatar', () => {
     for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
       const out = avatarCamera({ selection: 'police', yaw, pitch: 0, rigOrigin: at(2, 0, 5), space: worldCollisionSpace([], 100) });
-      expect(out.view?.localPosition).toMatchObject({ x: 0.55, y: 2.15, z: 3.0 });
-      const local = new THREE.Vector3(0.55, 2.15, 3.0).applyEuler(new THREE.Euler(0, yaw, 0));
+      expect(out.view?.localPosition).toMatchObject({ x: 0, y: 1.9, z: 1.2 });
+      const local = new THREE.Vector3(0, 1.9, 1.2).applyEuler(new THREE.Euler(0, yaw, 0));
       expect(out.view?.worldPosition.x).toBeCloseTo(2 + local.x, 12); expect(out.view?.worldPosition.z).toBeCloseTo(5 + local.z, 12);
       expect(out.view?.avatarFacing.x).toBeCloseTo(-Math.sin(yaw), 12); expect(out.view?.avatarFacing.z).toBeCloseTo(-Math.cos(yaw), 12);
     }
@@ -75,7 +75,7 @@ describe('third person: actual collision shortening and cramped fallback', () =>
   const worldWith = (colliders: Parameters<typeof worldCollisionSpace>[0], walkRadius = 40) => worldCollisionSpace(colliders, walkRadius);
   test('cabin behind boom shortens to contact distance minus margin, scaled on both local offsets, still clear of obstacle', () => {
     const space = worldWith([{ x: 0, z: 3.4, halfWidth: 2.5, halfDepth: 1.0, rotationY: 0 }]); // front face at z=2.4; avatar at 0, boom target z=3.0 slightly beyond face even before radius
-    const out = avatarCamera({ selection: 'doctor', yaw: 0, pitch: 0, rigOrigin: at(), space, constants: { boomMargin: 0.16, cameraRadius: 0.18 } });
+    const out = avatarCamera({ selection: 'doctor', yaw: 0, pitch: 0, rigOrigin: at(), space, constants: { right: 0.55, up: 2.15, back: 3, boomMargin: 0.16, cameraRadius: 0.18 } });
     // Camera-circle contact at 2.4 - .18 = 2.22 along +z (x 0.55 inside hut footprint); boomFor subtracts .16 => ~2.06 along physical 3.0505 vector.
     expect(out.mode).toBe('third-person'); expect(out.actual.back).toBeLessThan(3); expect(out.actual.back).toBeGreaterThan(CRAMPED_BACK); expect(out.actual.right).toBeLessThan(0.55); expect(out.actual.right / out.actual.back).toBeCloseTo(0.55 / 3.0, 12);
     expect(out.boom?.limited).toBe(true); expect(out.collision?.hit?.kind).toBe('collider');
@@ -86,18 +86,18 @@ describe('third person: actual collision shortening and cramped fallback', () =>
   test('room entrance at z = length/2 - 2 and yaw 0 gets a substantial boom, not a permanent tiny stub or fallback', () => {
     const plan = { width: 11, length: 10 }; const z = plan.length / 2 - 2;
     const room = roomCollisionSpace(plan.width, plan.length, { x: 0, z: 0 }, [], 4.4);
-    const out = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0.2, y: 0, z }, space: room, ceilingHeight: 4.4 });
+    const out = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0.2, y: 0, z }, space: room, ceilingHeight: 4.4, constants: { right: 0.55, up: 2.15, back: 3 } });
     // Rear wall at z=5, camera circle bound 4.82; available ≈ (4.82-3)=1.82 along centre, minus .16 -> physical ~1.68, z component ~1.65.
     expect(out.mode).toBe('third-person'); expect(out.actual.back).toBeGreaterThan(1.4); expect(out.actual.back).toBeLessThan(2.0); expect(out.collision?.hit?.kind).toBe('room'); expect(out.fallbackReason).toBeNull();
     // Far entrance yaw π symmetric, approaching far wall at z=-5.
-    const far = avatarCamera({ selection: 'farmer', yaw: Math.PI, pitch: 0, rigOrigin: { x: 0.2, y: 0, z: -z }, space: room, ceilingHeight: 4.4 });
+    const far = avatarCamera({ selection: 'farmer', yaw: Math.PI, pitch: 0, rigOrigin: { x: 0.2, y: 0, z: -z }, space: room, ceilingHeight: 4.4, constants: { right: 0.55, up: 2.15, back: 3 } });
     expect(far.mode).toBe('third-person'); expect(far.actual.back).toBeCloseTo(out.actual.back, 10); expect(far.collision?.hit?.kind).toBe('room');
   });
 
   test('at a side wall near a corner the boom shortens hard, then falls back to exact first person while selection remains', () => {
     const room = roomCollisionSpace(11, 10, { x: 0, z: 0 }, [], 4.4);
     // Avatar near right-rear corner, yaw 0 => shoulder/back toward +z, right toward +x; camera immediately hits right wall.
-    const out = avatarCamera({ selection: 'police', yaw: 0, pitch: 0.55, rigOrigin: { x: 5.1, y: 0, z: 4.6 }, space: room, ceilingHeight: 4.4 });
+    const out = avatarCamera({ selection: 'police', yaw: 0, pitch: 0.55, rigOrigin: { x: 5.1, y: 0, z: 4.6 }, space: room, ceilingHeight: 4.4, constants: { right: 0.55, up: 2.15, back: 3 } });
     expect(out.mode).toBe('first-person-fallback'); expect(out.selection).toBe('police'); expect(out.avatarVisible).toBe(false); expect(out.fallbackReason).toBe('cramped-boom'); expect(out.actual.back).toBeLessThan(CRAMPED_BACK);
     // Fallback view is exactly the ordinary eye camera: local 1.6 and rotation.x = stored pitch, no -0.02 bias.
     expect(out.view?.localPosition).toEqual({ x: 0, y: 1.6, z: 0 }); expect(out.view?.localRotation.x).toBe(0.55); expect(out.view?.mode).toBe('first-person');
@@ -132,7 +132,7 @@ describe('third person: actual collision shortening and cramped fallback', () =>
   test('nearest among cabin/tree/podium wins and margin applied before scale', () => {
     const tree = { x: 0.3, z: 1.5, halfWidth: 0.18, halfDepth: 0.18, rotationY: 0 };
     const cabin = { x: 0, z: 4.0, halfWidth: 2.5, halfDepth: 1.8, rotationY: 0 }; // cabin front at z=2.2, behind the tree at ~1.3
-    const out = avatarCamera({ selection: 'engineer', yaw: 0, pitch: 0, rigOrigin: at(), space: worldCollisionSpace([cabin, tree], 40), constants: { cameraRadius: 0.18, boomMargin: 0.25 } });
+    const out = avatarCamera({ selection: 'engineer', yaw: 0, pitch: 0, rigOrigin: at(), space: worldCollisionSpace([cabin, tree], 40), constants: { right: 0.55, up: 2.15, back: 3, cameraRadius: 0.18, boomMargin: 0.25 } });
     expect(out.collision?.hit).toMatchObject({ kind: 'collider', index: 1 }); // tree before cabin
     expect(out.boom?.back).toBeCloseTo(Math.max(0, (out.collision?.available ?? 0) - 0.25), 12);
     const physical = Math.hypot(0.55, 3);
@@ -143,30 +143,30 @@ describe('third person: actual collision shortening and cramped fallback', () =>
   test('camera can pass exactly to desired distance with no margin and handles zero-length boom defensively', () => {
     const out = avatarCamera({ selection: 'doctor', yaw: 0, pitch: 0, rigOrigin: at(), space: open, constants: { right: 0, back: 0, cameraRadius: 0.18, boomMargin: 0.2, crampedBack: 0 } });
     // cramped threshold 0 means back 0 is acceptable (not below), and view is third-person at avatar origin above head.
-    expect(out.mode).toBe('third-person'); expect(out.view?.localPosition).toMatchObject({ x: 0, y: 2.15, z: 0 }); expect(out.boom?.back).toBe(0);
+    expect(out.mode).toBe('third-person'); expect(out.view?.localPosition).toMatchObject({ x: 0, y: 1.9, z: 0 }); expect(out.boom?.back).toBe(0);
   });
 });
 
 describe('terrain/ceiling, determinism and input validation', () => {
   test('lifts camera above sloping target terrain by clearance, never lowers below desired rig-relative up', () => {
-    const lifted = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 2.0, z: 0 }, space: worldCollisionSpace([], 100), heightAt: (_x, z) => (z > 1 ? 4.0 : 0) });
+    const lifted = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 2.0, z: 0 }, space: worldCollisionSpace([], 100), heightAt: (_x, z) => (z > 1 ? 4.0 : 0), constants: { right: 0.55, up: 2.15, back: 3 } });
     // Target around z≈+3 -> terrain 4; desired world y = 2 + 2.15 = 4.15; need 4.25 -> lift .10.
     expect(lifted.terrainLift).toBeCloseTo(0.10, 10); expect(lifted.view?.localPosition.y).toBeCloseTo(2.25, 10); expect(lifted.view?.worldPosition.y).toBeCloseTo(4.25, 10);
-    const flat = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 2.0, z: 0 }, space: worldCollisionSpace([], 100), heightAt: () => 0 });
+    const flat = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 2.0, z: 0 }, space: worldCollisionSpace([], 100), heightAt: () => 0, constants: { right: 0.55, up: 2.15, back: 3 } });
     expect(flat.terrainLift).toBe(0); expect(flat.view?.localPosition.y).toBeCloseTo(2.15, 12);
-    const lower = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 10.0, z: 0 }, space: worldCollisionSpace([], 100), heightAt: () => 0 });
+    const lower = avatarCamera({ selection: 'farmer', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 10.0, z: 0 }, space: worldCollisionSpace([], 100), heightAt: () => 0, constants: { right: 0.55, up: 2.15, back: 3 } });
     expect(lower.terrainLift).toBe(0); expect(lower.view?.worldPosition.y).toBeCloseTo(12.15, 12); // never drags camera down toward low terrain
   });
 
   test('rooms clamp a lifted/high camera below ceiling, without affecting normal 2.15 m view', () => {
     const room = roomCollisionSpace(11, 10, { x: 0, z: 0 }, [], 2.4);
     const flatOrigin = { x: 0, y: 0, z: 2 };
-    const normal = avatarCamera({ selection: 'chef', yaw: 0, pitch: 0, rigOrigin: flatOrigin, space: room, ceilingHeight: 2.4 });
+    const normal = avatarCamera({ selection: 'chef', yaw: 0, pitch: 0, rigOrigin: flatOrigin, space: room, ceilingHeight: 2.4, constants: { up: 2.15 } });
     expect(normal.view?.localPosition.y).toBeCloseTo(2.15, 12);
-    const lowCeiling = avatarCamera({ selection: 'chef', yaw: 0, pitch: 0, rigOrigin: flatOrigin, space: room, ceilingHeight: 2.1 }); // pathological, but must stay under
+    const lowCeiling = avatarCamera({ selection: 'chef', yaw: 0, pitch: 0, rigOrigin: flatOrigin, space: room, ceilingHeight: 2.1, constants: { up: 2.15 } }); // pathological, but must stay under
     expect(lowCeiling.view?.localPosition.y).toBeCloseTo(2.1 - 0.12, 12); // floor at y=0; world = local
     expect(lowCeiling.actual.up).toBeCloseTo(1.98, 12);
-    const subfloorOrigin = avatarCamera({ selection: 'chef', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 1.0, z: 2 }, space: room, ceilingHeight: 2.4 }); // y=1 -> maxLocalY=1.28
+    const subfloorOrigin = avatarCamera({ selection: 'chef', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 1.0, z: 2 }, space: room, ceilingHeight: 2.4, constants: { up: 2.15 } }); // y=1 -> maxLocalY=1.28
     expect(subfloorOrigin.view?.localPosition.y).toBeCloseTo(2.4 - 0.12 - 1.0, 12);
   });
 
@@ -196,7 +196,7 @@ describe('XR: selection persists but desktop boom is bypassed entirely', () => {
   test('returns xr marker, hides avatar, null view, does not collide even with solids everywhere', () => {
     const solid = worldCollisionSpace([{ x: 0, z: 0, halfWidth: 100, halfDepth: 100, rotationY: 0 }], 1);
     const out = avatarCamera({ selection: 'doctor', xr: true, yaw: 0, pitch: 0.5, rigOrigin: at(), space: solid, heightAt: () => 99 });
-    expect(out.mode).toBe('xr'); expect(out.selection).toBe('doctor'); expect(out.avatarVisible).toBe(false); expect(out.view).toBeNull(); expect(out.collision).toBeNull(); expect(out.boom).toBeNull(); expect(out.actual.up).toBe(2.15);
+    expect(out.mode).toBe('xr'); expect(out.selection).toBe('doctor'); expect(out.avatarVisible).toBe(false); expect(out.view).toBeNull(); expect(out.collision).toBeNull(); expect(out.boom).toBeNull(); expect(out.actual.up).toBe(1.9);
   });
   test('None in XR is also xr with no avatar, and real registry avatars can be hidden/shown only by returning to flat', () => {
     expect(avatarCamera({ selection: null, xr: true, yaw: 0, pitch: 0, rigOrigin: at() })).toMatchObject({ mode: 'xr', selection: null, avatarVisible: false, view: null });
@@ -218,7 +218,7 @@ describe('aim solver: actual camera ray targets, including boom/fallback and fir
 
   test('third person converges so actual boom camera looks at target, not the rig eye', () => {
     const target = { x: 0.4, y: 1.7, z: -4.5 };
-    const result = aimAvatarCamera({ selection: 'doctor', rigOrigin: at(0, 0, 0), target, space: open });
+    const result = aimAvatarCamera({ selection: 'doctor', rigOrigin: at(0, 0, 0), target, space: open, constants: { right: 0.55, up: 2.15, back: 3 } });
     const view = result.camera.view!; const actual = new THREE.Vector3(view.worldPosition.x, view.worldPosition.y, view.worldPosition.z); const dir = new THREE.Vector3(target.x, target.y, target.z).sub(actual).normalize();
     const forward = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(view.localRotation.x, view.localRotation.y, view.localRotation.z)).applyEuler(new THREE.Euler(0, result.yaw, 0));
     expect(dir.distanceTo(forward)).toBeLessThan(1e-4); // converges within iteration tolerance, not exactly because of finite loop/bias

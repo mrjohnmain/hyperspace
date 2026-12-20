@@ -99,13 +99,13 @@ describe('collision exact edge cases', () => {
 describe('camera fallback branches and boom absence', () => {
   test('no space is allowed only as a programming/test seam: full boom, no collision/hit, diagnostics still derived', () => {
     const out = avatarCamera({ selection: 'doctor', yaw: 0.4, pitch: 0.1, rigOrigin: { x: 1, y: 0, z: 2 } });
-    expect(out.mode).toBe('third-person'); expect(out.collision).toBeNull(); expect(out.boom?.limited).toBe(false); expect(out.availableBack).toBeCloseTo(3.0, 12); expect(out.view?.localPosition.z).toBeCloseTo(3.0, 12);
+    expect(out.mode).toBe('third-person'); expect(out.collision).toBeNull(); expect(out.boom?.limited).toBe(false); expect(out.availableBack).toBeCloseTo(1.2, 12); expect(out.view?.localPosition.z).toBeCloseTo(1.2, 12);
   });
   test('zero-length desired boom falls back by cramped rule and reports zeroed diagnostics, not NaN', () => {
     const out = avatarCamera({ selection: 'doctor', yaw: 0, pitch: 0.2, rigOrigin: { x: 0, y: 0, z: 0 }, space: worldCollisionSpace([], 40), constants: { right: 0, back: 0, crampedBack: 0.0001, boomMargin: 0 } });
     expect(out.mode).toBe('first-person-fallback'); expect(out.fallbackReason).toBe('cramped-boom'); expect(Number.isFinite(out.actual.back)).toBe(true); expect(out.availableBack).toBe(0); expect(out.boom?.back).toBe(0);
     const accepted = avatarCamera({ selection: 'doctor', yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 0, z: 0 }, space: worldCollisionSpace([], 40), constants: { right: 0, back: 0, crampedBack: 0, boomMargin: 0 } });
-    expect(accepted.mode).toBe('third-person'); expect(accepted.view?.localPosition).toMatchObject({ x: 0, y: 2.15, z: 0 }); expect(accepted.availableBack).toBe(0);
+    expect(accepted.mode).toBe('third-person'); expect(accepted.view?.localPosition).toMatchObject({ x: 0, y: 1.9, z: 0 }); expect(accepted.availableBack).toBe(0);
   });
   test('XR with a non-null selection but no world still reports hide/no view; flat re-shows with same selection', () => {
     const xr = avatarCamera({ selection: 'farmer', xr: true, yaw: 0, pitch: 0, rigOrigin: { x: 0, y: 0, z: 0 } }); expect(xr).toMatchObject({ mode: 'xr', avatarVisible: false, view: null });

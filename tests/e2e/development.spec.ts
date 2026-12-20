@@ -48,8 +48,12 @@ test('config off: no development HUD buttons, no panels, but the form keyboard s
 test('config on: distinct HUD buttons, toggled by real mouse ray and by centre ray, switch panels', async ({ page }) => {
   const errors = watchForErrors(page);
   await openApp(page, [{ title: 'Pico', url: PRODUCT }], { awaitPreviews: false, development: true });
+  const outside = await state(page);
+  expect(outside.development.enabled).toBe(true);
+  expect(outside.hudShown.originalPage).toBeUndefined();
+  expect(outside.hudShown.decisions).toBeUndefined();
+  await openHut(page, 0);
   const cabin = await state(page);
-  expect(cabin.development.enabled).toBe(true);
   expect(cabin.hud.originalPage).toBe(true);
   expect(cabin.hud.decisions).toBe(true);
   expect(cabin.hudShown.originalPage).toBe(true);
@@ -59,7 +63,6 @@ test('config on: distinct HUD buttons, toggled by real mouse ray and by centre r
     const point = await hudPoint(page, id);
     expect(Number.isFinite(point.x) && Number.isFinite(point.y)).toBe(true);
   }
-  await openHut(page, 0);
   // Mouse click through the HUD's canvas raycast path.
   await clickHud(page, 'originalPage');
   await expect(page.locator('#development-panel')).toBeVisible();
@@ -228,8 +231,12 @@ test('development panels reset/hide when leaving the building and when rebuilt',
 test('the shipped config exposes Development without a routed override', async ({ page }) => {
   // Deliberately no development option: this reads public/config.json exactly as deployed.
   await openApp(page, [{ title: 'Validate', url: VALIDATE }], { awaitPreviews: false });
+  const outside = await state(page);
+  expect(outside.development.enabled).toBe(true);
+  expect(outside.hudShown.originalPage).toBeUndefined();
+  expect(outside.hudShown.decisions).toBeUndefined();
+  await openHut(page, 0);
   const stateAtCabin = await state(page);
-  expect(stateAtCabin.development.enabled).toBe(true);
   expect(stateAtCabin.hud.originalPage).toBe(true);
   expect(stateAtCabin.hud.decisions).toBe(true);
   expect(stateAtCabin.hudShown.originalPage).toBe(true);
@@ -238,7 +245,6 @@ test('the shipped config exposes Development without a routed override', async (
     const point = await hudPoint(page, id);
     expect(Number.isFinite(point.x) && Number.isFinite(point.y)).toBe(true);
   }
-  await openHut(page, 0);
   await clickHud(page, 'decisions'); // real HUD ray toggles the live panel, not just config/state
   await expect(page.locator('#development-panel')).toBeVisible();
   await expect(page.locator('#development-title')).toHaveText('Rendering decisions');

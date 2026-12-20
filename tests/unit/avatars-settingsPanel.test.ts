@@ -18,10 +18,11 @@ function options(current: () => AvatarId | null, onAvatar: (choice: AvatarId | n
 beforeEach(() => { document.body.replaceChildren(); });
 
 describe('SocialSections Your avatar integration', () => {
-  test('appears in Landscape with catalog-driven options and XR hint, wired to current/change', () => {
+  test('appears in Display with catalog-driven options and XR hint, wired to current/change', () => {
     let current: AvatarId | null = 'farmer'; const change = vi.fn((choice) => { current = choice; return { ok: true, selection: choice, kept: true } as AvatarSettingsChangeResult; });
-    const sections = new SocialSections(new PanelDom(document), options(() => current, change)); document.body.append(sections.landscape);
-    const fieldset = sections.landscape.querySelector('fieldset.avatars')!; expect(fieldset).not.toBeNull();
+    const sections = new SocialSections(new PanelDom(document), options(() => current, change)); document.body.append(sections.display);
+    const fieldset = sections.display.querySelector('fieldset.avatars')!; expect(fieldset).not.toBeNull();
+    expect(sections.landscape.querySelector('fieldset.avatars')).toBeNull();
     expect([...fieldset.querySelectorAll<HTMLInputElement>('input[name="avatar"]')].map((input) => input.value)).toEqual(['', ...AVATAR_IDS]);
     expect(fieldset.querySelector('#avatar-farmer')).toHaveProperty('checked', true);
     // Selection is immediate through the section listener, not deferred to a form submit.
@@ -34,23 +35,23 @@ describe('SocialSections Your avatar integration', () => {
 
   test('is absent without App avatar callbacks, so limited sections do not invent a picker', () => {
     const sections = new SocialSections(new PanelDom(document), { state: state(), environments: [], onEnvironment: vi.fn() }); document.body.append(sections.landscape);
-    expect(sections.landscape.querySelector('fieldset.avatars')).toBeNull();
+    expect(sections.display.querySelector('fieldset.avatars')).toBeNull();
     // currentAvatar alone also does not fabricate a picker without a change callback.
-    const onlyCurrent = new SocialSections(new PanelDom(document), { state: state(), environments: [], onEnvironment: vi.fn(), currentAvatar: () => null }); expect(onlyCurrent.landscape.querySelector('fieldset.avatars')).toBeNull();
+    const onlyCurrent = new SocialSections(new PanelDom(document), { state: state(), environments: [], onEnvironment: vi.fn(), currentAvatar: () => null }); expect(onlyCurrent.display.querySelector('fieldset.avatars')).toBeNull();
     // change alone likewise does not render until it can both read and apply.
-    const onlyChange = new SocialSections(new PanelDom(document), { state: state(), environments: [], onEnvironment: vi.fn(), onAvatar: () => ({ ok: true, selection: null }) }); expect(onlyChange.landscape.querySelector('fieldset.avatars')).toBeNull();
+    const onlyChange = new SocialSections(new PanelDom(document), { state: state(), environments: [], onEnvironment: vi.fn(), onAvatar: () => ({ ok: true, selection: null }) }); expect(onlyChange.display.querySelector('fieldset.avatars')).toBeNull();
   });
 
   test('render re-checks from App after external change, without calling onAvatar or stealing focus', () => {
     let current: AvatarId | null = 'doctor'; const change = vi.fn((choice) => ({ ok: true, selection: choice }));
-    const sections = new SocialSections(new PanelDom(document), options(() => current, change)); document.body.append(sections.landscape);
-    const doctor = sections.landscape.querySelector<HTMLInputElement>('#avatar-doctor')!; doctor.focus(); current = 'engineer'; sections.render();
-    expect(sections.landscape.querySelector<HTMLInputElement>('#avatar-engineer')?.checked).toBe(true); expect(doctor.checked).toBe(false); expect(change).not.toHaveBeenCalled(); expect(document.activeElement).toBe(doctor); // render changes checked state but does not focus elsewhere
+    const sections = new SocialSections(new PanelDom(document), options(() => current, change)); document.body.append(sections.display);
+    const doctor = sections.display.querySelector<HTMLInputElement>('#avatar-doctor')!; doctor.focus(); current = 'engineer'; sections.render();
+    expect(sections.display.querySelector<HTMLInputElement>('#avatar-engineer')?.checked).toBe(true); expect(doctor.checked).toBe(false); expect(change).not.toHaveBeenCalled(); expect(document.activeElement).toBe(doctor); // render changes checked state but does not focus elsewhere
   });
 
   test('account vs browser persistence hint comes from panel state', () => {
-    const browser = new SocialSections(new PanelDom(document), options(() => null, vi.fn(), false)); expect(browser.landscape.querySelector('.avatar-persistence-hint')?.textContent).toBe('Kept in this browser.');
-    const account = new SocialSections(new PanelDom(document), options(() => null, vi.fn(), true)); expect(account.landscape.querySelector('.avatar-persistence-hint')?.textContent).toBe('Kept with your account.');
+    const browser = new SocialSections(new PanelDom(document), options(() => null, vi.fn(), false)); expect(browser.display.querySelector('.avatar-persistence-hint')?.textContent).toBe('Kept in this browser.');
+    const account = new SocialSections(new PanelDom(document), options(() => null, vi.fn(), true)); expect(account.display.querySelector('.avatar-persistence-hint')?.textContent).toBe('Kept with your account.');
   });
 
   test('panel error/notice patterns and focus survive failure and recovery through the real section listener', () => {
@@ -60,21 +61,21 @@ describe('SocialSections Your avatar integration', () => {
       if (attempt === 1) return { ok: false, selection: current, detail: 'Your avatar couldn’t be changed: built nothing. The Doctor avatar is still in use.' };
       current = choice; return { ok: true, selection: choice, kept: false, detail: 'Your avatar changed for this visit, but your browser or account couldn’t keep it, so it lasts only this visit.' };
     });
-    const sections = new SocialSections(new PanelDom(document), options(() => current, change)); document.body.append(sections.landscape);
-    const chef = sections.landscape.querySelector<HTMLInputElement>('#avatar-chef')!; chef.focus(); chef.click();
-    expect(chef.checked).toBe(false); expect(sections.landscape.querySelector<HTMLInputElement>('#avatar-doctor')?.checked).toBe(true); expect(sections.landscape.querySelector('.avatar-error')?.textContent).toContain('built nothing'); expect(sections.landscape.querySelector('.avatar-error')?.getAttribute('role')).toBe('alert'); expect(document.activeElement).toBe(chef);
+    const sections = new SocialSections(new PanelDom(document), options(() => current, change)); document.body.append(sections.display);
+    const chef = sections.display.querySelector<HTMLInputElement>('#avatar-chef')!; chef.focus(); chef.click();
+    expect(chef.checked).toBe(false); expect(sections.display.querySelector<HTMLInputElement>('#avatar-doctor')?.checked).toBe(true); expect(sections.display.querySelector('.avatar-error')?.textContent).toContain('built nothing'); expect(sections.display.querySelector('.avatar-error')?.getAttribute('role')).toBe('alert'); expect(document.activeElement).toBe(chef);
     chef.click(); // second attempt succeeds but cannot be kept
-    expect(chef.checked).toBe(true); expect(sections.landscape.querySelector('.avatar-error')?.textContent).toBe(''); expect(sections.landscape.querySelector('.avatar-notice')?.textContent).toContain('lasts only this visit'); expect(sections.landscape.querySelector('.avatar-notice')?.getAttribute('role')).toBe('status'); expect(document.activeElement).toBe(chef);
-    // Enter on a radio is swallowed by the same landscape keyboard guard as other options, not treated as a submission.
+    expect(chef.checked).toBe(true); expect(sections.display.querySelector('.avatar-error')?.textContent).toBe(''); expect(sections.display.querySelector('.avatar-notice')?.textContent).toContain('lasts only this visit'); expect(sections.display.querySelector('.avatar-notice')?.getAttribute('role')).toBe('status'); expect(document.activeElement).toBe(chef);
+    // Enter on a radio is swallowed by the section keyboard guard, not treated as a submission.
     const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); chef.dispatchEvent(event); expect(event.defaultPrevented).toBe(true);
   });
 });
 
 describe('SettingsPanel end-to-end options pass-through', () => {
-  test('Landscape tab contains fieldset and reopening calls render without applying anything', () => {
+  test('Display tab contains fieldset and reopening calls render without applying anything', () => {
     let current: AvatarId | null = 'police'; const onAvatar = vi.fn((choice: AvatarId | null): AvatarSettingsChangeResult => { current = choice; return { ok: true, selection: choice, kept: true }; });
     const panel = new SettingsPanel(document.body, { ...options(() => current, onAvatar), closed: vi.fn() });
-    panel.open(); expect(panel.currentTab).toBe('landscape'); const root = panel.root;
+    panel.open('display'); expect(panel.currentTab).toBe('display'); const root = panel.root;
     expect(root.querySelector('fieldset.avatars')).not.toBeNull(); expect(root.querySelector<HTMLInputElement>('#avatar-police')?.checked).toBe(true);
     current = 'chef'; panel.refresh(); // the same redraw seam used when sharing changes
     expect(root.querySelector<HTMLInputElement>('#avatar-chef')?.checked).toBe(true); expect(onAvatar).not.toHaveBeenCalled();

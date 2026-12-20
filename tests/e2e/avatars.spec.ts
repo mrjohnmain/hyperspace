@@ -13,6 +13,11 @@ test.use({ launchOptions: {
 
 const ALPHA = `${FIXTURES}/alpha/index.html`;
 
+async function openAvatarSettings(page: Page): Promise<void> {
+  await clickHud(page, 'settings');
+  await page.locator('#settings-tab-display').click();
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     try { localStorage.setItem('vr-browser.splash', 'hidden'); } catch { /* storage may be denied in dedicated tests */ }
@@ -56,11 +61,11 @@ function projectForMouse(s: any, target: { x: number; y: number; z: number }) {
   return { x: ((v.x + 1) / 2) * 1600, y: ((1 - v.y) / 2) * 900, behind: v.z > 1 };
 }
 
-test('real mouse rays from the boom camera highlight and activate a room door; over-shoulder clearance leaves avatar off the centre pixel', async ({ page }) => {
+test('real mouse rays from the boom camera highlight and activate a room door through the avatar', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
   await openHut(page, 0);
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   await page.locator('#avatar-police').check();
   await page.locator('#settings button.close-panel').click();
   // Stand 1.6 m in front of the entrance door; solver aims the actual boom, and door may be nearer/farther. Scene-level assertions below check what is on the ray, not any assumption about overlap.
@@ -78,8 +83,8 @@ test('real mouse rays from the boom camera highlight and activate a room door; o
   await page.waitForTimeout(200);
   await waitFrames(page);
   const hits = await page.evaluate(({ x, y }) => (window as any).__vrb.objectsAt?.(x, y) ?? [], point);
-  // Over-shoulder optics: the avatar is intentionally off the centre reticle (left of centre); the real mouse ray still reaches the door. Avatar-excluded rays remain covered by the empty-landscape pixel test below.
-  expect(hits.some((h: any) => /avatar/i.test(h.path))).toBe(false); // door pixel is deliberately clear under this +0.55 shoulder, not occluded by guesswork
+  // The centered camera may look through the avatar; avatar-excluded rays remain covered by the empty-landscape pixel test below.
+  expect(hits.some((h: any) => /avatar/i.test(h.path))).toBe(false);
   expect(hits.some((h: any) => /door/i.test(h.path))).toBe(true); // and it really is the door, not another object
   await page.screenshot({ path: 'test-results/avatars-05-ray-door-through-avatar.png', animations: 'disabled' });
   const hovered = (await state(page)).hovered as string | null;
@@ -102,7 +107,7 @@ test('smoke: selecting each avatar updates Settings, live rig child, camera boom
   expect((await state(page)).avatar.selected).toBeNull();
   expect((await state(page)).avatar.view.mode).toBe('first-person');
   expect((await state(page)).avatar.view.localCamera).toEqual([0, 1.6, 0]);
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   for (const name of ['Doctor', 'Engineer', 'Police officer', 'Farmer', 'Chef']) {
     const id = name === 'Police officer' ? 'police' : name.toLowerCase();
     await page.locator(`#avatar-${id}`).check();
@@ -110,9 +115,9 @@ test('smoke: selecting each avatar updates Settings, live rig child, camera boom
     await expect(page.locator('#settings')).toBeVisible(); // selection does not close/apply form
     expect((await state(page)).avatar).toMatchObject({ selected: id, stored: id, groupVisible: true });
     expect((await state(page)).avatar.view.mode).toBe('third-person');
-    expect((await state(page)).avatar.view.localCamera[0]).toBeCloseTo(0.55, 5);
-    expect((await state(page)).avatar.view.localCamera[1]).toBeCloseTo(2.15, 5);
-    expect((await state(page)).avatar.view.localCamera[2]).toBeCloseTo(3.0, 5);
+    expect((await state(page)).avatar.view.localCamera[0]).toBeCloseTo(0, 5);
+    expect((await state(page)).avatar.view.localCamera[1]).toBeCloseTo(1.9, 5);
+    expect((await state(page)).avatar.view.localCamera[2]).toBeCloseTo(1.2, 5);
     expect((await state(page)).pitch).toBeCloseTo(0, 5); // pitch set below separately
   }
   await page.locator('#avatar-none').check();
@@ -144,7 +149,7 @@ test('visual: all five avatars plus None at landscape spawn', async ({ page }) =
     await page.screenshot({ path: `test-results/avatars-01-${id}-outdoor-spawn.png`, animations: 'disabled' });
   };
   await outdoor('none');
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   for (const id of ['doctor', 'engineer', 'police', 'farmer', 'chef']) {
     await page.locator(`#avatar-${id}`).check();
     // Every profession, not just a representative, has a selected-state settings capture with its visible description.
@@ -152,14 +157,14 @@ test('visual: all five avatars plus None at landscape spawn', async ({ page }) =
     await page.locator('#settings button.close-panel').click();
     await outdoor(id);
     // Round trip for each: the same real radio puts the game back to exact first person and drops the selected avatar, not just a paused view.
-    await clickHud(page, 'settings');
+    await openAvatarSettings(page);
     await page.locator('#avatar-none').check();
     await page.locator('#settings button.close-panel').click();
     await page.waitForTimeout(100);
     const cleared = await state(page);
     expect(cleared.avatar.selected).toBeNull(); expect(cleared.avatar.view.mode).toBe('first-person'); expect(cleared.avatar.view.localCamera).toEqual([0, 1.6, 0]); expect(cleared.avatar.groupUuid).toBeNull();
     await page.screenshot({ path: `test-results/avatars-04-${id}-deselected-first-person.png`, animations: 'disabled' });
-    if (id !== 'chef') await clickHud(page, 'settings');
+    if (id !== 'chef') await openAvatarSettings(page);
   }
 });
 
@@ -179,7 +184,7 @@ test('visual: every avatar at room entry, with podium, and None on the same room
   await page.waitForTimeout(150);
   const noneRoom = await state(page); recordMetric('room-entry', 'none', noneRoom, { roomLength: room.length, roomWidth: room.width });
   await page.screenshot({ path: 'test-results/avatars-02-none-room-entry.png', animations: 'disabled' });
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   for (const id of ['doctor', 'engineer', 'police', 'farmer', 'chef']) {
     await page.locator(`#avatar-${id}`).check();
     await page.locator('#settings button.close-panel').click();
@@ -201,7 +206,7 @@ test('visual: every avatar at room entry, with podium, and None on the same room
     await page.screenshot({ path: `test-results/avatars-02-${id}-room-far-entry.png`, animations: 'disabled' });
     // Back to entry for the next avatar to select from the same stable setup.
     await page.evaluate((L) => window.__vrb.aim(0.2, L / 2 - 2, [0.2, 1.4, 0.0]), length);
-    if (id !== 'chef') await clickHud(page, 'settings');
+    if (id !== 'chef') await openAvatarSettings(page);
   }
 });
 
@@ -209,7 +214,7 @@ test('visual/settings: fieldset, focus, visit-only notice, reload and deselect r
   test.setTimeout(120_000);
   const errors = watch(page);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   const fieldset = page.locator('fieldset.avatars');
   await expect(fieldset).toBeVisible();
   await expect(fieldset.getByRole('radio', { name: 'No avatar — first person' })).toBeChecked();
@@ -232,7 +237,7 @@ test('visual/settings: fieldset, focus, visit-only notice, reload and deselect r
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!(window as any).__vrb);
   await page.waitForTimeout(200);
   expect((await state(page)).avatar.selected).toBe('engineer'); expect((await state(page)).avatar.stored).toBe('engineer'); expect((await state(page)).avatar.view.mode).toBe('third-person');
-  await clickHud(page, 'settings'); await expect(fieldset.getByRole('radio', { name: 'Engineer' })).toBeChecked();
+  await openAvatarSettings(page); await expect(fieldset.getByRole('radio', { name: 'Engineer' })).toBeChecked();
   await fieldset.screenshot({ path: 'test-results/avatars-04-settings-engineer-after-reload.png' });
   // Deselect: real radio, immediate first person, storage key removed (not sentinel), survives reload.
   const none = fieldset.getByRole('radio', { name: 'No avatar — first person' }); await none.focus(); await page.keyboard.press('Space'); await expect(none).toBeChecked(); expect((await state(page)).avatar.selected).toBeNull(); expect((await state(page)).avatar.view.localCamera).toEqual([0, 1.6, 0]); expect(await page.evaluate(() => localStorage.getItem('vr-browser.avatar'))).toBeNull();
@@ -255,14 +260,14 @@ test('account persistence: first sign-in adopts browser choice, later avatar cha
   await openApp(page, [], { awaitPreviews: false });
   expect((await state(page)).avatar.selected).toBe('doctor'); // settleAccountStorage adopts through real main.ts path
   await expect.poll(() => kept, { timeout: 10_000 }).toMatchObject({ avatar: 'doctor' }); // adoption is sent to account, browser copy left
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   await page.locator('#avatar-chef').check(); // real change
   await expect.poll(() => kept, { timeout: 10_000 }).toMatchObject({ avatar: 'chef' }); // Change actually reaches PUT /api/state as avatar, in under the account lane's normal few-second delay
   await page.keyboard.press('Escape');
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!(window as any).__vrb); await page.waitForTimeout(200);
   expect((await state(page)).avatar.selected).toBe('chef'); // account, not stale browser doctor
   expect(await page.evaluate(() => localStorage.getItem('vr-browser.avatar'))).toBe('doctor'); // browser copy untouched, as with speed/help
-  await clickHud(page, 'settings'); await expect(page.locator('#avatar-chef')).toBeChecked();
+  await openAvatarSettings(page); await expect(page.locator('#avatar-chef')).toBeChecked();
   await page.locator('#avatar-none').check(); // deselect -> null -> DELETE from account state, not sentinel
   await expect.poll(() => kept, { timeout: 10_000 }).not.toHaveProperty('avatar');
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!(window as any).__vrb); await page.waitForTimeout(200);
@@ -281,7 +286,7 @@ test('quota failure never breaks selection: live avatar changes, panel notice an
     Storage.prototype.removeItem = function (key: string) { if (key === 'vr-browser.avatar') throw new DOMException('denied', 'SecurityError'); return originalRemove.call(this, key); };
   });
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
-  await clickHud(page, 'settings');
+  await openAvatarSettings(page);
   await page.locator('#avatar-farmer').check();
   await expect(page.locator('fieldset.avatars .avatar-notice')).toContainText('lasts only this visit');
   expect((await state(page)).avatar.selected).toBe('farmer'); expect((await state(page)).avatar.view.mode).toBe('third-person');
@@ -298,17 +303,17 @@ test('portrait and short landscape keep the selected avatar/camera contract and 
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
-  await clickHud(page, 'settings'); await page.locator('#avatar-chef').check();
+  await openAvatarSettings(page); await page.locator('#avatar-chef').check();
   await expect(page.locator('#avatar-chef')).toBeChecked(); await expect(page.locator('fieldset.avatars')).toBeVisible();
   await page.screenshot({ path: 'test-results/avatars-06-portrait-settings-chef.png', animations: 'disabled' }); // panel/scroll, narrow
   await page.keyboard.press('Escape'); await expect(page.locator('#settings')).toBeHidden(); await page.waitForTimeout(150);
-  expect((await state(page)).avatar.view.mode).toBe('third-person'); expect((await state(page)).avatar.view.localCamera[2]).toBeCloseTo(3.0, 5);
+  expect((await state(page)).avatar.view.mode).toBe('third-person'); expect((await state(page)).avatar.view.localCamera[2]).toBeCloseTo(1.2, 5);
   await page.screenshot({ path: 'test-results/avatars-06-portrait-chef-outdoor.png', animations: 'disabled' });
   await page.setViewportSize({ width: 844, height: 390 }); await page.waitForTimeout(150);
-  expect((await state(page)).avatar.view.mode).toBe('third-person'); expect((await state(page)).avatar.view.localCamera[2]).toBeCloseTo(3.0, 5);
+  expect((await state(page)).avatar.view.mode).toBe('third-person'); expect((await state(page)).avatar.view.localCamera[2]).toBeCloseTo(1.2, 5);
   await page.screenshot({ path: 'test-results/avatars-06-short-landscape-chef-outdoor.png', animations: 'disabled' });
   // Reopen Settings in the short window; radio still checked, avatar remains live behind panel, and layout remains operable.
-  await clickHud(page, 'settings'); const shortFieldset = page.locator('fieldset.avatars'); await expect(shortFieldset.getByRole('radio', { name: 'Chef' })).toBeChecked(); await shortFieldset.scrollIntoViewIfNeeded(); await expect(shortFieldset).toBeVisible();
+  await openAvatarSettings(page); const shortFieldset = page.locator('fieldset.avatars'); await expect(shortFieldset.getByRole('radio', { name: 'Chef' })).toBeChecked(); await shortFieldset.scrollIntoViewIfNeeded(); await expect(shortFieldset).toBeVisible();
   await page.screenshot({ path: 'test-results/avatars-06-short-landscape-settings-chef.png', animations: 'disabled' });
 });
 
@@ -316,7 +321,7 @@ test('portrait and short landscape keep the selected avatar/camera contract and 
 test('xr debug: selection persists, model hidden, boom not applied, flat view restores same avatar group', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
-  await clickHud(page, 'settings'); await page.locator('#avatar-farmer').check(); await page.keyboard.press('Escape');
+  await openAvatarSettings(page); await page.locator('#avatar-farmer').check(); await page.keyboard.press('Escape');
   const flatUuid = (await state(page)).avatar.groupUuid; expect(flatUuid).toBeTruthy(); expect((await state(page)).avatar.groupVisible).toBe(true);
   await page.evaluate(() => (window as any).__vrb.setAvatarXr(true)); await page.waitForTimeout(100);
   // Debug seam mirrors real sessionstart exactly: camera child back to original local first-person pose, not a stale desktop boom, before the model hides.
@@ -326,7 +331,7 @@ test('xr debug: selection persists, model hidden, boom not applied, flat view re
   expect(xr.pitch).toBe(0);
   await page.screenshot({ path: 'test-results/avatars-07-xr-simulated-farmer-hidden.png', animations: 'disabled' });
   await page.evaluate(() => (window as any).__vrb.setAvatarXr(false)); await page.waitForTimeout(100);
-  const back = await state(page); expect(back.avatar.groupUuid).toBe(flatUuid); expect(back.avatar.groupVisible).toBe(true); expect(back.avatar.view.mode).toBe('third-person'); expect(back.avatar.view.localCamera[2]).toBeCloseTo(3.0, 5);
+  const back = await state(page); expect(back.avatar.groupUuid).toBe(flatUuid); expect(back.avatar.groupVisible).toBe(true); expect(back.avatar.view.mode).toBe('third-person'); expect(back.avatar.view.localCamera[2]).toBeCloseTo(1.2, 5);
 });
 
 /** Actual boom behaviour in a real room: normal entrance works, far entrance symmetric, corner forces documented fallback, clear view returns. */
@@ -334,7 +339,7 @@ test('room collision: entry and far entry shorten but stay third person; wall co
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
   await openHut(page, 0);
-  await clickHud(page, 'settings'); await page.locator('#avatar-police').check(); await page.keyboard.press('Escape');
+  await openAvatarSettings(page); await page.locator('#avatar-police').check(); await page.keyboard.press('Escape');
   const entry = await state(page); expect(entry.avatar.view.mode).toBe('third-person'); expect(entry.avatar.view.localCamera[2]).toBeGreaterThan(1.1); expect(entry.avatar.view.localCamera[2]).toBeLessThan(3.0); await page.screenshot({ path: 'test-results/avatars-08-room-entry-measured.png', animations: 'disabled' });
   // Far entrance: same room, opposite wall/yaw; actual boom should mirror closely.
   const length = entry.room.length as number;
@@ -357,7 +362,7 @@ test('room collision: entry and far entry shorten but stay third person; wall co
 test('outdoor collision: podium behind avatar shortens/falls back, clear side restores; walk disc is a real bound', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
-  await clickHud(page, 'settings'); await page.locator('#avatar-doctor').check(); await page.keyboard.press('Escape');
+  await openAvatarSettings(page); await page.locator('#avatar-doctor').check(); await page.keyboard.press('Escape');
   // Avatar south of the podium. Facing it puts the boom away from it: normally clear third person.
   await page.evaluate(() => window.__vrb.aim(0.2, 1.05, [0, 1.2, 0])); await page.waitForTimeout(100);
   const away = await state(page); expect(away.avatar.collisionSpace.kind).toBe('world'); expect(away.avatar.collisionSpace.colliders).toBeGreaterThan(0); expect(away.avatar.view.mode).toBe('third-person'); await page.screenshot({ path: 'test-results/avatars-09-outdoor-away-from-podium.png', animations: 'disabled' });
@@ -381,7 +386,7 @@ test('outdoor collision: podium behind avatar shortens/falls back, clear side re
 test('reuse and disposal: one group across room and world rebuild, then replaced on selection change and removed on deselect', async ({ page }) => {
   test.setTimeout(180_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }, { title: 'Long', url: `${FIXTURES}/long/index.html` }], { awaitPreviews: false });
-  await clickHud(page, 'settings'); await page.locator('#avatar-engineer').check(); await page.keyboard.press('Escape');
+  await openAvatarSettings(page); await page.locator('#avatar-engineer').check(); await page.keyboard.press('Escape');
   const initial = await state(page); const uuid = initial.avatar.groupUuid as string; expect(uuid).toBeTruthy();
   // Outdoor -> room -> outdoor, with the same built group each time.
   await openHut(page, 0); let after = await state(page); expect(after.avatar.groupUuid).toBe(uuid); expect(after.avatar.view.mode).toBe('third-person'); expect(after.worldVisible).toBe(false); await page.screenshot({ path: 'test-results/avatars-10-reuse-room-engineer.png', animations: 'disabled' });
@@ -389,30 +394,30 @@ test('reuse and disposal: one group across room and world rebuild, then replaced
   // World rebuild creates an entirely new landscape, but must not rebuild/replace the avatar.
   await page.evaluate(() => window.__vrb.setTreeDensity(4)); await expect.poll(async () => (await state(page)).busy).toBe(false); after = await state(page); expect(after.avatar.groupUuid).toBe(uuid); expect(after.avatar.selected).toBe('engineer'); expect(after.avatar.view.mode).toBe('third-person'); expect(after.treeDensity).toBe(4); await page.screenshot({ path: 'test-results/avatars-10-reuse-world-rebuild-engineer.png', animations: 'disabled' });
   // Selection change: old model disposed/removed, new built and shown; UUID must change exactly once.
-  await clickHud(page, 'settings'); await page.locator('#avatar-farmer').check(); await page.keyboard.press('Escape'); after = await state(page); expect(after.avatar.selected).toBe('farmer'); expect(after.avatar.groupUuid).not.toBe(uuid); const farmerUuid = after.avatar.groupUuid as string; await page.screenshot({ path: 'test-results/avatars-10-replaced-farmer.png', animations: 'disabled' });
+  await openAvatarSettings(page); await page.locator('#avatar-farmer').check(); await page.keyboard.press('Escape'); after = await state(page); expect(after.avatar.selected).toBe('farmer'); expect(after.avatar.groupUuid).not.toBe(uuid); const farmerUuid = after.avatar.groupUuid as string; await page.screenshot({ path: 'test-results/avatars-10-replaced-farmer.png', animations: 'disabled' });
   // Deselection: group disappears, first person exact, storage key removed.
-  await clickHud(page, 'settings'); await page.locator('#avatar-none').check(); await page.keyboard.press('Escape'); after = await state(page); expect(after.avatar.selected).toBeNull(); expect(after.avatar.groupUuid).toBeNull(); expect(after.avatar.groupVisible).toBe(false); expect(after.avatar.view.localCamera).toEqual([0, 1.6, 0]); expect(await page.evaluate(() => localStorage.getItem('vr-browser.avatar'))).toBeNull(); await page.screenshot({ path: 'test-results/avatars-10-deselected-none.png', animations: 'disabled' });
+  await openAvatarSettings(page); await page.locator('#avatar-none').check(); await page.keyboard.press('Escape'); after = await state(page); expect(after.avatar.selected).toBeNull(); expect(after.avatar.groupUuid).toBeNull(); expect(after.avatar.groupVisible).toBe(false); expect(after.avatar.view.localCamera).toEqual([0, 1.6, 0]); expect(await page.evaluate(() => localStorage.getItem('vr-browser.avatar'))).toBeNull(); await page.screenshot({ path: 'test-results/avatars-10-deselected-none.png', animations: 'disabled' });
   // Selecting again is a fresh build, not resurrection of the disposed farmer.
-  await clickHud(page, 'settings'); await page.locator('#avatar-farmer').check(); await page.keyboard.press('Escape'); after = await state(page); expect(after.avatar.groupUuid).not.toBe(farmerUuid); expect(after.avatar.selected).toBe('farmer');
+  await openAvatarSettings(page); await page.locator('#avatar-farmer').check(); await page.keyboard.press('Escape'); after = await state(page); expect(after.avatar.groupUuid).not.toBe(farmerUuid); expect(after.avatar.selected).toBe('farmer');
 });
 
 /** Reloading with a stored choice builds once for that visit/reload; it is not a leaked group from the previous page. */
 test('reload rebuilds only the selected avatar, and invalid stored state safely starts first person', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false });
-  await clickHud(page, 'settings'); await page.locator('#avatar-chef').check(); await page.keyboard.press('Escape'); const before = (await state(page)).avatar.groupUuid;
+  await openAvatarSettings(page); await page.locator('#avatar-chef').check(); await page.keyboard.press('Escape'); const before = (await state(page)).avatar.groupUuid;
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!(window as any).__vrb); await page.waitForTimeout(150); const after = await state(page); expect(after.avatar.selected).toBe('chef'); expect(after.avatar.groupUuid).not.toBe(before); expect(after.avatar.view.mode).toBe('third-person');
   // Invalid stored state is ignored to first person, not built or preserved in UI.
   await page.evaluate(() => localStorage.setItem('vr-browser.avatar', 'wizard'));
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!(window as any).__vrb); await page.waitForTimeout(100); const invalid = await state(page); expect(invalid.avatar.selected).toBeNull(); expect(invalid.avatar.groupUuid).toBeNull(); expect(invalid.avatar.view.mode).toBe('first-person');
-  await clickHud(page, 'settings'); await expect(page.locator('#avatar-none')).toBeChecked(); await expect(page.locator('#avatar-chef')).not.toBeChecked();
+  await openAvatarSettings(page); await expect(page.locator('#avatar-none')).toBeChecked(); await expect(page.locator('#avatar-chef')).not.toBeChecked();
 });
 
 /** Avatar is painted foreground, but never enters the interaction/collision model: a ray that visually crosses it without a room target does nothing. */
 test('avatar pixels are not targets: centre ray over torso in empty landscape stays empty and does not traverse cabins', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [], { awaitPreviews: false }); // podium only, no bookmarks/cabins; trees/world still present but not interactable
-  await clickHud(page, 'settings'); await page.locator('#avatar-chef').check(); await page.keyboard.press('Escape');
+  await openAvatarSettings(page); await page.locator('#avatar-chef').check(); await page.keyboard.press('Escape');
   const R = (await state(page)).avatar.collisionSpace.walkRadius as number;
   // Mid-disc, facing tangentially, boom outward roughly along +x; ahead there is empty mountain/forest, no podium.
   await page.evaluate((r) => window.__vrb.aim(r * 0.45, 0.0, [r * 0.45 + 0.2, 1.6, 6.0]), R); await waitFrames(page);
@@ -428,7 +433,7 @@ test('avatar pixels are not targets: centre ray over torso in empty landscape st
 test('pose and pitch stay rig/avatar semantics under selection, boom and room/world transitions', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false }); const beforePose = (await state(page)).pose;
-  await clickHud(page, 'settings'); await page.locator('#avatar-engineer').check(); await page.keyboard.press('Escape'); const afterSelect = await state(page); expect(afterSelect.pose).toEqual(beforePose); expect(afterSelect.pitch).toBe(0); // selection builds avatar but does not teleport/turn the rig
+  await openAvatarSettings(page); await page.locator('#avatar-engineer').check(); await page.keyboard.press('Escape'); const afterSelect = await state(page); expect(afterSelect.pose).toEqual(beforePose); expect(afterSelect.pitch).toBe(0); // selection builds avatar but does not teleport/turn the rig
   await page.keyboard.down('ArrowUp'); await page.waitForTimeout(400); await page.keyboard.up('ArrowUp'); await page.waitForTimeout(100); const moved = await state(page); expect(moved.pose.x === beforePose.x && moved.pose.z === beforePose.z).toBe(false); expect(moved.avatar.view.yaw).toBe(moved.pose.yaw); // camera yaw derives from same rig, never stored separately
   // Stored pitch is App's control state, not the biased third-person camera pitch.
   await page.keyboard.down('Shift'); await page.keyboard.down('ArrowUp'); await page.waitForTimeout(400); await page.keyboard.up('ArrowUp'); await page.keyboard.up('Shift'); await page.waitForTimeout(100); const pitched = await state(page); expect(pitched.pitch).toBeGreaterThan(0); expect(pitched.avatar.view.cameraPitch).toBeCloseTo(pitched.pitch - 0.12, 4); // App integration bias, clamped
@@ -439,7 +444,7 @@ test('pose and pitch stay rig/avatar semantics under selection, boom and room/wo
 test('avatar covering a door pixel never blocks it: real mouse hover highlights the door and a click activates it', async ({ page }) => {
   test.setTimeout(120_000);
   await openApp(page, [{ title: 'Alpha', url: ALPHA }], { awaitPreviews: false }); await openHut(page, 0);
-  await clickHud(page, 'settings'); await page.locator('#avatar-police').check(); await page.locator('#settings button.close-panel').click();
+  await openAvatarSettings(page); await page.locator('#avatar-police').check(); await page.locator('#settings button.close-panel').click();
   const door = (await state(page)).room.doors.find((d: any) => d.kind === 'home') ?? (await state(page)).room.doors[0];
   const doorPoint = { x: door.x, y: 1.15, z: door.z };
   // Found by a deterministic sweep of real App poses against this fixture's actual room: at this pose the boom view places the door pixel on the officer, with the door farther from the camera than the avatar. No geometry is changed/moved for the test.

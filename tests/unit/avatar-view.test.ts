@@ -25,7 +25,7 @@ describe('constants match the live renderer contract', () => {
   test('eye height, pitch clamp and third-person offsets are the requested values', () => {
     expect(EYE_HEIGHT).toBe(1.6);
     expect(PITCH_LIMIT).toBe(1.4);
-    expect(THIRD_PERSON_OFFSET).toEqual({ right: 0.55, up: 2.15, back: 3.0 });
+    expect(THIRD_PERSON_OFFSET).toEqual({ right: 0, up: 1.9, back: 1.2 });
     expect(DEFAULT_PITCH_BIAS).toBe(-0.02);
     expect(MIN_BOOM).toBe(1.2);
     expect(BOOM_MARGIN).toBe(0.2);
@@ -68,21 +68,21 @@ describe('first-person is exactly the current camera child', () => {
 });
 
 describe('third-person offsets stay in rig-local space and yaw with the rig', () => {
-  test('shoulder right +0.55, up 2.15, back +3.00 behind forward, fixed across yaw including π wraparound', () => {
+  test('uses the default side, height and behind offsets across yaw including π wraparound', () => {
     for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2, Math.PI + 0.3, -Math.PI + 0.2, 7 * Math.PI]) {
       const view = avatarView({ avatar: 'doctor', yaw, pitch: 0 });
       expect(view.mode).toBe('third-person');
-      expectVec(view.localPosition, { x: 0.55, y: 2.15, z: 3.0 });
-      expect(view.offset).toEqual({ right: 0.55, up: 2.15, back: 3.0 });
+      expectVec(view.localPosition, { x: 0, y: 1.9, z: 1.2 });
+      expect(view.offset).toEqual({ right: 0, up: 1.9, back: 1.2 });
       // The avatar is a rig child at origin; its yaw is the rig yaw, never the camera pitch/offset.
       expect(view.avatarYaw).toBe(yaw);
       // Forward is local -Z through the same Y rotation Three uses for rig.rotation.y.
       expectVec(view.avatarFacing, { x: -Math.sin(yaw), y: 0, z: -Math.cos(yaw) });
       expectVec(view.cameraRight, { x: Math.cos(yaw), y: 0, z: -Math.sin(yaw) });
       expectVec(view.worldPosition, {
-        x: Math.cos(yaw) * 0.55 + Math.sin(yaw) * 3.0,
-        y: 2.15,
-        z: -Math.sin(yaw) * 0.55 + Math.cos(yaw) * 3.0,
+        x: Math.sin(yaw) * 1.2,
+        y: 1.9,
+        z: Math.cos(yaw) * 1.2,
       });
     }
   });
@@ -90,15 +90,15 @@ describe('third-person offsets stay in rig-local space and yaw with the rig', ()
   test('yaw π faces world +Z for the avatar and places the camera at world -Z behind it', () => {
     const view = avatarView({ avatar: 'police', yaw: Math.PI, pitch: 0 });
     expectVec(view.avatarFacing, { x: 0, y: 0, z: 1 });
-    // Rig-local back (+3 Z) maps to world Z = -3; right (+0.55 X) maps to world X = -0.55.
-    expectVec(view.worldPosition, { x: -0.55, y: 2.15, z: -3.0 });
+    // Rig-local back (+1.2 Z) maps to world Z = -1.2.
+    expectVec(view.worldPosition, { x: 0, y: 1.9, z: -1.2 });
     expectVec(view.cameraRight, { x: -1, y: 0, z: 0 });
   });
 
   test('yaw 0 faces world -Z and places the camera on world +Z behind the avatar', () => {
     const view = avatarView({ avatar: 'farmer', yaw: 0, pitch: 0 });
     expectVec(view.avatarFacing, { x: 0, y: 0, z: -1 });
-    expectVec(view.worldPosition, { x: 0.55, y: 2.15, z: 3.0 });
+    expectVec(view.worldPosition, { x: 0, y: 1.9, z: 1.2 });
   });
 
   test('world matrix equals an actual Three Euler rig with a camera child, not an assumed basis', () => {
@@ -143,8 +143,9 @@ describe('third-person offsets stay in rig-local space and yaw with the rig', ()
 
   test('camera right stays rig-right under pitch and third-person is not mirrored', () => {
     for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
-      const pitchedUp = avatarView({ avatar: 'engineer', yaw, pitch: 1.3 });
-      const pitchedDown = avatarView({ avatar: 'engineer', yaw, pitch: -1.3 });
+      const offsets = { right: 0.55, up: 2.15, back: 3 };
+      const pitchedUp = avatarView({ avatar: 'engineer', yaw, pitch: 1.3, offsets });
+      const pitchedDown = avatarView({ avatar: 'engineer', yaw, pitch: -1.3, offsets });
       expectVec(pitchedUp.localPosition, { x: 0.55, y: 2.15, z: 3.0 });
       expectVec(pitchedDown.localPosition, { x: 0.55, y: 2.15, z: 3.0 });
       expect(pitchedUp.localPosition.x).toBeGreaterThan(0); // never flips to the character's left
@@ -234,10 +235,10 @@ describe('boomFor: full, limited, tie, zero, negative and margin behaviour', () 
     expect(zeroDesired.back).toBe(0); expect(zeroDesired.quality).toBe(1); expect(zeroDesired.limited).toBe(false); expect(zeroDesired.meetsMinimum).toBe(false); // 0 < 1.2
   });
 
-  test('defaults are desired 3.0, margin 0.2, minBack 1.2', () => {
-    expect(boomFor().back).toBe(3.0);
-    expect(boomFor({ available: 2.5 }).back).toBeCloseTo(2.3, 15);
-    expect(boomFor({ available: 1.3 }).meetsMinimum).toBe(false); // 1.1 < 1.2
+  test('defaults are desired 1.2, margin 0.2, minBack 1.2', () => {
+    expect(boomFor().back).toBe(1.2);
+    expect(boomFor({ available: 1.1 }).back).toBeCloseTo(0.9, 15);
+    expect(boomFor({ available: 1.1 }).meetsMinimum).toBe(false); // 0.9 < 1.2
     expect(boomFor({ available: 1.4 }).meetsMinimum).toBe(true); // exactly 1.2
   });
 
@@ -259,7 +260,7 @@ describe('boomFor: full, limited, tie, zero, negative and margin behaviour', () 
 
 describe('third-person view applies boom to local/world camera only, never the avatar', () => {
   test('limited boom sets z to actual allowed distance and exposes metrics; right/up stay fixed', () => {
-    const view = avatarView({ avatar: 'doctor', yaw: 0, pitch: 0, boom: { available: 2.2, margin: 0.2, minBack: 1.2 } });
+    const view = avatarView({ avatar: 'doctor', yaw: 0, pitch: 0, offsets: { right: 0.55, up: 2.15, back: 3 }, boom: { available: 2.2, margin: 0.2, minBack: 1.2 } });
     expectVec(view.localPosition, { x: 0.55, y: 2.15, z: 2.0 });
     expect(view.boom).toMatchObject({ desiredBack: 3.0, available: 2.2, back: 2.0, limited: true, quality: 2.0 / 3.0, shortfall: 1.0, meetsMinimum: true });
     expect(view.offset.back).toBe(2.0);
@@ -279,7 +280,7 @@ describe('third-person view applies boom to local/world camera only, never the a
 
   test('zero and negative boom leave the camera at shoulder/eye height over the avatar plane', () => {
     for (const available of [0, -2]) {
-      const view = avatarView({ avatar: 'police', yaw: Math.PI, pitch: -0.4, boom: { available, margin: 0.2 } });
+      const view = avatarView({ avatar: 'police', yaw: Math.PI, pitch: -0.4, offsets: { right: 0.55, up: 2.15, back: 3 }, boom: { available, margin: 0.2 } });
       expectVec(view.localPosition, { x: 0.55, y: 2.15, z: 0 });
       expect(view.boom?.back).toBe(0); expect(view.boom?.quality).toBe(0);
       expectVec(view.worldPosition, rigLocalToWorld(Math.PI, view.localPosition));
@@ -294,7 +295,7 @@ describe('third-person view applies boom to local/world camera only, never the a
   });
 
   test('horizontal boom metrics distinguish z back from full horizontal vector length', () => {
-    const view = avatarView({ avatar: 'chef', yaw: Math.PI / 2, boom: { available: 2.5, margin: 0.2 } });
+    const view = avatarView({ avatar: 'chef', yaw: Math.PI / 2, offsets: { right: 0.55, up: 2.15, back: 3 }, boom: { available: 2.5, margin: 0.2 } });
     expect(view.horizontalBoom.back).toBeCloseTo(2.3, 15); expect(view.horizontalBoom.right).toBe(0.55);
     const distance = Math.hypot(0.55, 2.3);
     expect(view.horizontalBoom.distance).toBeCloseTo(distance, 15);
@@ -326,7 +327,7 @@ describe('offsets, rig origin and validation', () => {
 
   test('rig origin y is added, leaving avatar floor at that height but camera offset vertical above it', () => {
     const view = avatarView({ avatar: 'doctor', yaw: 0, rigOrigin: { x: 1, y: -3, z: 2 } });
-    expectVec(view.worldPosition, { x: 1 + 0.55, y: -3 + 2.15, z: 2 + 3.0 });
+    expectVec(view.worldPosition, { x: 1, y: -3 + 1.9, z: 2 + 1.2 });
   });
 
   test('invalid avatar values throw with valid ids, while null/omitted are first person', () => {

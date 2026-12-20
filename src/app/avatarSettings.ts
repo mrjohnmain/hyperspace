@@ -1,6 +1,6 @@
 /**
- * The Landscape tab's “Your avatar” fieldset. This is DOM-only and deliberately takes its choices and
- * state through callbacks: SocialSections owns the Landscape tab, while App owns the live avatar, its storage and
+ * The Display tab's “Your avatar” fieldset. This is DOM-only and deliberately takes its choices and
+ * state through callbacks: SocialSections owns the Display tab, while App owns the live avatar, its storage and
  * persistence notice. The catalog is the single source of profession labels and descriptions; this module adds only the
  * “No avatar” option required to get the original first-person view back.
  *
@@ -23,7 +23,7 @@ export interface AvatarSettingsChangeResult {
 
 /** The Settings contract App implements. Called synchronously on radio change, before any account save completes. */
 export interface AvatarSettingsOptions {
-  /** The avatar actually in use now, or null for first person. Re-read whenever the Landscape tab renders/reopens. */
+  /** The avatar actually in use now, or null for first person. Re-read whenever the Display tab renders/reopens. */
   readonly current: () => AvatarId | null;
   /** Try a choice now: build/swap the avatar and write storage, reporting the effective outcome. May throw only unexpectedly; the panel catches it. */
   readonly change: (choice: AvatarId | null) => AvatarSettingsChangeResult;

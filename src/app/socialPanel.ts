@@ -43,7 +43,7 @@ export interface SocialPanelOptions {
   showHelp?(): boolean;
   onShowHelp?(shown: boolean): void;
   /**
-   * The avatar actually in use, or null for first person. With onAvatar, the Landscape tab has a “Your avatar” fieldset.
+   * The avatar actually in use, or null for first person. With onAvatar, the Display tab has a “Your avatar” fieldset.
    * Choices are incurred synchronously when a radio changes; the app builds the avatar, saves it and reports where it was kept.
    */
   currentAvatar?(): AvatarId | null;
@@ -381,7 +381,7 @@ export class SocialSections {
     }
     if (options.onAvatarViewOffset) {
       const offsetSet = d.el('fieldset'); offsetSet.className = 'avatar-view-offset'; offsetSet.append(d.el('legend', 'Avatar position relative to the view'));
-      const initial = options.currentAvatarViewOffset?.() ?? { right: 0.55, up: 2.15, back: 3 };
+      const initial = options.currentAvatarViewOffset?.() ?? { right: 0, up: 1.9, back: 1.2 };
       const specs = [
         { axis: 'right' as const, label: 'Side offset', min: -1.5, max: 1.5, step: 0.05 },
         { axis: 'up' as const, label: 'Height', min: 1.2, max: 3, step: 0.05 },
@@ -399,7 +399,7 @@ export class SocialSections {
     if (options.onAvatar && options.currentAvatar) {
       // Drive options and descriptions from the avatar catalog; SocialSections only supplies live state and the outcome.
       this.avatarFieldset = buildAvatarSettingsFieldset(d.doc, { current: () => options.currentAvatar!(), change: (choice) => options.onAvatar!(choice), signedIn: this.state.signedIn, startupError: options.avatarStartupError?.() ?? null });
-      this.landscape.append(this.avatarFieldset.root);
+      this.display.append(this.avatarFieldset.root);
     }
     if (options.onShowHelp) {
       const input = d.el('input');
@@ -415,7 +415,7 @@ export class SocialSections {
     if (options.onAvatarScale) {
       const sizeSet = d.el('fieldset'); sizeSet.className = 'avatar-size-setting'; sizeSet.append(d.el('legend', 'Avatar size'));
       const row = d.el('label', 'Size'); row.className = 'avatar-size-row';
-      const range = d.el('input'); range.type = 'range'; range.min = '0.3'; range.max = '1.6'; range.step = '0.05'; range.value = String(options.currentAvatarScale?.() ?? 1);
+      const range = d.el('input'); range.type = 'range'; range.min = '0.3'; range.max = '1.6'; range.step = '0.05'; range.value = String(options.currentAvatarScale?.() ?? 0.75);
       const output = d.el('output', `${Math.round(Number(range.value) * 100)}%`);
       range.addEventListener('input', () => { output.textContent = `${Math.round(Number(range.value) * 100)}%`; options.onAvatarScale?.(Number(range.value)); });
       row.append(range, output); sizeSet.append(row); this.display.append(sizeSet);
@@ -426,6 +426,7 @@ export class SocialSections {
       this.environmentNotice,
     );
     swallowEnter(this.landscape);
+    swallowEnter(this.display);
 
     this.state.onChange((change) => this.changed(change));
     this.render();

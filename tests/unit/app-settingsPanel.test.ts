@@ -126,8 +126,8 @@ describe('the Settings panel', () => {
     const display = new SettingsPanel(document.body, {
       state, environments: [], onEnvironment: vi.fn(), closed: vi.fn(),
       currentDevelopmentEnabled: () => true, onDevelopmentEnabled: development,
-      currentAvatarViewOffset: () => ({ right: 0.5, up: 2, back: 3 }), onAvatarViewOffset: offset,
-      currentAvatarScale: () => 1, onAvatarScale: scale,
+      onAvatarViewOffset: offset,
+      onAvatarScale: scale,
       showHelp: () => true, onShowHelp: help,
     });
     display.open('landscape');
@@ -137,11 +137,15 @@ describe('the Settings panel', () => {
     expect(display.root.querySelector('.hud-appearance')).toBeNull();
     expect(display.root.querySelector('.avatar-view-offset')).not.toBeNull();
     expect(display.root.querySelector('#show-help')).not.toBeNull();
+    expect(display.root.querySelector<HTMLInputElement>('#avatar-view-right')!.value).toBe('0');
+    expect(display.root.querySelector<HTMLInputElement>('#avatar-view-up')!.value).toBe('1.9');
+    expect(display.root.querySelector<HTMLInputElement>('#avatar-view-back')!.value).toBe('1.2');
     const distanceBehind = display.root.querySelector<HTMLInputElement>('#avatar-view-back')!;
     expect(distanceBehind.min).toBe('0.5');
     distanceBehind.value = '0.5'; distanceBehind.dispatchEvent(new Event('input'));
     expect(offset).toHaveBeenCalledWith('back', 0.5);
     const avatarSize = display.root.querySelector<HTMLInputElement>('.avatar-size-setting input[type="range"]')!;
+    expect(avatarSize.value).toBe('0.75');
     expect(avatarSize.min).toBe('0.3');
     avatarSize.value = '1.25'; avatarSize.dispatchEvent(new Event('input'));
     expect(scale).toHaveBeenCalledWith(1.25);

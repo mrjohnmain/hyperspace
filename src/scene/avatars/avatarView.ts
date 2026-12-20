@@ -29,7 +29,7 @@ export const EYE_HEIGHT = 1.6;
 /** Exact pitch clamp in App.ts, radians. */
 export const PITCH_LIMIT = 1.4;
 /** Third-person defaults, rig-local metres: character right, above feet, behind the face. */
-export const THIRD_PERSON_OFFSET = Object.freeze({ right: 0.55, up: 2.15, back: 3.0 } as const);
+export const THIRD_PERSON_OFFSET = Object.freeze({ right: 0, up: 1.9, back: 1.2 } as const);
 /** A small downward trim so the figure sits comfortably in frame; pitch input remains independent. */
 export const DEFAULT_PITCH_BIAS = -0.02;
 /** Below this actual back distance a view is cramped; exposed for main policy, never silently enforced. */

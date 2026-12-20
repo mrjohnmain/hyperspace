@@ -230,8 +230,8 @@ export class App {
   private readonly hudOverlay: HudOverlay;
   private hudTransparencyValue = 100;
   private developmentEnabledValue = false;
-  private avatarViewOffset = { right: 0.55, up: 2.15, back: 3 };
-  private avatarScaleValue = 1;
+  private avatarViewOffset = { right: 0, up: 1.9, back: 1.2 };
+  private avatarScaleValue = 0.75;
   /** DOM overlay reported by the current immersive session, if it supports one. */
   private domOverlayState: string | null = null;
   private readonly xrControllers: THREE.Group[] = [];
@@ -271,7 +271,7 @@ export class App {
       }
       const savedDevelopment = storage?.getItem('hyperspace.development.enabled');
       const savedAvatarOffset = storage?.getItem('hyperspace.avatar.view-offset');
-      const savedAvatarScale = Number(storage?.getItem('hyperspace.avatar.scale') ?? 1);
+      const savedAvatarScale = Number(storage?.getItem('hyperspace.avatar.scale') ?? 0.75);
       if (Number.isFinite(savedAvatarScale)) this.avatarScaleValue = Math.max(0.3, Math.min(1.6, savedAvatarScale));
       if (savedAvatarOffset) {
         const parsed = JSON.parse(savedAvatarOffset) as Partial<typeof this.avatarViewOffset>;
@@ -309,7 +309,7 @@ export class App {
     this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
     this.hud.setSpeed(this.speed);
     this.hud.setTransparency(this.hudTransparencyValue);
-    this.hud.setDevelopmentEnabled(this.developmentEnabledValue);
+    this.hud.setDevelopmentEnabled(false);
     this.restoreSpeed();
     this.applyPageSettings();
     this.placeBrand();
@@ -393,7 +393,7 @@ export class App {
           currentDevelopmentEnabled: () => this.developmentEnabledValue,
           onDevelopmentEnabled: (enabled: boolean) => {
             this.developmentEnabledValue = !!enabled;
-                    this.hud.setDevelopmentEnabled(this.developmentEnabledValue);
+            this.hud.setDevelopmentEnabled(this.developmentEnabledValue && this.building !== null);
             this.hudOverlay.setDevelopmentEnabled(this.developmentEnabledValue);
             try { this.storage?.setItem('hyperspace.development.enabled', String(this.developmentEnabledValue)); } catch { /* The switch remains active for this visit. */ }
           },
@@ -2512,8 +2512,14 @@ export class App {
   private bindXr(): void {
     // DOM Overlay is optional: VR must still open on headsets without it. It only carries the
     // HUD keyboard and, in development mode, the two panels; the painted podium keys remain the fallback.
-    const button = VRButton.createButton(this.renderer, vrSessionInit(this.hudOverlay.root));
-    document.body.appendChild(button);
+    const xr = navigator.xr;
+    if (xr) {
+      void xr.isSessionSupported('immersive-vr').then((supported) => {
+        if (supported) document.body.appendChild(VRButton.createButton(this.renderer, vrSessionInit(this.hudOverlay.root)));
+      }).catch((error: unknown) => {
+        console.warn('Could not determine immersive WebXR support:', error);
+      });
+    }
     for (const i of [0, 1]) {
       const controller = this.renderer.xr.getController(i);
       this.rig.add(controller);
@@ -2797,7 +2803,8 @@ export class App {
   }
 
   private updateHud(): void {
-    this.hud.setCrumbs(this.crumbLabels());
+    this.hud.setCrumbs(this.building ? this.crumbLabels() : []);
+    this.hud.setDevelopmentEnabled(this.developmentEnabledValue && this.building !== null);
     this.hud.setEnabled('back', this.nav.previous !== null);
     this.hud.setEnabled('guide', !this.renderer.xr.isPresenting);
     // Typing needs the page, which can't be seen in a headset.
