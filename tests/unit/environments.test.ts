@@ -169,7 +169,8 @@ describe.each(ENVIRONMENT_NAMES)('the %s', (name) => {
     const world = buildWorld(cabins(5), 1, { environment: name });
     expect(world.environment).toBe(name);
     const commonParts = ['ground', 'sky', ...(name === 'cloudCity' ? [] : ['stars']), name === 'moon' || name === 'cloudCity' ? 'earth' : 'moon'];
-    if (name !== 'cloudCity') commonParts.push('path', 'clearing');
+    commonParts.push('path');
+    if (name !== 'cloudCity') commonParts.push('clearing');
     for (const part of commonParts) expect(world.group.getObjectByName(part), part).toBeDefined();
     const boundary = { mountains: 'mountains', island: 'sea', city: 'buildings', cloudCity: 'buildings', moon: 'crater-rim', wasteland: 'ruins' }[name];
     expect(world.group.getObjectByName(boundary), boundary).toBeDefined();
@@ -359,7 +360,7 @@ describe('the floating cloud city', () => {
     expect(walkClouds).toBeGreaterThan(0);
   });
 
-  it('keeps the Cloud City deck free of generic path overlays', () => {
+  it('lays out contrasting futuristic paths across the Cloud City deck', () => {
     const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
     const scenery = world.group.getObjectByName('environment-cloudCity')!;
     const deck = scenery.getObjectByName('ground') as THREE.Mesh;
@@ -370,8 +371,9 @@ describe('the floating cloud city', () => {
     world.group.traverse((object) => {
       if (object instanceof THREE.Mesh && object.name === 'path') paths.push(object);
     });
-    // Cloud City uses the bare deck as its walking surface; no ribbon overlays are rendered.
-    expect(paths).toHaveLength(0);
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.every((path) => path.material === paths[0].material)).toBe(true);
+    expect((paths[0].material as THREE.MeshStandardMaterial).color.getHex()).toBe(0x526f83);
   });
 
   it('builds a separate inhabited tower skyline without cross-scene blue skybridges', () => {

@@ -285,8 +285,16 @@ function planRoom(
     ...(hasBack ? [{ kind: 'exit' as const, label: '' }] : []),
     { kind: 'home', label: '' },
   ];
-  entrance.forEach((door, i) => {
-    const x = (i - (entrance.length - 1) / 2) * ENTRANCE_SPACING;
+  let sideDoorIndex = 0;
+  const sideDoors = entrance.length - 1;
+  entrance.forEach((door) => {
+    const x = door.kind === 'home'
+      ? 0
+      : sideDoors === 1
+        ? -ENTRANCE_SPACING
+        : sideDoorIndex++ === 0
+          ? -ENTRANCE_SPACING
+          : ENTRANCE_SPACING;
     doors.push({ ...door, x, y: DOOR_HEIGHT / 2, z: entryZ, rotationY: Math.PI });
   });
 

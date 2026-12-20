@@ -520,6 +520,7 @@ describe('planBuilding', () => {
     const [room] = plan.rooms;
     expect(room.length).toBe(MIN_ROOM_LENGTH);
     expect(room.doors.map((d) => d.kind)).toEqual(['exit', 'home']);
+    expect(room.doors.find((d) => d.kind === 'home')?.x).toBe(0);
     expect(room.sign.page.items.length).toBeGreaterThan(0);
   });
 
@@ -623,11 +624,12 @@ describe('planBuilding', () => {
     expect(next.rotationY).toBe(0);
   });
 
-  it('spaces the entrance wall evenly, around the middle, without overlap', () => {
+  it('centres the valley door and spaces other entrance doors around it', () => {
     const plan = planBuilding(model({ blocks: manyParas(30) }), measure);
     const entrance = plan.rooms[1].doors.filter((d) => d.kind !== 'next');
     expect(entrance.map((d) => d.kind)).toEqual(['prev', 'exit', 'home']);
-    expect(entrance.map((d) => d.x)).toEqual([-2.4, 0, 2.4]);
+    expect(entrance.find((d) => d.kind === 'home')?.x).toBe(0);
+    expect(entrance.filter((d) => d.kind !== 'home').map((d) => d.x)).toEqual([-2.4, 2.4]);
     for (const door of entrance) expect(Math.abs(door.x) + DOOR_WIDTH / 2).toBeLessThan(ROOM_WIDTH / 2);
   });
 

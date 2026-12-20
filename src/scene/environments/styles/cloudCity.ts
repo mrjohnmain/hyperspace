@@ -139,8 +139,7 @@ export default defineEnvironment({
   terrainHeight: () => 0,
   // No planted trees or tree-like substitutes: the skyline is architectural infrastructure.
   trees: [],
-  // The uninterrupted deck is itself the walking surface; paths are etched into its finish instead.
-  villagePaths: false,
+  villagePaths: true,
   sky: { horizon: 0xd7f0ff, zenith: 0x5c9fda, starBrightness: 0, body: 'earth', shootingStars: false },
   lighting: { sky: 0xc9e8ff, ground: 0x7189a8, skyIntensity: 2.7, moon: 0xffedcf, moonIntensity: 1.25, direction: [-45, 65, 30] },
   build({ dims }) {
@@ -184,8 +183,14 @@ export default defineEnvironment({
     seams.instanceMatrix.needsUpdate = true;
     seams.computeBoundingSphere();
     group.add(seams);
-    // Required by the environment contract; Cloud City deliberately draws no path overlays.
-    const pathMaterial = new THREE.MeshStandardMaterial({ color: 0x809caf, metalness: 0.24, roughness: 0.62 });
+    // A cool alloy finish distinguishes the shared cabin routes from the deck.
+    const pathMaterial = new THREE.MeshStandardMaterial({
+      color: 0x526f83,
+      metalness: 0.58,
+      roughness: 0.34,
+      emissive: 0x102c3d,
+      emissiveIntensity: 0.3,
+    });
 
     // Low clouds ring the platform, with enough clearance that none drift over the cabins or avatar.
     cloudBank(group, deckRadius + 15, -0.5, 60, SEED, true);
