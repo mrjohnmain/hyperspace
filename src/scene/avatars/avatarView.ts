@@ -18,7 +18,7 @@
  * worldRotation has order YXZ because world orientation is rig yaw followed by camera pitch, Q = Qy(yaw) * Qx(pitch).
  *
  * First person (avatar null) is exactly the old child: local (0,1.6,0) and rotation.x = pitch, with no bias.
- * Third person puts the camera on the character's right shoulder (+X local), above the head and behind it (+Z local,
+ * Third person uses a configurable rig-local offset, centered by default, above the feet and behind the face (+Z,
  * opposite forward), and looks with the same independent pitch controls, mildly biased downward by default.
  * The avatar does not aim, scale or move the camera.
  */

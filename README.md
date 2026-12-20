@@ -79,7 +79,7 @@ Desktop controls:
 | Change movement speed | | The slider under the HUD's buttons |
 | Open a door or link | `Space`, `E` or `Enter` | Click it |
 | Back a page | `Backspace` | HUD back button |
-| Return to the valley from a page | | The always-visible **Valley** breadcrumb, or the door in any room |
+| Return to the valley from a page | | The **Valley** breadcrumb inside a cabin, or the return door in any room |
 | Bookmarks | `B` | HUD Bookmarks button |
 | Settings: the landscape, display, friends and feeds | | HUD cog, bottom right |
 | Places: go to another village, a feed's or a friend's | `P` | HUD **Places** (shown once there's a feed or a friend), or an arm of the fingerpost |
@@ -269,8 +269,7 @@ and can be removed like any other rule.
 
 ### Breadcrumbs
 
-The trail at the top left shows the places you've come through. Click one to go straight back to
-it, including in a headset, with the controller. In a headset, the controller ray can pick a crumb just as it can pick the other HUD controls; it is not a separate typing panel.
+Inside a cabin, the trail at the top left shows the places you've come through, starting with **Valley**. Click one to go straight back to it, including in a headset, with the controller. The breadcrumbs stay hidden outside cabins. In a headset, the controller ray can pick a crumb just as it can pick the other HUD controls; it is not a separate typing panel.
 
 The trail is not simply an arrival log:
 
@@ -814,7 +813,7 @@ This came from a saved, real Adafruit **Added to Adafruit Shopping Cart** page f
 
 Development mode is for examining how a cabin was made, especially while developing HyperSpace. It is **on by default** for a new browser profile, but it is not deployment configuration: each person controls it with **Settings → Display → Development tools**, and the preference is saved in that browser. Turning it off hides the two inspection controls without changing the rest of the app. The keyboard-help switch and HUD appearance controls are also in the Display tab; HUD transparency applies to the 3D HUD and its DOM overlays together.
 
-When it is on, two distinct icon buttons appear at the top-left, immediately below the breadcrumbs: **Original** and **Decisions**. When both are enabled they sit evenly side by side. Press either to toggle its panel, press the same one again to close it, or press the other to switch panels. They are real 3D HUD controls: mouse them through the pointer/ray path, or point at them with a WebXR controller and pull the trigger. They work while a headset session is presenting, but a DOM panel in a headset also needs the overlay described below.
+When it is on and you are inside a cabin, two distinct icon buttons appear at the top-left, immediately below the breadcrumbs: **Original** and **Decisions**. They are hidden outside cabins. When both are enabled they sit evenly side by side. Press either to toggle its panel, press the same one again to close it, or press the other to switch panels. They are real 3D HUD controls: mouse them through the pointer/ray path, or point at them with a WebXR controller and pull the trigger. They work while a headset session is presenting, but a DOM panel in a headset also needs the overlay described below.
 
 <p><a href="public/site/images/forms-cabin.jpg"><img src="public/site/images/forms-cabin-800.jpg" width="800" height="450" alt="A HyperSpace cabin for the Fieldfare Market fixture, an invented grocery-style test market, not Tesco: category doors, an entrance-adjacent menu board, posters and a Search form on the central podium, with Original and Decisions buttons on the HUD."></a><br><em>A cabin from the Fieldfare Market fixture, an invented grocery-style test market, not Tesco. The central Search podium, doors and entrance board follow this cabin’s plan.</em></p>
 

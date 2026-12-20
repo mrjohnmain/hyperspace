@@ -50,8 +50,8 @@ test('config on: distinct HUD buttons, toggled by real mouse ray and by centre r
   await openApp(page, [{ title: 'Pico', url: PRODUCT }], { awaitPreviews: false, development: true });
   const outside = await state(page);
   expect(outside.development.enabled).toBe(true);
-  expect(outside.hudShown.originalPage).toBeUndefined();
-  expect(outside.hudShown.decisions).toBeUndefined();
+  expect(outside.hudShown.originalPage).toBe(false);
+  expect(outside.hudShown.decisions).toBe(false);
   await openHut(page, 0);
   const cabin = await state(page);
   expect(cabin.hud.originalPage).toBe(true);
@@ -233,8 +233,8 @@ test('the shipped config exposes Development without a routed override', async (
   await openApp(page, [{ title: 'Validate', url: VALIDATE }], { awaitPreviews: false });
   const outside = await state(page);
   expect(outside.development.enabled).toBe(true);
-  expect(outside.hudShown.originalPage).toBeUndefined();
-  expect(outside.hudShown.decisions).toBeUndefined();
+  expect(outside.hudShown.originalPage).toBe(false);
+  expect(outside.hudShown.decisions).toBe(false);
   await openHut(page, 0);
   const stateAtCabin = await state(page);
   expect(stateAtCabin.hud.originalPage).toBe(true);

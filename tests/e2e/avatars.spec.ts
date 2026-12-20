@@ -108,6 +108,10 @@ test('smoke: selecting each avatar updates Settings, live rig child, camera boom
   expect((await state(page)).avatar.view.mode).toBe('first-person');
   expect((await state(page)).avatar.view.localCamera).toEqual([0, 1.6, 0]);
   await openAvatarSettings(page);
+  await expect(page.locator('#avatar-view-right')).toHaveValue('0');
+  await expect(page.locator('#avatar-view-up')).toHaveValue('1.9');
+  await expect(page.locator('#avatar-view-back')).toHaveValue('1.2');
+  await expect(page.locator('.avatar-size-setting input[type="range"]')).toHaveValue('0.75');
   for (const name of ['Doctor', 'Engineer', 'Police officer', 'Farmer', 'Chef']) {
     const id = name === 'Police officer' ? 'police' : name.toLowerCase();
     await page.locator(`#avatar-${id}`).check();

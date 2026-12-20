@@ -889,10 +889,19 @@ export class Hud {
 
   /** Shows or hides the two review tools without rebuilding the HUD. */
   setDevelopmentEnabled(enabled: boolean): void {
+    let changed = false;
     for (const id of ['originalPage', 'decisions'] as const) {
       const mesh = this.buttons.get(id);
-      if (mesh) mesh.visible = enabled;
+      if (!mesh) continue;
+      if (enabled) {
+        if (this.hidden.delete(id)) changed = true;
+        if (!mesh.visible) { mesh.visible = true; changed = true; }
+      } else {
+        if (!this.hidden.has(id)) { this.hidden.add(id); changed = true; }
+        if (mesh.visible) { mesh.visible = false; changed = true; }
+      }
     }
+    if (changed) this.applyLayout(this.layoutFor(this.hidden));
   }
 
   /** Applies one opacity setting to every visible HUD element, including controls and navigation. */
@@ -960,7 +969,7 @@ export class Hud {
   isShown(id: HudControlId): boolean {
     const mesh = this.buttons.get(id);
     if (!mesh || this.hidden.has(id)) return false;
-    return id === 'restore' ? mesh.visible : !this.collapsedValue;
+    return id === 'restore' ? mesh.visible : mesh.visible && !this.collapsedValue;
   }
 
   /** Whether the controls are put away, leaving only the small arrow to bring them back. */

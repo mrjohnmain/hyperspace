@@ -4,8 +4,8 @@
  * It is intentionally renderer/DOM free. No camera pose is stored in the session/pose: everything here is derived each frame/change from rig + selection.
  *
  * Collision/view policy, chosen for this integration rather than inherited silently:
- *   • default offsets are exactly avatarView's +0.55 right, +2.15 up, +3.00 back; pitch is independent with -0.02 bias, clamped ±1.4.
- *   • the physical boom is the whole horizontal shoulder+back vector, not merely its z component. Its world direction comes from rig yaw.
+ *   • default offsets are avatarView's centred 1.9 m up and 1.2 m back; pitch is independent with -0.02 bias, clamped ±1.4.
+ *   • the physical boom is the whole horizontal side+back vector, not merely its z component. Its world direction comes from rig yaw.
  *   • a camera circle (CAMERA_RADIUS) is pushed to first touch along that vector using the live player-collision solids, actual room walls minus that radius, or the world walk disc.
  *   • clear space keeps the full boom; on a hit it becomes max(0, available - BOOM_CLEARANCE), where available is distance to first contact (boomFor does the same for the full vector).
  *   • if the resulting *back* component is under CRAMPED_BACK (~1.1 m), the view is physically cramped: use the ordinary first-person camera exactly and hide the avatar for this view only. Selection stays chosen and it reappears as soon as the boom is clear again.
@@ -17,7 +17,7 @@ import { CAMERA_RADIUS, BOOM_CLEARANCE, boomCollision, type BoomCollisionResult,
 
 /** Actual back, in metres, below which a third-person view would put the camera too close to read as behind the avatar. Selection remains; only this frame's view falls back. */
 export const CRAMPED_BACK = 0.45;
-/** Minimum height of the boom camera above outdoor terrain at its target, above its desired 2.15 m rig-local height. */
+/** Minimum height of the boom camera above outdoor terrain at its target, above its desired 1.9 m rig-local height. */
 export const TERRAIN_CLEARANCE = 0.25;
 
 /** Optional tuning, all in metres/radians. App normally uses defaults; tests and screenshot diagnosis can vary them without editing view semantics. */
@@ -55,7 +55,7 @@ export interface AvatarCameraInput {
   readonly space?: CollisionSpace;
   /** Outdoor terrain height at world x,z; ignored indoors/first person. */
   readonly heightAt?: (x: number, z: number) => number;
-  /** Indoor ceiling height in metres, if known; caps the raised camera below it. Rooms are normally far above 2.15. */
+  /** Indoor ceiling height in metres, if known; caps the raised camera below it. Rooms are normally far above 1.9. */
   readonly ceilingHeight?: number;
   /** Constant overrides, merged with defaults. */
   readonly constants?: Partial<AvatarCameraConstants>;
@@ -197,8 +197,8 @@ export interface AvatarAimResult {
 
 /**
  * Solves rig yaw/stored pitch so the *actual boom camera* (after collision/fallback) looks at a world point.
- * A naive rig-eye yaw is wrong up to the shoulder offset's angle; instead we iterate: measured camera position → yaw/pitch toward target → reboom.
- * A few iterations settle normal distances because the offset is ≤3 m; this runs only on aim/debug actions, never per frame. First person solves exactly in one step, and a fallback view is the ordinary eye camera.
+ * A naive rig-eye yaw is wrong when a side/back offset is used; instead we iterate: measured camera position → yaw/pitch toward target → reboom.
+ * A few iterations settle normal distances; this runs only on aim/debug actions, never per frame. First person solves exactly in one step, and a fallback view is the ordinary eye camera.
  * Returns the solved pose and final camera output; App still assigns rig yaw/pitch itself and calls applyOrientation.
  */
 export function aimAvatarCamera(input: {
