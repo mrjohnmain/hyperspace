@@ -84,13 +84,18 @@ test('original page: script-free document, response URL, scrollable sandboxed in
   const errors = watchForErrors(page);
   await openApp(page, [{ title: 'Pico', url: PRODUCT }], { awaitPreviews: false, development: true });
   await openHut(page, 0);
+  await clickHud(page, 'originalPage');
+  const loadedFrame = page.frameLocator('#development-original-frame');
+  await expect(loadedFrame.locator('img')).toHaveCount(1);
+  await expect.poll(() => loadedFrame.locator('img').evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await clickHud(page, 'originalPage');
   // Older fixtures/caches without source: panel says so, no fake page.
   expect(await page.evaluate(() => (window as any).__vrb.clearDevelopmentSource())).toBeTruthy();
   await clickHud(page, 'originalPage');
   await expect(page.locator('#development-original-missing')).toBeVisible();
   await expect(page.locator('#development-original-missing')).toContainText('source document');
   await expect(page.locator('#development-original-frame')).toBeHidden();
-  // With source (as Stream A will add): exact document in a sandbox with no allowances.
+  // With source: exact document in a sandbox that permits no scripts, forms or navigation.
   const srcdoc = '<!doctype html><html><head><title>Original fixture</title><style>h1{color:rgb(12,34,56)}</style></head><body><h1>Original fixture page</h1><p>Layout words</p><script>window.__pwned = (window.__pwned || 0) + 1</script><form action="/shop/cart/add" method="post"><input name="qty" value="9"><button>Add 9</button></form><a href="/shop/cart">Basket link</a></body></html>';
   expect(await page.evaluate(([doc, url]) => (window as any).__vrb.setDevelopmentSource(doc, url), [srcdoc, 'https://127.0.0.1:4610/shop/product/pico?final=1'])).toBeTruthy();
   await expect(page.locator('#development-original-frame')).toBeVisible();
@@ -104,7 +109,7 @@ test('original page: script-free document, response URL, scrollable sandboxed in
   expect(await frame.locator('h1').evaluate((h) => getComputedStyle(h).color)).toBe('rgb(12, 34, 56)');
   expect(await frame.locator('button').getAttribute('formaction')).toBeNull();
   const frameEl = page.locator('#development-original-frame');
-  await expect(frameEl).toHaveAttribute('sandbox', '');
+  await expect(frameEl).toHaveAttribute('sandbox', 'allow-same-origin');
   // The frame is not interactive: its CSS pointer-events are none, and the panel scrolls over a scaled copy.
   expect(await frameEl.evaluate((f) => getComputedStyle(f).pointerEvents)).toBe('none');
   // A link click cannot navigate the app or the frame; click lands on the panel/frame wrapper, not the link.

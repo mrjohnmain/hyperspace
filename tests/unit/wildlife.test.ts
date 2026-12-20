@@ -26,7 +26,7 @@ const { HUT_DEPTH, HUT_WIDTH } = await import('../../src/layout/village');
 const style = { title: 'Door', background: '#112233', font: 'serif' };
 const cabins = (count: number) => Array.from({ length: count }, (_, i) => ({ ...style, title: `Site ${i}` }));
 /** Every environment creatures are made for, whether or not it's been built yet. */
-const HABITATS = ['mountains', 'island', 'city', 'moon', 'wasteland'];
+const HABITATS = ['mountains', 'island', 'city', 'cloudCity', 'moon', 'wasteland'];
 const ENVIRONMENTS_HERE = HABITATS.filter((name) => (ENVIRONMENT_NAMES as readonly string[]).includes(name));
 
 type World = ReturnType<typeof buildWorld>;
@@ -57,7 +57,7 @@ describe('creature styles', () => {
   it('are all found, each with a different name, and live somewhere', () => {
     const names = CREATURE_ADAPTERS.map((adapter) => adapter.style);
     expect(new Set(names).size).toBe(names.length);
-    for (const name of HABITATS) expect(defaultWildlifeRegistry.livingIn(name).length, name).toBeGreaterThanOrEqual(3);
+    for (const name of HABITATS) expect(defaultWildlifeRegistry.livingIn(name).length, name).toBeGreaterThanOrEqual(name === 'cloudCity' ? 2 : 3);
   });
 
   it('are appropriate to where they live: aliens only on the moon, and only aliens there', () => {
@@ -68,6 +68,7 @@ describe('creature styles', () => {
     expect(living('mountains')).toEqual(expect.arrayContaining(['deer', 'rabbit', 'owl']));
     expect(living('island')).toEqual(expect.arrayContaining(['crab', 'seagull', 'turtle']));
     expect(living('city')).toEqual(expect.arrayContaining(['pigeon', 'bat']));
+    expect(living('cloudCity').sort()).toEqual(['maintenanceDrone', 'shuttlecraft']);
     expect(living('wasteland')).toEqual(expect.arrayContaining(['rat', 'vulture']));
   });
 
@@ -103,6 +104,17 @@ describe('creature styles', () => {
     const box = new THREE.Box3().setFromObject(model);
     expect(box.max.y).toBeLessThan(2.2);
     expect(box.min.y).toBeGreaterThan(-0.35);
+  });
+
+  it('models the Cloud City shuttlecraft as a winged craft, not a flying saucer', () => {
+    const adapter = defaultWildlifeRegistry.byStyle('shuttlecraft')!;
+    const model = assembleCreature(adapter, 1, createCreatureMaterials());
+    const bounds = new THREE.Box3().setFromObject(model);
+    const size = bounds.getSize(new THREE.Vector3());
+    expect(size.x).toBeGreaterThan(size.z * 1.1); // swept wings span wider than the fuselage length
+    let movingParts = 0;
+    model.traverse((object) => { if (object.userData.motion?.kind === 'spin') movingParts++; });
+    expect(movingParts).toBe(0); // no spinning saucer ring
   });
 
   it('give a colour that glows for the moon\'s creatures, so they show in the dark', () => {

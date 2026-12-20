@@ -57,6 +57,33 @@ const USER_AGENT = 'Mozilla/5.0 (compatible; HyperSpace/0.1; +webxr)';
 const ALLOWED_PORTS = new Set(['', '80', '443', '8080', '8443']);
 const DEFAULTS = { maxBytes: 25 * 1024 * 1024, timeoutMs: 15_000, deadlineMs: 60_000, maxRedirects: 5 };
 
+/** Shared cache for public, non-cookie site assets. Personalized jar responses never enter it. */
+const ASSET_CACHE_TTL_MS = 60 * 60 * 1000;
+const ASSET_CACHE_MAX_ENTRIES = 512;
+const ASSET_CACHE_MAX_BYTES = 96 * 1024 * 1024;
+const assetCache = new Map<string, { result: FetchResult; expires: number; bytes: number }>();
+let assetCacheBytes = 0;
+function cachedAsset(key: string): FetchResult | null {
+  const entry = assetCache.get(key);
+  if (!entry) return null;
+  if (entry.expires <= Date.now()) { assetCache.delete(key); assetCacheBytes -= entry.bytes; return null; }
+  assetCache.delete(key); assetCache.set(key, entry); // LRU
+  return entry.result;
+}
+function rememberAsset(key: string, result: FetchResult): void {
+  if (result.status !== 200 || !/^(image\/|font\/|text\/css|text\/javascript|application\/javascript|application\/x-javascript)/i.test(result.contentType) || result.body.length > 8 * 1024 * 1024) return;
+  const previous = assetCache.get(key);
+  if (previous) assetCacheBytes -= previous.bytes;
+  const entry = { result, expires: Date.now() + ASSET_CACHE_TTL_MS, bytes: result.body.length };
+  assetCache.delete(key); assetCache.set(key, entry); assetCacheBytes += entry.bytes;
+  while (assetCache.size > ASSET_CACHE_MAX_ENTRIES || assetCacheBytes > ASSET_CACHE_MAX_BYTES) {
+    const oldest = assetCache.keys().next().value as string | undefined;
+    if (!oldest) break;
+    const removed = assetCache.get(oldest)!; assetCache.delete(oldest); assetCacheBytes -= removed.bytes;
+  }
+}
+
+
 const blocked = new BlockList();
 for (const [net, bits] of [
   ['0.0.0.0', 8],
@@ -277,14 +304,17 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ProxyO
   const jarKeyForRequest = jarred ? jarKey(token as string, callerKey ?? `ip:${req.socket.remoteAddress ?? 'unknown'}`) : undefined;
 
   try {
-    const result = jarred
+    const assetKey = new URL(target).href;
+    const cached = jarred ? null : cachedAsset(assetKey);
+    const result = cached ?? (jarred
       ? await locks.locked(`${jarKeyForRequest}|${new URL(target).origin}`, () => siteFetch(target, {
           ...options,
           jar: options.jar,
           jarKey: jarKeyForRequest,
           origin: new URL(target).origin,
         }))
-      : await guardedFetch(target, options);
+      : await guardedFetch(target, options));
+    if (!jarred && !cached) rememberAsset(assetKey, result);
     const personalized = jarred
       ? (result as Awaited<ReturnType<typeof siteFetch>>).cookieMetadata.usedCookies
         || (result as Awaited<ReturnType<typeof siteFetch>>).cookieMetadata.receivedSetCookie
@@ -297,7 +327,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, options: ProxyO
     res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
     // A jarred response is per-browser state, even when the site sent no explicit cookies this time.
-    res.setHeader('Cache-Control', personalized ? 'private, no-store' : 'private, max-age=300');
+    res.setHeader('Cache-Control', personalized ? 'private, no-store' : 'public, max-age=3600, stale-while-revalidate=86400');
     if (personalized) res.setHeader('X-HyperSpace-Personalized', '1');
     res.end(result.body);
   } catch (err) {

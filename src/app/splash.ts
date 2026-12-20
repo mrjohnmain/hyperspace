@@ -10,16 +10,16 @@ const HIDDEN = 'hidden';
 
 /** Keys and what they do, for the desktop. */
 const CONTROLS: [string[], string][] = [
-  [['↑', '↓', 'W', 'S'], 'Walk, holding Shift to run'],
-  [['←', '→', 'A', 'D'], 'Turn, or drag with the mouse (M for mouse look)'],
+  [['W', 'S', '↑', '↓'], 'Walk forward and backward'],
+  [['A', 'D', '←', '→'], 'Turn left and right, or drag with the mouse (M for mouse look)'],
   [['Shift', '←', '→'], 'Step sideways'],
   [['Shift', '↑', '↓'], 'Look up and down'],
-  [['Space', 'Click'], 'Open the door or link the ring is on'],
+  [['Space', 'E', 'Enter', 'Click'], 'Open the door or link the ring is on'],
   [['Backspace'], 'Back a page'],
-  [['H'], 'Back to the valley'],
-  [['O'], 'Return to where you started'],
-  [['N'], 'Bookmarks: move to a cabin, or add, rename and reorder sites'],
-  [['?'], 'Show this again'],
+  [['B'], 'Bookmarks: move to a cabin, or add, rename and reorder sites'],
+  [['P'], 'Places: move to a feed or a friend'],
+  [['U'], 'Hide or restore the HUD controls'],
+  [['?'], 'Show this guide again; use the HUD ? button too'],
 ];
 
 /** Whether to greet someone as the app starts. Storage that can't be read means greeting them. */

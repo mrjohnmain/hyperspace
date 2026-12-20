@@ -1,5 +1,5 @@
 /**
- * Environments: the mountain valley, the island, the city park, the moon and the wasteland. Built against a stand-in canvas,
+ * Environments: the mountain valley, the island, the city park, the floating cloud city, the moon and the wasteland. Built against a stand-in canvas,
  * as the other scene tests are, so that every texture made can be checked for being freed.
  */
 import * as THREE from 'three';
@@ -86,8 +86,8 @@ function memoryStorage(initial: Record<string, string> = {}) {
 
 describe('the environments on offer', () => {
   it('are listed with labels, the mountains first and the default', () => {
-    expect(ENVIRONMENTS.map((e) => e.name)).toEqual(['mountains', 'island', 'city', 'moon', 'wasteland']);
-    expect(ENVIRONMENTS.map((e) => e.label)).toEqual(['Mountain valley', 'Island', 'City park', 'The Moon', 'Wasteland']);
+    expect(ENVIRONMENTS.map((e) => e.name)).toEqual(['mountains', 'island', 'city', 'cloudCity', 'moon', 'wasteland']);
+    expect(ENVIRONMENTS.map((e) => e.label)).toEqual(['Mountain valley', 'Island', 'City park', 'Floating cloud city', 'The Moon', 'Wasteland']);
     expect(environmentLabel('city')).toBe('City park');
     expect(environmentLabel('moon')).toBe('The Moon');
     expect(DEFAULT_CONFIG.world.environment).toBe('mountains');
@@ -124,7 +124,7 @@ describe('the environment setting', () => {
   it('reports and ignores one there is not', () => {
     const { config, problems } = parseConfig({ world: { environment: 'volcano' } });
     expect(config.world.environment).toBe('mountains');
-    expect(problems).toEqual(['world.environment should be one of mountains, island, city, moon, wasteland']);
+    expect(problems).toEqual(['world.environment should be one of mountains, island, city, cloudCity, moon, wasteland']);
     expect(parseConfig({ world: { environment: 3 } }).problems).toEqual(['world.environment should be a string']);
   });
 });
@@ -168,8 +168,10 @@ describe.each(ENVIRONMENT_NAMES)('the %s', (name) => {
   it('builds ground, clearing, paths and a boundary, and says what it is', () => {
     const world = buildWorld(cabins(5), 1, { environment: name });
     expect(world.environment).toBe(name);
-    for (const part of ['ground', 'clearing', 'path', 'sky', 'stars', name === 'moon' ? 'earth' : 'moon']) expect(world.group.getObjectByName(part), part).toBeDefined();
-    const boundary = { mountains: 'mountains', island: 'sea', city: 'buildings', moon: 'crater-rim', wasteland: 'ruins' }[name];
+    const commonParts = ['ground', 'sky', ...(name === 'cloudCity' ? [] : ['stars']), name === 'moon' || name === 'cloudCity' ? 'earth' : 'moon'];
+    if (name !== 'cloudCity') commonParts.push('path', 'clearing');
+    for (const part of commonParts) expect(world.group.getObjectByName(part), part).toBeDefined();
+    const boundary = { mountains: 'mountains', island: 'sea', city: 'buildings', cloudCity: 'buildings', moon: 'crater-rim', wasteland: 'ruins' }[name];
     expect(world.group.getObjectByName(boundary), boundary).toBeDefined();
     world.tick(0);
     world.tick(1.5);
@@ -225,7 +227,7 @@ describe.each(ENVIRONMENT_NAMES)('the %s', (name) => {
     const world = buildWorld(cabins(3), 1, { environment: name });
     const ground = world.group.getObjectByName('ground') as THREE.Mesh;
     const position = ground.geometry.getAttribute('position');
-    for (let i = 0; i < position.count; i += 997) expect(position.getY(i)).toBeCloseTo(world.heightAt(position.getX(i), position.getZ(i)), 4);
+    for (let i = 0; i < position.count; i += 997) expect(position.getY(i) + ground.position.y).toBeCloseTo(world.heightAt(position.getX(i), position.getZ(i)), 4);
     const grove = world.group.getObjectByName('trees') as THREE.Group;
     for (const tree of grove.children) expect(tree.position.y).toBeCloseTo(world.heightAt(tree.position.x, tree.position.z));
   });
@@ -277,6 +279,123 @@ const LANDS = {
     { key: 'friend:c', kind: 'friend' as const, title: 'C', count: 15 },
   ],
 };
+
+describe('the floating cloud city', () => {
+  it('keeps the clean deck, cabins and walking surface on the same level', () => {
+    const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
+    const scenery = world.group.getObjectByName('environment-cloudCity')!;
+    const deck = scenery.getObjectByName('ground') as THREE.Mesh;
+    const deckMaterial = deck.material as THREE.MeshStandardMaterial;
+    const deckTop = deck.position.y;
+    expect(world.huts).toHaveLength(12);
+    expect(scenery.position.y).toBe(0);
+    expect(world.heightAt(0, 0)).toBe(0);
+    expect(deckTop).toBe(0);
+    expect(deck.userData.surface).toBe('porcelain-alloy');
+    expect(deckMaterial.color.getHex()).toBe(0x90afc0);
+    expect(deckMaterial.map).toBeNull();
+    for (const hut of world.huts) {
+      expect(hut.group.position.y).toBe(deckTop);
+      const bounds = new THREE.Box3().setFromObject(hut.group);
+      expect(bounds.min.y).toBeGreaterThanOrEqual(deckTop - 0.02);
+      expect(bounds.max.y).toBeGreaterThan(deckTop + 1);
+    }
+  });
+
+  it('does not use dirt, gravel, sand or brick-paver ground textures', () => {
+    const painted = paintedBy(() => buildWorld(cabins(12), 1, { environment: 'cloudCity' }));
+    for (const painter of ['paintPavers', 'paintGravel', 'paintSand', 'paintGrass', 'paintCrackedEarth']) {
+      expect(painted, painter).not.toContain(painter);
+    }
+  });
+
+  it('uses architectural beacons instead of any trees or pine-shaped scenery', () => {
+    const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
+    const scenery = world.group.getObjectByName('environment-cloudCity')!;
+    expect(world.trees).toHaveLength(0);
+    expect(treesFor(defaultEnvironmentRegistry.environmentFor('cloudCity'), TREE_ADAPTERS)).toEqual([]);
+    expect(scenery.getObjectByName('trees')).toBeUndefined();
+    expect(scenery.getObjectByName('architectural-beacons')).toBeDefined();
+    expect(scenery.getObjectByName('buildings')).toBeDefined();
+    const palmParts: THREE.Object3D[] = [];
+    world.group.traverse((object) => {
+      if (object.name.startsWith('palm-')) palmParts.push(object);
+    });
+    expect(palmParts).toEqual([]);
+  });
+
+  it('keeps low clouds below head height and puts several cloud layers behind the city', () => {
+    const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
+    const scenery = world.group.getObjectByName('environment-cloudCity')!;
+    const banks: THREE.InstancedMesh[] = [];
+    scenery.traverse((object) => {
+      if (object instanceof THREE.InstancedMesh && object.userData.cloudPuff === true) banks.push(object);
+    });
+    expect(banks.filter((bank) => bank.userData.walkArea === true)).toHaveLength(1);
+    expect(banks.filter((bank) => bank.userData.walkArea !== true)).toHaveLength(3);
+    const starfield = world.group.getObjectByName('starfield') as THREE.Group;
+    expect(starfield.children).toHaveLength(0);
+    expect(world.group.getObjectByName('earth')).toBeDefined();
+  });
+
+  it('keeps every cloud puff in the walking area below half a doorway', () => {
+    const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
+    const scenery = world.group.getObjectByName('environment-cloudCity')!;
+    let walkClouds = 0;
+    const transform = new THREE.Matrix4();
+    const position = new THREE.Vector3();
+    const rotation = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    scenery.traverse((object) => {
+      if (!(object instanceof THREE.InstancedMesh) || object.userData.cloudPuff !== true || object.userData.walkArea !== true) return;
+      for (let i = 0; i < object.count; i++) {
+        object.getMatrixAt(i, transform);
+        transform.decompose(position, rotation, scale);
+        walkClouds++;
+        expect(position.y + scale.y).toBeLessThanOrEqual(0.9 + 1e-6);
+        expect(Math.hypot(position.x, position.z) - Math.max(scale.x, scale.z)).toBeGreaterThan(world.dims.walkRadius);
+      }
+    });
+    expect(walkClouds).toBeGreaterThan(0);
+  });
+
+  it('keeps the Cloud City deck free of generic path overlays', () => {
+    const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
+    const scenery = world.group.getObjectByName('environment-cloudCity')!;
+    const deck = scenery.getObjectByName('ground') as THREE.Mesh;
+    const deckMaterial = deck.material as THREE.MeshStandardMaterial;
+    expect(deckMaterial.map).toBeNull();
+    expect(deckMaterial.color.getHex()).toBe(0x90afc0);
+    const paths: THREE.Mesh[] = [];
+    world.group.traverse((object) => {
+      if (object instanceof THREE.Mesh && object.name === 'path') paths.push(object);
+    });
+    // Cloud City uses the bare deck as its walking surface; no ribbon overlays are rendered.
+    expect(paths).toHaveLength(0);
+  });
+
+  it('builds a separate inhabited tower skyline without cross-scene blue skybridges', () => {
+    const world = buildWorld(cabins(12), 1, { environment: 'cloudCity' });
+    const scenery = world.group.getObjectByName('environment-cloudCity')!;
+    const towers = scenery.getObjectByName('buildings') as THREE.Group;
+    const towerBodies = towers.getObjectByName('tower-bodies') as THREE.InstancedMesh;
+    const towerIslands = towers.getObjectByName('tower-islands') as THREE.InstancedMesh;
+    const windows = towers.getObjectByName('tower-window-bands') as THREE.InstancedMesh;
+    expect(towerBodies.count).toBeGreaterThan(8);
+    expect(towerIslands.count).toBe(towerBodies.count);
+    expect(windows.count).toBeGreaterThan(towerBodies.count);
+    const crossSceneBars: THREE.Object3D[] = [];
+    towers.traverse((object) => {
+      if (!(object instanceof THREE.Mesh) || object instanceof THREE.InstancedMesh) return;
+      const bounds = new THREE.Box3().setFromObject(object);
+      const size = bounds.getSize(new THREE.Vector3());
+      if (Math.max(size.x, size.z) > 20 && size.y < 1) crossSceneBars.push(object);
+    });
+    expect(crossSceneBars).toEqual([]);
+    expect(scenery.getObjectByName('path')).toBeUndefined();
+    expect(scenery.getObjectByName('clearing')).toBeUndefined();
+  });
+});
 
 describe('the size of every world', () => {
   it('follows the content: the walk ends a modest margin beyond the furthest cabin, and no less than a minimum', () => {
@@ -372,7 +491,7 @@ describe('the size of every world', () => {
         const g = o.geometry;
         triangles += (g.index ? g.index.count : g.getAttribute('position').count) / 3;
       });
-      expect(meshes).toBeLessThan(16);
+      expect(meshes).toBeLessThan(22);
       expect(triangles).toBeLessThan(200_000);
     });
   });

@@ -85,9 +85,12 @@ describe('the Settings panel', () => {
     panel.open();
     expect(panel.isOpen).toBe(true);
     expect(panel.currentTab).toBe('landscape');
-    expect($$('[role="tab"]').map((tab) => tab.textContent)).toEqual(['Landscape', 'Friends', 'Feeds', 'Profile']);
+    expect($$('[role="tab"]').map((tab) => tab.textContent)).toEqual(['Landscape', 'Display', 'Friends', 'Feeds', 'Profile']);
     expect(document.activeElement).toBe($('#settings-tab-landscape'));
     expect($('#settings-pane-friends').hidden).toBe(true);
+    key($('[role="tablist"]'), 'ArrowRight');
+    expect(panel.currentTab).toBe('display');
+    expect($('#settings-pane-display').hidden).toBe(false);
     key($('[role="tablist"]'), 'ArrowRight');
     expect(panel.currentTab).toBe('friends');
     expect(document.activeElement).toBe($('#settings-tab-friends'));
@@ -111,6 +114,37 @@ describe('the Settings panel', () => {
     panel.open('feeds');
     expect(panel.currentTab).toBe('feeds');
     expect(document.activeElement).toBe($('#settings-tab-feeds'));
+  });
+
+  it('keeps development, keyboard, HUD and avatar-view controls together on Display', () => {
+    const development = vi.fn();
+    const offset = vi.fn();
+    const scale = vi.fn();
+    const help = vi.fn();
+    // Build a panel with the presentation controls supplied by App.
+    const state = new SocialState({ account: noAccounts, client: new SocialClient(mockFetch({}).fetch), storage: memoryStorage() });
+    const display = new SettingsPanel(document.body, {
+      state, environments: [], onEnvironment: vi.fn(), closed: vi.fn(),
+      currentDevelopmentEnabled: () => true, onDevelopmentEnabled: development,
+      currentAvatarViewOffset: () => ({ right: 0.5, up: 2, back: 3 }), onAvatarViewOffset: offset,
+      currentAvatarScale: () => 1, onAvatarScale: scale,
+      showHelp: () => true, onShowHelp: help,
+    });
+    display.open('landscape');
+    expect(display.root.querySelector('#settings-pane-landscape')!.querySelector('.development-tools-setting')).toBeNull();
+    display.open('display');
+    expect(display.root.querySelector('.development-tools-setting')).not.toBeNull();
+    expect(display.root.querySelector('.hud-appearance')).toBeNull();
+    expect(display.root.querySelector('.avatar-view-offset')).not.toBeNull();
+    expect(display.root.querySelector('#show-help')).not.toBeNull();
+    const distanceBehind = display.root.querySelector<HTMLInputElement>('#avatar-view-back')!;
+    expect(distanceBehind.min).toBe('0.5');
+    distanceBehind.value = '0.5'; distanceBehind.dispatchEvent(new Event('input'));
+    expect(offset).toHaveBeenCalledWith('back', 0.5);
+    const avatarSize = display.root.querySelector<HTMLInputElement>('.avatar-size-setting input[type="range"]')!;
+    expect(avatarSize.min).toBe('0.3');
+    avatarSize.value = '1.25'; avatarSize.dispatchEvent(new Event('input'));
+    expect(scale).toHaveBeenCalledWith(1.25);
   });
 
   it('closes on Escape, on Close, and on a press outside it, but not on one inside', async () => {
@@ -167,7 +201,7 @@ describe('the Settings panel', () => {
     const { panel, $$ } = setup({ account: noAccounts });
     panel.open('profile');
     expect(panel.currentTab).toBe('landscape');
-    expect($$('[role="tab"]').map((tab) => tab.textContent)).toEqual(['Landscape', 'Friends', 'Feeds']);
+    expect($$('[role="tab"]').map((tab) => tab.textContent)).toEqual(['Landscape', 'Display', 'Friends', 'Feeds']);
     expect(panel.root.querySelector('.account')).toBeNull();
     expect(panel.root.querySelector('.sign-out')).toBeNull();
     expect(panel.root.querySelector('.profile-pane')).toBeNull();

@@ -77,8 +77,9 @@ describe('all five adapters build independently, deterministically and legally',
       // Real merged meshes: one per colour, all named/tagged, vertex-coloured, flat-shaded, finite and indexed-free.
       expect(group.children.length).toBeGreaterThanOrEqual(8);
       const seenColors = new Set<number>();
-      for (const object of group.children) {
-        const mesh = object as THREE.Mesh;
+      const builtMeshes = meshes(group);
+      for (const object of builtMeshes) {
+        const mesh = object;
         expect(mesh.isMesh).toBe(true);
         expect(mesh.name).toMatch(new RegExp(`^avatar-${adapter.id}-[0-9a-f]{6}$`));
         expect(mesh.userData.avatarId).toBe(adapter.id);
@@ -102,7 +103,7 @@ describe('all five adapters build independently, deterministically and legally',
         expect(material.flatShading).toBe(true);
         expect(material.map).toBeNull(); // no textures/images
       }
-      expect(seenColors.size).toBe(group.children.length); // one mesh per colour, no unmerged leftovers
+      expect(builtMeshes.length).toBeGreaterThanOrEqual(seenColors.size); // shared colours can occur in independently animated joints
       expect(meshTags(group).sort()).toEqual([...group.userData.parts].sort()); // mesh tags == adapter parts exactly
       group.dispose();
     });
@@ -147,16 +148,16 @@ describe('all five adapters build independently, deterministically and legally',
   }
 });
 
-function meshTags(group: THREE.Group): string[] {
-  return group.children.flatMap((object) => (object as THREE.Mesh).userData.tags as string[]);
+function meshes(group: THREE.Group): THREE.Mesh[] {
+  const found: THREE.Mesh[] = []; group.traverse((object) => { if ((object as THREE.Mesh).isMesh) found.push(object as THREE.Mesh); }); return found;
 }
+function meshTags(group: THREE.Group): string[] { return meshes(group).flatMap((object) => object.userData.tags as string[]); }
 
 function snapshot(group: THREE.Group) {
   return {
     name: group.name,
     userData: group.userData,
-    children: group.children.map((object) => {
-      const mesh = object as THREE.Mesh;
+    children: meshes(group).map((mesh) => {
       const geometry = mesh.geometry;
       return {
         name: mesh.name,
@@ -310,15 +311,15 @@ describe('profession discriminators survive beyond the shared body', () => {
   });
 });
 
-function meshColors(group: THREE.Group): number[] { return group.children.map((object) => (object as THREE.Mesh).userData.color as number); }
+function meshColors(group: THREE.Group): number[] { return meshes(group).map((object) => object.userData.color as number); }
 function snapshotCalls(calls: RecordedCall[]) { return calls.map((call) => ({ method: call.method, tag: call.tag, color: call.color, args: JSON.parse(JSON.stringify(call.args)) })); }
 
 describe('built avatars are disposable and failures do not leak geometry', () => {
   test('dispose frees each mesh geometry once and the shared material once; second call is a no-op', () => {
     for (const adapter of adapters) {
       const group = assembleAvatar(adapter);
-      const geometries = group.children.map((object) => (object as THREE.Mesh).geometry);
-      const materials = [...new Set(group.children.map((object) => (object as THREE.Mesh).material as THREE.Material))];
+      const geometries = meshes(group).map((object) => object.geometry);
+      const materials = [...new Set(meshes(group).map((object) => object.material as THREE.Material))];
       const geometrySpies = geometries.map((g) => vi.spyOn(g, 'dispose'));
       const materialSpies = materials.map((m) => vi.spyOn(m, 'dispose'));
       group.dispose();

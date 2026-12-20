@@ -70,7 +70,7 @@ function inputModeFor(type: string): string {
 }
 
 const OPEN_KEYS = new Set(['Space', 'KeyE', 'Enter']);
-const MOVEMENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+const MOVEMENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyW', 'KeyA', 'KeyS', 'KeyD']);
 /** A press that moves less than this is a click rather than a drag. */
 const DRAG_THRESHOLD_PX = 5;
 /** The HUD is close, and a longer reach than this would only risk hitting something behind it. */
@@ -95,6 +95,7 @@ const CABIN_RISE_MS = 700;
 const CABIN_RISE_FROM = -5.5;
 const CONCURRENT_DOOR_LOOKUPS = 3;
 const SPEED_KEY = 'vr-browser.speed';
+const HUD_OPACITY_KEY = 'hyperspace.hud.opacity';
 const ARRIVAL_X = 0.2;
 /**
  * Visual screenshot tuning on top of the contract's initial -0.02 rad pitch bias: at the close 3 m boom, -0.02 frames the head/torso but cuts the feet on a 1600×900 view.
@@ -196,7 +197,9 @@ export class App {
   /** Multiplies the walking speed, set with the slider on the HUD. */
   private speed = config().movement.defaultSpeed;
   private draggingSlider = false;
+  private draggingTransparencySlider = false;
   private readonly controllerOnSlider = new Set<THREE.Group>();
+  private readonly controllerOnTransparencySlider = new Set<THREE.Group>();
   /** Whether they come by themselves. Tests that compare pictures of the sky turn this off. */
   private shootingStars = true;
   /** Whether the stars and moon move. Tests that compare pictures keep them still. */
@@ -225,6 +228,10 @@ export class App {
   private hovered: RayHit | null = null;
 
   private readonly hudOverlay: HudOverlay;
+  private hudTransparencyValue = 100;
+  private developmentEnabledValue = false;
+  private avatarViewOffset = { right: 0.55, up: 2.15, back: 3 };
+  private avatarScaleValue = 1;
   /** DOM overlay reported by the current immersive session, if it supports one. */
   private domOverlayState: string | null = null;
   private readonly xrControllers: THREE.Group[] = [];
@@ -254,6 +261,24 @@ export class App {
     this.environmentName = startingEnvironment(storage, config().world.environment);
     this.layoutName = startingLayout(storage, config().world.layout);
     this.treeDensityValue = startingTreeDensity(social?.signedIn ? social.settings.treeDensity : undefined, storage);
+    try {
+      const savedOpacity = storage?.getItem(HUD_OPACITY_KEY);
+      if (savedOpacity !== null && savedOpacity !== undefined) this.hudTransparencyValue = Math.max(25, Math.min(100, Number(savedOpacity) || 100));
+      else {
+        // Migrate the former 0–85% transparency preference to the new 25–100% opacity scale.
+        const oldTransparency = Number(storage?.getItem('hyperspace.hud.transparency') ?? 0) || 0;
+        this.hudTransparencyValue = Math.max(25, Math.min(100, 100 - oldTransparency));
+      }
+      const savedDevelopment = storage?.getItem('hyperspace.development.enabled');
+      const savedAvatarOffset = storage?.getItem('hyperspace.avatar.view-offset');
+      const savedAvatarScale = Number(storage?.getItem('hyperspace.avatar.scale') ?? 1);
+      if (Number.isFinite(savedAvatarScale)) this.avatarScaleValue = Math.max(0.3, Math.min(1.6, savedAvatarScale));
+      if (savedAvatarOffset) {
+        const parsed = JSON.parse(savedAvatarOffset) as Partial<typeof this.avatarViewOffset>;
+        for (const axis of ['right', 'up', 'back'] as const) if (typeof parsed[axis] === 'number' && Number.isFinite(parsed[axis])) this.avatarViewOffset[axis] = parsed[axis]!;
+      }
+      this.developmentEnabledValue = savedDevelopment === null || savedDevelopment === undefined ? true : savedDevelopment === 'true';
+    } catch { this.hudTransparencyValue = 100; this.developmentEnabledValue = true; }
     this.ignoreRules = new IgnoreRules(storage);
     this.sessionWriter = new SessionWriter(storage);
     this.bookmarks = [...store.list];
@@ -279,9 +304,12 @@ export class App {
     this.scene.add(this.rig);
     // Build before the first Settings/frame can ask for it. Storage is already synchronous in memory (including AccountStorage), so invalid saved state simply starts first person. A build failure is carried to Settings/HUD, and never throws into the app.
     this.avatarRuntime = new AvatarRuntime(startingAvatar(storage), undefined, this.rig);
+    this.applyAvatarScale();
     this.hud = new Hud(this.camera);
     this.hud.setViewport(this.camera.aspect, this.camera.fov, window.innerHeight);
     this.hud.setSpeed(this.speed);
+    this.hud.setTransparency(this.hudTransparencyValue);
+    this.hud.setDevelopmentEnabled(this.developmentEnabledValue);
     this.restoreSpeed();
     this.applyPageSettings();
     this.placeBrand();
@@ -345,6 +373,30 @@ export class App {
           onLayout: (name: string) => {
             if (isVillageLayout(name)) void this.setLayout(name);
           },
+          currentAvatarViewOffset: () => ({ ...this.avatarViewOffset }),
+          currentAvatarScale: () => this.avatarScaleValue,
+          onAvatarScale: (value: number) => {
+            if (!Number.isFinite(value)) return;
+            this.avatarScaleValue = Math.max(0.3, Math.min(1.6, value));
+            this.applyAvatarScale();
+            this.syncAvatarView();
+            try { this.storage?.setItem('hyperspace.avatar.scale', String(this.avatarScaleValue)); } catch { /* The live adjustment still applies for this visit. */ }
+          },
+          onAvatarViewOffset: (axis: 'right' | 'up' | 'back', value: number) => {
+            const limits = { right: [-1.5, 1.5], up: [1.2, 3], back: [0.5, 5] } as const;
+            const [min, max] = limits[axis];
+            if (!Number.isFinite(value)) return;
+            this.avatarViewOffset[axis] = Math.max(min, Math.min(max, value));
+            this.syncAvatarView();
+            try { this.storage?.setItem('hyperspace.avatar.view-offset', JSON.stringify(this.avatarViewOffset)); } catch { /* The live adjustment still applies for this visit. */ }
+          },
+          currentDevelopmentEnabled: () => this.developmentEnabledValue,
+          onDevelopmentEnabled: (enabled: boolean) => {
+            this.developmentEnabledValue = !!enabled;
+                    this.hud.setDevelopmentEnabled(this.developmentEnabledValue);
+            this.hudOverlay.setDevelopmentEnabled(this.developmentEnabledValue);
+            try { this.storage?.setItem('hyperspace.development.enabled', String(this.developmentEnabledValue)); } catch { /* The switch remains active for this visit. */ }
+          },
           currentEnvironment: () => this.environmentName,
           onEnvironment: (name: string) => {
             if (isEnvironmentName(name)) void this.setEnvironment(name);
@@ -391,9 +443,12 @@ export class App {
       this.saveSession();
     });
     this.hudOverlay = new HudOverlay(container, {
-      development: config().development.enabled,
+      development: this.developmentEnabledValue,
       onKeyboardKey: (key) => { void this.pressHudKeyboardKey(key); },
     });
+    this.hudOverlay.setHudOpacity(this.hudTransparencyValue);
+    const keyboardHelp = document.getElementById('help');
+    if (keyboardHelp) keyboardHelp.style.opacity = String(this.hudTransparencyValue / 100);
     this.splash = new Splash(container, this.storage, () => this.renderer.domElement.focus());
     if (splashWanted(this.storage)) this.splash.open();
     this.bindDesktopInput();
@@ -772,7 +827,12 @@ export class App {
    */
   private changeAvatar(choice: import('../scene/avatars/catalog').AvatarId | null): import('./avatarSettings').AvatarSettingsChangeResult {
     // Runtime builds/swaps first; commit writes storage; sync then derives the real camera/visibility; failure/visit-only goes to both Settings (return) and HUD (flash).
-    return applyAvatarSelection({ runtime: this.avatarRuntime, storage: this.storage, choice, sync: () => { this.syncAvatarView(); }, flash: (message) => this.hud.flash(message, 6000) });
+    return applyAvatarSelection({ runtime: this.avatarRuntime, storage: this.storage, choice, sync: () => { this.applyAvatarScale(); this.syncAvatarView(); }, flash: (message) => this.hud.flash(message, 6000) });
+  }
+
+  private applyAvatarScale(): void {
+    const group = this.avatarRuntime?.avatarGroup;
+    if (group) group.scale.setScalar(this.avatarScaleValue);
   }
 
   /** Replaces the landscape to fit the current bookmarks. */
@@ -900,6 +960,14 @@ export class App {
     this.releaseEverything();
     if (this.pointerLocked()) document.exitPointerLock();
     this.settingsPanel.open();
+  }
+
+  /** Opens the on-screen guide without leaving held keys or a captured mouse behind it. */
+  private openGuide(): void {
+    if (this.renderer.xr.isPresenting || this.openOverlay) return;
+    this.releaseEverything();
+    if (this.pointerLocked()) document.exitPointerLock();
+    this.splash.open();
   }
 
   /** Whichever panel is open over the view, if any. */
@@ -2012,7 +2080,7 @@ export class App {
       // Terrain varies only outdoors; rooms are flat at y=0. heightAt can be expensive-ish, so it is called only for an actual third-person camera target inside avatarCamera.
       ...(worldVisible && !room ? { heightAt: (x: number, z: number) => this.world.heightAt(x, z) } : {}),
       ...(room?.height !== undefined ? { ceilingHeight: room.height } : {}),
-      constants: APP_AVATAR_CAMERA_CONSTANTS,
+      constants: { ...APP_AVATAR_CAMERA_CONSTANTS, ...this.avatarViewOffset },
     };
   }
 
@@ -2083,6 +2151,7 @@ export class App {
 
   private updateMotion(dt: number): void {
     const motion = readMotion(this.keys.held, this.heldButtons);
+    this.avatarRuntime.tickWalking(dt, !!(motion.forward || motion.strafe));
     const presenting = this.renderer.xr.isPresenting;
     if (motion.yaw) {
       const turn = motion.yaw * config().movement.lookSpeed * dt;
@@ -2123,15 +2192,17 @@ export class App {
     if (help) help.hidden = !hud.help || !this.helpWanted();
   }
 
-  /** Sits the app's name and logo in the top-right corner, straight above the compass, its right edge in line. */
+  /** Centres the app's name and logo above the HUD control column. */
   private placeBrand(): void {
     const brand = document.getElementById('brand');
     if (!brand) return;
     const { halfW, halfH } = viewExtents(this.camera.aspect, this.camera.fov);
     const { compass } = this.hud.layout;
-    const fromRight = ((halfW - (compass.x + compass.radius)) / (halfW * 2)) * window.innerWidth;
+    const centreX = ((halfW + compass.x) / (halfW * 2)) * window.innerWidth;
     const compassTop = ((halfH - (compass.y + compass.radius)) / (halfH * 2)) * window.innerHeight;
-    brand.style.right = `${Math.round(fromRight)}px`;
+    brand.style.left = `${Math.round(centreX)}px`;
+    brand.style.right = 'auto';
+    brand.style.transform = 'translateX(-50%)';
     brand.style.top = `${Math.max(4, Math.round(compassTop - brand.offsetHeight - BRAND_GAP_PX))}px`;
   }
 
@@ -2156,19 +2227,32 @@ export class App {
     }
   }
 
-  /** Moves the slider to where a ray points, as during a drag. */
+  private setHudOpacity(value: number): void {
+    this.hudTransparencyValue = Math.max(25, Math.min(100, Math.round(Number.isFinite(value) ? value : 100)));
+    this.hud.setTransparency(this.hudTransparencyValue);
+    this.hudOverlay.setHudOpacity(this.hudTransparencyValue);
+    const help = document.getElementById('help');
+    if (help) help.style.opacity = String(this.hudTransparencyValue / 100);
+    try { this.storage?.setItem(HUD_OPACITY_KEY, String(this.hudTransparencyValue)); } catch { /* The live setting still applies for this visit. */ }
+  }
+
+  /** Moves the speed slider to where a ray points, as during a drag. */
   private dragSliderWith(ray: THREE.Ray): void {
     const fraction = this.hud.sliderFractionFrom(ray);
     if (fraction !== null) this.setSpeed(speedAt(fraction));
   }
 
+  private dragTransparencySliderWith(ray: THREE.Ray): void {
+    const fraction = this.hud.sliderFractionFrom(ray, true);
+    if (fraction !== null) this.setHudOpacity(25 + fraction * 75);
+  }
 
   /**
    * Development mode's two HUD buttons. These are not a Settings page: the ray/mouse hits real HUD controls.
    * The panel is a DOM overlay, so desktop gets it directly and WebXR only when the session granted one.
    */
   private toggleDevelopmentPanel(kind: DevelopmentPanelKind): boolean {
-    if (!config().development.enabled || !isDevelopmentHudButton(kind)) return false;
+    if (!this.developmentEnabledValue || !isDevelopmentHudButton(kind)) return false;
     if (!domOverlayUsable(this.renderer.xr.isPresenting, this.domOverlayState)) {
       // Do not pretend a panel is visible in the headset; the painted scene cannot show DOM.
       this.hud.flash('Development panels need a WebXR DOM overlay, which this session does not support. Use a desktop browser, or a headset browser with DOM overlay.', 7000);
@@ -2202,11 +2286,10 @@ export class App {
       return true;
     }
     if (id === 'back') void this.goBack();
-    else if (id === 'home') void this.goHome();
     else if (id === 'open') this.activate();
     else if (id === 'bookmarks') this.openPanel();
-    else if (id === 'origin' && !this.busy) void this.travelTo(SPAWN);
     else if (id === 'places') this.openPlaces();
+    else if (id === 'guide') this.openGuide();
     else if (id === 'settings') this.openSettings();
     else if (id === 'hide' || id === 'restore') this.setHudHidden(id === 'hide');
     return false;
@@ -2222,6 +2305,7 @@ export class App {
     this.keys.clear();
     this.dragging = false;
     this.draggingSlider = false;
+    this.draggingTransparencySlider = false;
     this.releaseAllHudButtons();
   }
 
@@ -2261,6 +2345,13 @@ export class App {
     return this.hud.isOnSlider(this.raycaster);
   }
 
+  private onTransparencySliderAtPointer(): boolean {
+    if (!this.pointer || this.pointerLocked()) return false;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    this.raycaster.far = HUD_REACH;
+    return this.hud.isOnTransparencySlider(this.raycaster);
+  }
+
   private togglePointerLock(): void {
     const canvas = this.renderer.domElement;
     if (this.pointerLocked()) document.exitPointerLock();
@@ -2293,15 +2384,12 @@ export class App {
       }
       if (this.typingSearch || this.typingForm) return;
       if (event.key === '?' && !this.renderer.xr.isPresenting) {
-        this.releaseEverything();
-        // A captured mouse would go on looking and clicking behind it.
-        if (this.pointerLocked()) document.exitPointerLock();
-        this.splash.open();
+        this.openGuide();
         return;
       }
       // Browser shortcuts such as Cmd+N are not for us, and repeats of a released key are ignored.
       if (!this.keys.down(event)) return;
-      if (event.code.startsWith('Arrow') || event.code === 'Space') event.preventDefault();
+      if (event.code.startsWith('Arrow') || event.code === 'Space' || MOVEMENT_KEYS.has(event.code)) event.preventDefault();
       // The keys are doing the aiming now. Done here since a quick tap can fall between frames.
       if (MOVEMENT_KEYS.has(event.code)) this.pointer = null;
       if (event.repeat) return;
@@ -2310,16 +2398,13 @@ export class App {
         event.preventDefault();
         void this.goBack();
       }
-      // Each shortcut is the first letter of what it does: Home, Valley, Places, Settings, Bookmarks, Mouse look.
-      if (event.code === 'KeyV') void this.goHome();
-      if (event.code === 'KeyH' && !this.busy) void this.travelTo(SPAWN);
+      // Shortcuts stay distinct from WASD movement: Places, Bookmarks, Mouse look and HUD visibility.
       if (event.code === 'KeyU') this.setHudHidden(!this.hud.collapsed);
       if (event.code === 'KeyM') this.togglePointerLock();
-      if (event.code === 'KeyP' || event.code === 'KeyS' || event.code === 'KeyB') {
+      if (event.code === 'KeyP' || event.code === 'KeyB') {
         // Without this, the letter would land in the field that's about to get focus.
         event.preventDefault();
         if (event.code === 'KeyP') this.openPlaces();
-        else if (event.code === 'KeyS') this.openSettings();
         else this.openPanel();
       }
     });
@@ -2358,6 +2443,12 @@ export class App {
         this.dragSliderWith(this.raycaster.ray);
         return;
       }
+      if (this.pointer && this.onTransparencySliderAtPointer()) {
+        event.preventDefault();
+        this.draggingTransparencySlider = true;
+        this.dragTransparencySliderWith(this.raycaster.ray);
+        return;
+      }
       const button = this.hudButtonAtPointer();
       if (button) {
         // Otherwise the press would take focus straight back from a panel this button opens.
@@ -2370,6 +2461,7 @@ export class App {
     });
     window.addEventListener('mouseup', () => {
       this.draggingSlider = false;
+      this.draggingTransparencySlider = false;
       for (const id of this.mouseHeld) this.releaseHudButton(id);
       this.mouseHeld.clear();
       if (this.dragging && this.dragDistance < DRAG_THRESHOLD_PX) this.activateAimed();
@@ -2382,6 +2474,7 @@ export class App {
       if (!locked && event.buttons === 0) {
         this.dragging = false;
         this.draggingSlider = false;
+        this.draggingTransparencySlider = false;
         for (const id of this.mouseHeld) this.releaseHudButton(id);
         this.mouseHeld.clear();
       }
@@ -2390,6 +2483,14 @@ export class App {
         if (this.pointer) {
           this.raycaster.setFromCamera(this.pointer, this.camera);
           this.dragSliderWith(this.raycaster.ray);
+        }
+        return;
+      }
+      if (this.draggingTransparencySlider) {
+        this.setPointerFrom(event);
+        if (this.pointer) {
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+          this.dragTransparencySliderWith(this.raycaster.ray);
         }
         return;
       }
@@ -2438,12 +2539,18 @@ export class App {
           this.controllerOnHud.add(controller);
           return;
         }
+        if (this.hud.isOnTransparencySlider(this.raycaster)) {
+          this.controllerOnTransparencySlider.add(controller);
+          this.controllerOnHud.add(controller);
+          return;
+        }
         const button = this.hud.buttonAt(this.raycaster);
         if (button && this.pressHudButton(button)) this.controllerHeld.set(controller, button);
         if (button) this.controllerOnHud.add(controller);
       });
       controller.addEventListener('selectend', () => {
         this.controllerOnSlider.delete(controller);
+        this.controllerOnTransparencySlider.delete(controller);
         const held = this.controllerHeld.get(controller);
         if (held) this.releaseHudButton(held);
         this.controllerHeld.delete(controller);
@@ -2458,7 +2565,7 @@ export class App {
       this.domOverlayState = session?.domOverlayState?.type ?? null;
       if (!this.domOverlayState) {
         // Painted keys still work, but DOM panels/keyboard cannot appear. Say so once, not every frame.
-        this.hud.flash(config().development.enabled
+        this.hud.flash(this.developmentEnabledValue
           ? 'This headset session has no DOM overlay: podium typing keys work, but the development panels cannot be shown.'
           : 'This headset session has no DOM overlay: use the podium typing keys.', 6000);
       }
@@ -2478,6 +2585,7 @@ export class App {
       // A trigger held as the session ended never reports its release, and would otherwise swallow
       // the next press in another session, or keep dragging the slider.
       this.controllerOnSlider.clear();
+      this.controllerOnTransparencySlider.clear();
       this.controllerOnHud.clear();
       this.camera.position.set(0, EYE_HEIGHT, 0);
       this.camera.rotation.set(0, 0, 0);
@@ -2494,6 +2602,10 @@ export class App {
     for (const controller of this.controllerOnSlider) {
       this.aimRayFromController(controller);
       this.dragSliderWith(this.raycaster.ray);
+    }
+    for (const controller of this.controllerOnTransparencySlider) {
+      this.aimRayFromController(controller);
+      this.dragTransparencySliderWith(this.raycaster.ray);
     }
     for (const source of this.xrSources.values()) {
       const pad = source.gamepad;
@@ -2608,12 +2720,14 @@ export class App {
     let hit: RayHit | null = null;
     let button: HudControlId | null = null;
     let onSlider = false;
+    let onTransparencySlider = false;
     let crumb: ReturnType<Hud['crumbAt']> = null;
     if (this.renderer.xr.isPresenting) {
       for (const controller of this.xrControllers) {
         this.aimRayFromController(controller);
         onSlider = this.hud.isOnSlider(this.raycaster);
-        if (onSlider) break;
+        onTransparencySlider = this.hud.isOnTransparencySlider(this.raycaster);
+        if (onSlider || onTransparencySlider) break;
         button = this.hud.buttonAt(this.raycaster);
         if (button) break;
         hit = this.castFromController(controller);
@@ -2621,7 +2735,8 @@ export class App {
       }
     } else {
       crumb = this.draggingSlider ? null : this.crumbAtPointer();
-      onSlider = !crumb && (this.draggingSlider || this.onSliderAtPointer());
+      onTransparencySlider = !crumb && (this.draggingTransparencySlider || this.onTransparencySliderAtPointer());
+      onSlider = !crumb && (this.draggingSlider || this.onSliderAtPointer() || onTransparencySlider);
       button = onSlider || crumb ? null : this.hudButtonAtPointer();
       if (!button && !onSlider && !crumb) hit = this.castAimed();
       const canvas = this.renderer.domElement;
@@ -2636,7 +2751,7 @@ export class App {
     }
     this.hovered = hit;
     const buttonLabel = button ? this.hudButtonLabel(button) : undefined;
-    this.hud.setStatus(crumb ? `Back to ${crumb.label}` : onSlider ? `Movement speed: ${this.speed}×` : (buttonLabel ?? hit?.resolved.label ?? ''));
+    this.hud.setStatus(crumb ? `Back to ${crumb.label}` : onTransparencySlider ? 'Transparency' : onSlider ? `Movement speed: ${this.speed}×` : (buttonLabel ?? hit?.resolved.label ?? ''));
   }
 
   // --- Frame loop -----------------------------------------------------------------------
@@ -2684,7 +2799,7 @@ export class App {
   private updateHud(): void {
     this.hud.setCrumbs(this.crumbLabels());
     this.hud.setEnabled('back', this.nav.previous !== null);
-    this.hud.setEnabled('home', this.nav.depth > 0);
+    this.hud.setEnabled('guide', !this.renderer.xr.isPresenting);
     // Typing needs the page, which can't be seen in a headset.
     this.hud.setEnabled('bookmarks', !this.renderer.xr.isPresenting);
     // Somewhere to go only with a feed or a friend; in a headset, the fingerpost does it.
@@ -2904,12 +3019,12 @@ export class App {
         compass: { heading: this.hud.heading, label: this.hud.headingLabel, cardRotation: this.hud.cardRotation },
         hud: {
           ...Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])),
-          ...(config().development.enabled ? Object.fromEntries(DEVELOPMENT_HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])) : {}),
+          ...(this.developmentEnabledValue ? Object.fromEntries(DEVELOPMENT_HUD_BUTTONS.map((b) => [b.id, this.hud.isEnabled(b.id)])) : {}),
         },
         hudHidden: this.hud.collapsed,
         hudShown: {
           ...Object.fromEntries(HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])),
-          ...(config().development.enabled ? Object.fromEntries(DEVELOPMENT_HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])) : {}),
+          ...(this.developmentEnabledValue ? Object.fromEntries(DEVELOPMENT_HUD_BUTTONS.map((b) => [b.id, this.hud.isShown(b.id)])) : {}),
         },
         hudKeyboard: (() => {
           const field = this.hudKeyboardField();
@@ -2927,7 +3042,7 @@ export class App {
           };
         })(),
         development: {
-          enabled: config().development.enabled,
+          enabled: this.developmentEnabledValue,
           panel: this.hudOverlay.developmentPanel,
           transparency: this.hudOverlay.transparency,
           domOverlay: this.domOverlayState,
@@ -3099,6 +3214,13 @@ export class App {
       sliderPoint: (fraction: number) => {
         this.camera.updateMatrixWorld(true);
         const mesh = this.hud.sliderMesh;
+        const point = mesh.localToWorld(new THREE.Vector3(-0.5 + 0.09 + fraction * 0.82, -0.22, 0)).project(this.camera);
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };
+      },
+      transparencySliderPoint: (fraction: number) => {
+        this.camera.updateMatrixWorld(true);
+        const mesh = this.hud.transparencySliderMesh;
         const point = mesh.localToWorld(new THREE.Vector3(-0.5 + 0.09 + fraction * 0.82, -0.22, 0)).project(this.camera);
         const rect = this.renderer.domElement.getBoundingClientRect();
         return { x: rect.left + ((point.x + 1) / 2) * rect.width, y: rect.top + ((1 - point.y) / 2) * rect.height };

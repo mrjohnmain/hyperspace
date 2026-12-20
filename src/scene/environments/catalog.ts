@@ -9,6 +9,7 @@ export const ENVIRONMENTS = [
   { name: 'mountains', label: 'Mountain valley' },
   { name: 'island', label: 'Island' },
   { name: 'city', label: 'City park' },
+  { name: 'cloudCity', label: 'Floating cloud city' },
   { name: 'moon', label: 'The Moon' },
   { name: 'wasteland', label: 'Wasteland' },
 ] as const;

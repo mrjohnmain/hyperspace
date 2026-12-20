@@ -43,15 +43,6 @@ export interface AppConfig {
     /** Pot plants, ornaments and the like, at most this many to a room, around its edges. 0 for none. */
     decorations: number;
   };
-  development: {
-    /**
-     * Alpha/review visibility for the two Development aids. On by default so reviewers can use them,
-     * and still a switch a deployment can turn off; not exposed in Settings. When true, the HUD carries
-     * two extra buttons: Original shows the page source HyperSpace laid out, read-only, and
-     * Decisions shows why the room looks as it does. This is a review default, not access control.
-     */
-    enabled: boolean;
-  };
   world: {
     /** How many trees stand around the village. */
     trees: number;
@@ -62,7 +53,7 @@ export interface AppConfig {
     /** How long the stars take to turn once round the sky. The moon goes a little faster. 0 keeps the sky still. */
     skyTurnMinutes: number;
     /**
-     * What the village stands in: 'mountains', 'island', 'city', 'moon' or 'wasteland'. Someone's own choice, made in the
+     * What the village stands in: 'mountains', 'island', 'city', 'cloudCity', 'moon' or 'wasteland'. Someone's own choice, made in the
      * app, takes over from this.
      */
     environment: string;
@@ -83,7 +74,6 @@ export const DEFAULT_CONFIG: AppConfig = {
     buttons: {
       back: true,
       open: true,
-      home: true,
       turnLeft: true,
       forward: true,
       turnRight: true,
@@ -91,10 +81,10 @@ export const DEFAULT_CONFIG: AppConfig = {
       backward: true,
       strafeRight: true,
       lookUp: true,
-      origin: true,
       lookDown: true,
       bookmarks: true,
       places: true,
+      guide: true,
       settings: true,
       hide: true,
       restore: true,
@@ -109,7 +99,6 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
   },
   rooms: { decorations: 6 },
-  development: { enabled: true },
   world: { trees: 40, treeSeed: 7, wildlife: 12, skyTurnMinutes: 30, environment: 'mountains', layout: 'scattered' },
 };
 

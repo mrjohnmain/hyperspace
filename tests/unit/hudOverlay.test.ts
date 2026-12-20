@@ -196,7 +196,7 @@ describe('HudOverlay development panel', () => {
     const sourceBuilding = building({ model: siteModel({ source: { srcdoc, finalUrl: 'https://shop.test/after-redirect' } }) });
     overlay.setOriginalPage(originalPageView(sourceBuilding));
     expect(frame.hidden).toBe(false);
-    expect(frame.getAttribute('sandbox')).toBe('');
+    expect(frame.getAttribute('sandbox')).toBe('allow-same-origin');
     expect(frame.getAttribute('srcdoc')).toContain('<script>');
     expect(frame.getAttribute('tabindex')).toBe('-1');
     expect(frame.getAttribute('title')).toContain('Pico');
@@ -293,6 +293,20 @@ describe('HudOverlay development panel', () => {
     expect(panel.style.getPropertyValue('--development-panel-alpha')).toBe('1');
     overlay.setTransparency(Number.NaN);
     expect(overlay.transparency).toBe(DEFAULT_DEVELOPMENT_TRANSPARENCY);
+    overlay.dispose();
+  });
+
+  it('main HUD opacity affects keyboard UI but leaves Original Page and Decisions opacity alone', () => {
+    const overlay = new HudOverlay(container, { development: true, onKeyboardKey: vi.fn() });
+    const devPanel = container.querySelector('#development-panel') as HTMLElement;
+    const keyboard = container.querySelector('#hud-keyboard') as HTMLElement;
+    devPanel.style.opacity = '0.8';
+    overlay.setHudOpacity(25);
+    expect(keyboard.style.opacity).toBe('0.25');
+    expect(devPanel.style.opacity).toBe('0.8');
+    overlay.setHudOpacity(100);
+    expect(keyboard.style.opacity).toBe('1');
+    expect(devPanel.style.opacity).toBe('0.8');
     overlay.dispose();
   });
 

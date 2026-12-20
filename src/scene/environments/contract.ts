@@ -27,6 +27,8 @@ export interface EnvironmentScene {
   group: THREE.Group;
   /** What the paths are laid with. On a mesh in `group` too (the clearing), so it's freed with it. */
   pathMaterial: THREE.Material;
+  /** Whether the shared village paths and clearing overlays should be drawn. Defaults to true. */
+  villagePaths?: boolean;
   /** Things to walk round, beyond the edge every world keeps you within (`dims.walkRadius`). */
   colliders: Collider[];
   /**
@@ -83,6 +85,8 @@ export interface EnvironmentAdapter {
    * this environment), or a list of styles by name.
    */
   readonly trees: 'any' | readonly string[];
+  /** Whether the shared village paths and clearing overlays are drawn. Defaults to true. */
+  readonly villagePaths?: boolean;
   /** How common each style is here, over its own weight. */
   readonly treeWeights?: Readonly<Record<string, number>>;
   /** The sky, if not the usual night sky with the moon in it. */

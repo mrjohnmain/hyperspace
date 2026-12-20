@@ -68,7 +68,7 @@ export interface RoofFinish {
   readonly weights: Weights;
 }
 
-const w = (mountains: number, island: number, city: number, moon: number, wasteland: number): Weights => ({ mountains, island, city, moon, wasteland });
+const w = (mountains: number, island: number, city: number, moon: number, wasteland: number): Weights => ({ mountains, island, city, cloudCity: city * 0.8, moon, wasteland });
 
 export const WALL_FINISHES: readonly WallFinish[] = [
   { name: 'weatherboard', family: 'timber', texture: 'planks', tints: ['#9a8a76', '#b08656', '#7a5a40', '#c09466'], weights: w(3, 2, 1, 0.3, 2.5) },

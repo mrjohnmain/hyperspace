@@ -72,36 +72,37 @@ Desktop controls:
 
 | Action | Keyboard | Mouse |
 | --- | --- | --- |
-| Turn | `←` `→` | Drag (the view comes with the mouse, as if pulling the scene round), or `M` for captured mouse look (`Esc` to leave) |
+| Walk forward and backward | `W` `S` or `↑` `↓` | Hold the HUD's arrows |
+| Turn left and right | `A` `D` or `←` `→` | Drag (the view comes with the mouse, as if pulling the scene round), or `M` for captured mouse look (`Esc` to leave) |
 | Step sideways | `Shift` + `←` `→` | Hold the HUD's arrows |
-| Walk | `↑` `↓` | Hold the HUD's arrows |
 | Look up and down | `Shift` + `↑` `↓` | Drag |
 | Change movement speed | | The slider under the HUD's buttons |
 | Open a door or link | `Space`, `E` or `Enter` | Click it |
 | Back a page | `Backspace` | HUD back button |
-| Back to the valley (the landscape) | `V` | HUD house button, or the door in any room |
-| Home: back to the start | `H` | HUD **Home**, straight under the compass |
+| Return to the valley from a page | | The always-visible **Valley** breadcrumb, or the door in any room |
 | Bookmarks | `B` | HUD Bookmarks button |
-| Settings: the landscape, friends and feeds | `S` | HUD cog, bottom right |
+| Settings: the landscape, display, friends and feeds | | HUD cog, bottom right |
 | Places: go to another village, a feed's or a friend's | `P` | HUD **Places** (shown once there's a feed or a friend), or an arm of the fingerpost |
 | Hide the HUD for a clear view, and bring it back | `U` | HUD hide button (bottom left of the controls), then the small down arrow at the top right |
-| The welcome | `?` | |
+| The guide | `?` | HUD **?** button beside Settings |
 
-Each shortcut is the first letter of what it does. The letter keys are kept for these, so walking
-and turning are on the arrow keys alone.
+WASD and the arrow keys move and turn. `Shift` changes only the arrow keys to sideways steps or
+looking up and down; `S` is no longer a Settings shortcut.
 
 The browser's own Back (its button, a mouse's back button or a trackpad swipe) also steps back
 a page within HyperSpace rather than leaving it, and its Forward does nothing.
 
-The first time, a welcome says what the app is for and how to get about. Tick **Don't show this
-again** to keep it away; `?` brings it back.
+The first time, a guide says what the app is for and how to get about. Tick **Don't show this
+again** to keep it away; the HUD **?** button or `?` brings it back.
 
 ### Settings
 
 The main settings are in [`public/config.json`](public/config.json), read when the app starts
 (in a build, `dist/public/config.json`, so they can be changed without rebuilding). Anything
 left out keeps its default, and a value of the wrong type or an unknown setting is reported in
-the browser console and ignored, so a mistake can't stop the app starting.
+the browser console and ignored, so a mistake can't stop the app starting. Development tools are
+not a deployment setting: use **Settings → Display → Development tools** to turn them on or off
+for this browser.
 
 | Setting | What it does |
 | --- | --- |
@@ -111,25 +112,24 @@ the browser console and ignored, so a mistake can't stop the app starting.
 | `movement.lookSpeed` | How fast the keys turn you and look up and down, in radians a second |
 | `movement.defaultSpeed` | The speed slider's setting until it's moved, from 0.25 to 4 |
 | `hud.compass`, `breadcrumbs`, `speedSlider` | Whether the HUD has each of them |
-| `hud.brand`, `hud.help` | The name in the corner, and the line of keyboard help along the bottom. With the help on, each person can still turn it off for themselves in **Settings → Landscape** (kept with their account, or in the browser); on small screens it's never shown |
+| `hud.brand`, `hud.help` | The name in the corner, and the line of keyboard help along the bottom. With the help on, each person can still turn it off for themselves in **Settings → Display** (kept with their account, or in the browser); on small screens it's never shown |
 | `hud.buttons.<name>` | Each HUD button; `false` leaves it off. Its key still works |
 | `bookmarks.newAccount` | What a new account starts with: by default NASA, BBC News, BBC Weather and xkcd. Each is a URL, or `{ "url": "...", "title": "..." }` as in the bookmarks file. They're then the person's own, to rename, reorder or remove |
 | `rooms.decorations` | Pot plants, ornaments and the like, at most this many to a room, up to 12; `0` for none |
-| `development.enabled` | Development mode, **on by default in this Alpha** (`true` in `public/config.json`). When true, two distinct buttons named **Original** and **Decisions** join the HUD, for examining a cabin. Set it to `false` and reload for ordinary deployments where those controls should not show. It is a deploy-time setting in `config.json` / `AppConfig`, not a control in Settings and not a per-person browser toggle. See [Development mode](#development-mode). |
 | `world.trees` | How many trees stand around the village, up to 400 |
 | `world.treeSeed` | Change it for a different arrangement of trees |
 | `world.wildlife` | About how many creatures live round the village (a few more in a big land, at most twice as many), up to 60; `0` for none. Default 12 |
 | `world.skyTurnMinutes` | How long the stars take to turn once round the sky; `0` keeps the sky still |
 | `world.layout` | How each village's cabins stand: `scattered` (the default) along winding, branching paths, or `wheel`: in a circle facing in, round a ring of path, each reached by a straight path like a spoke (in up to three circles for many cabins). A choice made in **Settings → Landscape** takes over from it, and is kept with your account when signed in, otherwise in this browser (`vr-browser.layout`). Unlike the scattered layout, a wheel moves its cabins round when one is added |
-| `world.environment` | What the village stands in: `mountains` (the default), `island`, `city`, `moon` or `wasteland`. A choice made in the app takes over from it |
+| `world.environment` | What the village stands in: `mountains` (the default), `island`, `city`, `cloudCity`, `moon` or `wasteland`. A choice made in the app takes over from it |
 
 ### Avatars
 
-**Settings → Landscape → Your avatar** offers five profession caricatures—**Doctor**, **Engineer**, **Police officer**, **Farmer** and **Chef**—or **No avatar — first person**, which is the default. They are simple code-built caricatures with profession-coloured clothing and props, not scans, real people, or a character creator, and they do not speak, walk, animate or change what the world is. Choosing one applies it immediately, without an Apply button. With the choice kept, reloading or another visit starts with it; if it cannot be built or kept, Settings and the HUD say so and the choice lasts only for that visit rather than pretending it was saved.
+**Settings → Landscape → Your avatar** offers five profession caricatures—**Doctor**, **Engineer**, **Police officer**, **Farmer** and **Chef**—or **No avatar — first person**, which is the default. They are simple code-built caricatures with profession-coloured clothing and props, not scans, real people, or a character creator. They animate their arms and legs while walking, but do not speak or change what the world is. Choosing one applies it immediately, without an Apply button. With the choice kept, reloading or another visit starts with it; if it cannot be built or kept, Settings and the HUD say so and the choice lasts only for that visit rather than pretending it was saved.
 
 The choice is kept like your other Landscape choices: in this browser’s local storage (`vr-browser.avatar`) when signed out, or with your HyperSpace account when signed in. The first time you sign in, this browser’s valid choice is brought to an account that has none, and afterwards the account’s choice is used; the browser copy is left alone. An invalid, oversized or unreadable stored value is ignored and you start in first person, rather than a lookalike being chosen.
 
-With an avatar selected while viewing on a flat screen/desktop, you see your own avatar from a trailing over-the-shoulder third-person camera: the avatar stands at your position on the ground, and the camera sits above and behind its right shoulder, looking along with you. The boom is about three metres behind and just over two metres above the avatar before collision, with the view tilted slightly downwards; rooms, walls, the ground, the podium and the edge of the walkable disc shorten it, and if there is not enough clearance the app temporarily falls back to the original eye view while keeping the avatar choice. When clearance returns, the third-person camera returns. Your aim, pitch, yaw, walking and room entry still belong to the same person-shaped rig, not to a separately animated camera.
+With an avatar selected while viewing on a flat screen/desktop, you see your own avatar from a trailing over-the-shoulder third-person camera: the avatar stands at your position on the ground, and the camera sits above and behind its right shoulder, looking along with you. The boom starts about three metres behind and just over two metres above the avatar before collision, with the view tilted slightly downwards; its side offset, height and distance can be adjusted in **Settings → Display → Avatar position relative to the view**, and **Avatar size** changes its scale; rooms, walls, the ground, the podium and the edge of the walkable disc shorten it, and if there is not enough clearance the app temporarily falls back to the original eye view while keeping the avatar choice. When clearance returns, the third-person camera returns. Your aim, pitch, yaw, walking and room entry still belong to the same person-shaped rig, not to a separately animated camera.
 
 The avatar is not a target and does not block rays, doors, posters or the podium; your centre ray goes past it to what you are looking at. It does not have its own collision body beyond the ordinary player footprint, nor does it change room layout.
 
@@ -142,7 +142,7 @@ Each avatar is an adapter behind one builder contract, in `src/scene/avatars/sty
 
 ### Environments
 
-The village can stand in one of five places, all at night:
+The village can stand in one of six places, all at night:
 
 - **Mountain valley** (`mountains`): grass, dirt paths, and snow-capped mountains all round,
   their foothills rising where the walk ends.
@@ -176,14 +176,14 @@ The village can stand in one of five places, all at night:
 Every world is sized to what's in it, whatever it's made of: the level ground reaches a few metres
 beyond the furthest cabin of any village, the walk ends `WALK_MARGIN` (24m) beyond it, or 60m from
 the middle for a small village (`MIN_WALK_RADIUS`), and the boundary (foothills, the beach and
-sea, the buildings across the road, the crater's rim, the ruins) begins just beyond that. The rule is
+sea, the city skyline, the floating cloud-city towers, the crater's rim, the ruins) begins just beyond that. The rule is
 `walkableReach()` in `src/layout/village.ts`, which every environment's `dimensions()` uses. You
 can walk anywhere inside that circle, sliding round anything in the way, but never past it, so you
 can't reach the mountains, the sea or the buildings, and every cabin's doorstep stays well inside.
 Each place looks the same on every visit. `world.environment` sets where a visit starts; `App.setEnvironment()` moves the village
 there, rebuilding the world round you where you stand, and the choice is remembered in the
-browser (`vr-browser.environment`). The places and their labels are listed in
-`src/scene/environments/catalog.ts`, and a thumbnail of each is in `public/environments/<name>.jpg`.
+browser (`vr-browser.environment`). The six places and their labels are listed in
+`src/scene/environments/catalog.ts`, and a thumbnail of each is in `public/environments/` (the cloud city uses an SVG illustration).
 
 Each environment is an adapter in `src/scene/environments/styles/`, keeping the contract in
 `src/scene/environments/contract.ts`: its size for a village of a given radius, the lie of the
@@ -203,9 +203,9 @@ horizon. Editing the bookmarks rebuilds the landscape, and the sky carries on fr
 ### Head-up display
 
 The compass at the top right turns with you; north is the way you face on arrival. Below it
-are clickable buttons for everything the keyboard does: back, open and home, then look left
+are clickable buttons for everything the keyboard does: back and open, then look left
 and right, walk and step, and look up and down. Hover over one to see its name and key. Back
-and home are dimmed when there's nowhere to go. The slider beneath them sets how fast you walk,
+is dimmed when there's nowhere to go. The slider beneath them sets how fast you walk,
 from a quarter to four times normal, and is remembered. The HUD’s own buttons, slider, breadcrumbs and status are in the 3D scene, so in a
 headset the same controls work with the controller ray. The DOM keyboard and development panels are
 different: see [Development mode](#development-mode) for where a headset can show them.
@@ -299,8 +299,7 @@ proper search API is the thing to move to for anything beyond personal use.
 ### Picking up where you left off
 
 Your position, the page and room you're in, your history, the text in the search box and the
-results cabin are all saved as you go, so a reload puts you back. The **Home** button under the
-HUD's compass (or `H`) returns you to the start.
+results cabin are all saved as you go, so a reload puts you back.
 
 Signed in, this is kept with your account, so you pick up where you left off on another browser
 or computer too. So are your other choices: the landscape, how your cabins stand, your walking
@@ -813,19 +812,19 @@ This came from a saved, real Adafruit **Added to Adafruit Shopping Cart** page f
 
 ## Development mode
 
-Development mode is for examining how a cabin was made, especially while developing HyperSpace. It is **on by default in this Alpha**: `development.enabled` is `true` in `public/config.json`, and the setting is deployment configuration (`AppConfig`), not a Settings-page toggle for each visitor. Set it to `false` and reload to hide the controls; the form keyboard and its Transparency slider are not Development controls and remain available. The config is read when the app starts, so an already-open app does not change by itself.
+Development mode is for examining how a cabin was made, especially while developing HyperSpace. It is **on by default** for a new browser profile, but it is not deployment configuration: each person controls it with **Settings → Display → Development tools**, and the preference is saved in that browser. Turning it off hides the two inspection controls without changing the rest of the app. The keyboard-help switch and HUD appearance controls are also in the Display tab; HUD transparency applies to the 3D HUD and its DOM overlays together.
 
-When it is on, two distinct HUD buttons appear alongside the usual controls: **Original** and **Decisions**. They are separate buttons, not one “development mode” button; press either to toggle its panel, press the same one again to close it, or press the other to switch panels. They are real 3D HUD controls: mouse them through the pointer/ray path, or point at them with a WebXR controller and pull the trigger. They work while a headset session is presenting, but a DOM panel in a headset also needs the overlay described below.
+When it is on, two distinct icon buttons appear at the top-left, immediately below the breadcrumbs: **Original** and **Decisions**. When both are enabled they sit evenly side by side. Press either to toggle its panel, press the same one again to close it, or press the other to switch panels. They are real 3D HUD controls: mouse them through the pointer/ray path, or point at them with a WebXR controller and pull the trigger. They work while a headset session is presenting, but a DOM panel in a headset also needs the overlay described below.
 
 <p><a href="public/site/images/forms-cabin.jpg"><img src="public/site/images/forms-cabin-800.jpg" width="800" height="450" alt="A HyperSpace cabin for the Fieldfare Market fixture, an invented grocery-style test market, not Tesco: category doors, an entrance-adjacent menu board, posters and a Search form on the central podium, with Original and Decisions buttons on the HUD."></a><br><em>A cabin from the Fieldfare Market fixture, an invented grocery-style test market, not Tesco. The central Search podium, doors and entrance board follow this cabin’s plan.</em></p>
 
 ### The panels
 
-Both panels are responsive DOM overlays over a dark, semi-transparent backing, readable at phone and desktop widths, with scrolling when the content is longer. They can take mouse/touch input and keyboard focus: the slider is a labelled range input, the Close button and panel controls are keyboard reachable, and focus outlines stay on the overlay rather than moving the walker. Real HUD ray activation opens them; that is separate from using the keyboard inside them.
+Both panels are responsive DOM overlays over a dark, semi-transparent backing, readable at phone and desktop widths, with scrolling when the content is longer. They can take mouse/touch input and keyboard focus: the Close button and panel controls are keyboard reachable, and focus outlines stay on the overlay rather than moving the walker. Real HUD ray activation opens them; that is separate from using the keyboard inside them.
 
-Each panel has a centred horizontal slider labelled **Transparency**, with the note **“0 opaque · 100 clear”** and a live output percentage. Higher values are more transparent; 0 is fully opaque and 100 lets the backdrop show through entirely. It starts at **25%** (a 75% opaque panel background). Changing it restyles the open panel immediately. The value stays as you switch between Original and Decisions and across ordinary panel toggles, but it resets to 25% when the building is torn down or rebuilt and on a fresh page load, along with the panels themselves.
+The shared **HUD transparency** slider is in **Settings → Display → HUD appearance**. It applies to the compass, breadcrumbs, navigation buttons, development icons, keyboard and DOM panels, so the whole HUD fades consistently. Its value is kept in browser storage and applies immediately, including while an inspection panel is open.
 
-**Original** shows the script-free layout document HyperSpace actually fetched and laid out for this cabin: `SiteModel.source.srcdoc`, scaled to the panel width and scrollable, inside a sandboxed iframe. Alongside it are the cabin URL, any different page URL the model reports, and the final response URL after redirects when the source carries one (even if it is the same address); if no final URL is reported, the panel says so. This is not a pixel-perfect browser screenshot, a live embed of the original site, or a newly sandboxed execution of its JavaScript. Site scripts did not run in that document, and there is no original DOM to query. A layout is browser-dependent in real life; cookies, bot protection, client differences and server responses can make what HyperSpace fetched different from what you would get in an ordinary browser. Opening it can ask the app’s proxy for the document’s already-rewritten images or fonts again, subject to the source’s CSP and `no-referrer` policy; that can reach the proxy and, on a miss, the site serving a resource, but it does not execute site scripts, keep site cookies for room assets, or make links/forms into working shortcuts. It is a panel to inspect, not a page to operate.
+**Original** shows the script-free layout document HyperSpace actually fetched and laid out for this cabin: `SiteModel.source.srcdoc`, scaled to the panel width and scrollable, inside a sandboxed iframe. Alongside it are the cabin URL, any different page URL the model reports, and the final response URL after redirects when the source carries one (even if it is the same address); if no final URL is reported, the panel says so. This is not a pixel-perfect browser screenshot, a live embed of the original site, or a newly sandboxed execution of its JavaScript. Site scripts did not run in that document, and there is no original DOM to query. A layout is browser-dependent in real life; cookies, bot protection, client differences and server responses can make what HyperSpace fetched different from what you would get in an ordinary browser. Images, SVG image references, styles and fonts in the source document are rewritten to same-origin proxy URLs; public assets are cached by the proxy where safe, while cookie-personalized responses are not shared. The sandboxed source remains script-free, and links/forms are not made into working shortcuts. It is a panel to inspect, not a page to operate.
 
 **Decisions** shows the rendering decisions for the cabin actually open. Where the plan carries `BuildingPlan.intelligence`, it lists the diagnostics in order with their ids, kinds, subjects, actions and reasons: door drops and selection, category-diverse order, overflow placement, search hoist/keep, the podium or why a form stays on a wall (including the measured scale behind a search-podium refusal), and content decisions such as filtering or fragment review. It also shows the page and any problem status, blocks before and after ignore rules, links, ignore-rule matches, rooms/posters/doors derived from the plan, which form is on the podium, and form attention/outcomes: focused control labels, whether the typing layer is active, status and any non-idle message. These are diagnostics and derived layout facts, not a hidden rerun of the planner, and diagnostics that are absent, malformed or omitted are said to be so; the panel then labels the room facts as derived instead of presenting them as planner reports. It refreshes on form state and outcomes and on room changes while open.
 
@@ -1040,7 +1039,7 @@ token is kept.
 
 Friends can see each other's bookmarks: all of them, new ones included, for someone who shares
 everything, or only those marked shared for someone who shares chosen ones, which is where
-everyone starts. Each person also picks their landscape: mountains, an island or a city.
+everyone starts. Each person also picks their landscape: mountains, an island, a city park, a floating cloud city, the Moon or a wasteland.
 
 Feeds are RSS or Atom. The server reads them, under the same address checks and limits as the
 proxy, keeps each for 15 minutes, and gives the app at most 12 recent items, newest first.
@@ -1052,7 +1051,7 @@ enough to try it out on your own computer.
 | Route | |
 | --- | --- |
 | `GET /api/me` | Who's signed in (`user: { name, email, picture }`), with their `settings: { environment, shareMode, layout, treeDensity }` |
-| `GET`, `PUT /api/settings` | `{ environment?: "mountains" \| "island" \| "city" \| "moon", shareMode?: "all" \| "chosen", layout?: "scattered" \| "wheel", treeDensity?: 0 \| 1 \| 2 \| 3 \| 4 }` (trees: none, sparse, some (the default), many, dense) |
+| `GET`, `PUT /api/settings` | `{ environment?: "mountains" \| "island" \| "city" \| "cloudCity" \| "moon" \| "wasteland", shareMode?: "all" \| "chosen", layout?: "scattered" \| "wheel", treeDensity?: 0 \| 1 \| 2 \| 3 \| 4 }` (trees: none, sparse, some (the default), many, dense) |
 | `PUT /api/profile` | `{ name }`, 1 to 60 characters on one line, trimmed; answers `{ user: { name, email, picture } }`, or `400` |
 | `DELETE /api/account` | `{ confirm }`, the account's email address or `DELETE`, else `400`; deletes everything, clears the session cookie, `204` |
 | `GET /api/state` | `{ state: { session?, ignore?, speed?, splash? } }`: where you left off and your own choices, as JSON |

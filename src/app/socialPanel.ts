@@ -57,6 +57,12 @@ export interface SocialPanelOptions {
    */
   currentTreeDensity?(): number;
   onTreeDensity?(level: number): void;
+  currentDevelopmentEnabled?(): boolean;
+  onDevelopmentEnabled?(enabled: boolean): void;
+  currentAvatarViewOffset?(): { right: number; up: number; back: number };
+  onAvatarViewOffset?(axis: 'right' | 'up' | 'back', value: number): void;
+  currentAvatarScale?(): number;
+  onAvatarScale?(value: number): void;
 }
 
 /** A slider settles this long after the last move before it's applied and saved. */
@@ -159,6 +165,7 @@ export class SocialSections {
   readonly friends: HTMLElement;
   readonly feeds: HTMLElement;
   readonly landscape: HTMLElement;
+  readonly display: HTMLElement;
   private readonly state: SocialState;
   /** Actions waiting on the server, by key, whose buttons are disabled meanwhile. */
   private readonly busy = new Set<string>();
@@ -309,6 +316,8 @@ export class SocialSections {
     // Landscape.
     this.landscape = d.el('section');
     this.landscape.className = 'landscape-pane';
+    this.display = d.el('section');
+    this.display.className = 'display-pane';
     this.environmentError = d.error('environment-error');
     this.environmentNotice = d.notice('environment-notice');
     const envSet = d.el('fieldset');
@@ -362,6 +371,31 @@ export class SocialSections {
       this.landscape.append(layoutSet);
     }
     if (options.onTreeDensity) this.landscape.append(this.treeControl(d));
+    if (options.onDevelopmentEnabled) {
+      const devSet = d.el('fieldset'); devSet.className = 'development-tools-setting'; devSet.append(d.el('legend', 'Development tools'));
+      const label = d.el('label', 'Show original page and rendering decisions');
+      const toggle = d.el('input'); toggle.type = 'checkbox'; toggle.checked = options.currentDevelopmentEnabled?.() ?? false;
+      toggle.addEventListener('change', () => options.onDevelopmentEnabled?.(toggle.checked));
+      label.prepend(toggle); devSet.append(label, d.hint('Adds the source and rendering-decision tools to the HUD.'));
+      this.display.append(devSet);
+    }
+    if (options.onAvatarViewOffset) {
+      const offsetSet = d.el('fieldset'); offsetSet.className = 'avatar-view-offset'; offsetSet.append(d.el('legend', 'Avatar position relative to the view'));
+      const initial = options.currentAvatarViewOffset?.() ?? { right: 0.55, up: 2.15, back: 3 };
+      const specs = [
+        { axis: 'right' as const, label: 'Side offset', min: -1.5, max: 1.5, step: 0.05 },
+        { axis: 'up' as const, label: 'Height', min: 1.2, max: 3, step: 0.05 },
+        { axis: 'back' as const, label: 'Distance behind', min: 0.5, max: 5, step: 0.1 },
+      ];
+      for (const spec of specs) {
+        const row = d.el('label', spec.label); row.className = 'avatar-view-offset-row';
+        const range = d.el('input'); range.type = 'range'; range.min = String(spec.min); range.max = String(spec.max); range.step = String(spec.step); range.value = String(initial[spec.axis]);
+        const output = d.el('output', `${Number(range.value).toFixed(2)} m`); output.htmlFor = range.id = `avatar-view-${spec.axis}`;
+        range.addEventListener('input', () => { output.textContent = `${Number(range.value).toFixed(2)} m`; options.onAvatarViewOffset?.(spec.axis, Number(range.value)); });
+        row.append(range, output); offsetSet.append(row);
+      }
+      this.display.append(offsetSet);
+    }
     if (options.onAvatar && options.currentAvatar) {
       // Drive options and descriptions from the avatar catalog; SocialSections only supplies live state and the outcome.
       this.avatarFieldset = buildAvatarSettingsFieldset(d.doc, { current: () => options.currentAvatar!(), change: (choice) => options.onAvatar!(choice), signedIn: this.state.signedIn, startupError: options.avatarStartupError?.() ?? null });
@@ -376,7 +410,15 @@ export class SocialSections {
       label.className = 'choice help-choice';
       label.append(input, d.doc.createTextNode('Show the keyboard help along the bottom'));
       this.helpToggle = input;
-      this.landscape.append(label);
+      this.display.append(label);
+    }
+    if (options.onAvatarScale) {
+      const sizeSet = d.el('fieldset'); sizeSet.className = 'avatar-size-setting'; sizeSet.append(d.el('legend', 'Avatar size'));
+      const row = d.el('label', 'Size'); row.className = 'avatar-size-row';
+      const range = d.el('input'); range.type = 'range'; range.min = '0.3'; range.max = '1.6'; range.step = '0.05'; range.value = String(options.currentAvatarScale?.() ?? 1);
+      const output = d.el('output', `${Math.round(Number(range.value) * 100)}%`);
+      range.addEventListener('input', () => { output.textContent = `${Math.round(Number(range.value) * 100)}%`; options.onAvatarScale?.(Number(range.value)); });
+      row.append(range, output); sizeSet.append(row); this.display.append(sizeSet);
     }
     this.landscape.append(
       d.hint(this.state.signedIn ? 'Your choice is kept with your account.' : 'Your choice is kept in this browser.'),

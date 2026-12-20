@@ -431,7 +431,7 @@ test('Development mode: both actual HUD buttons; source panel is the real laid-o
   expect(urls).toContain(`Final response URL: ${LINKS}`);
   const frameEl = page.locator('#development-original-frame');
   await expect(frameEl).toBeVisible();
-  await expect(frameEl).toHaveAttribute('sandbox', '');
+  await expect(frameEl).toHaveAttribute('sandbox', 'allow-same-origin');
   await expect(frameEl).toHaveAttribute('title', /Original page, script-free: Basket, account and checkout links \| Fieldfare Market fixture/);
   expect(await frameEl.evaluate((frame) => getComputedStyle(frame).pointerEvents)).toBe('none');
   const frame = page.frameLocator('#development-original-frame');

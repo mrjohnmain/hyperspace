@@ -176,8 +176,9 @@ export function buildSky(dims: WorldDimensions, starCount = 6400, rng: Rng = Mat
     { share: 0.18, size: 3 },
   ];
   for (const layer of layers) {
-    const stars = generateStars(Math.round(starCount * layer.share), radius, rng);
     const brightness = colours.starBrightness ?? 1;
+    if (brightness <= 0) continue;
+    const stars = generateStars(Math.round(starCount * layer.share), radius, rng);
     if (brightness !== 1) for (let i = 0; i < stars.colors.length; i++) stars.colors[i] = Math.min(1, stars.colors[i] * brightness);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(stars.positions, 3));

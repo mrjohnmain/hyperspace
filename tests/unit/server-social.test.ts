@@ -149,6 +149,7 @@ describe('with accounts', () => {
       expect(await (await get('/api/settings', 'ada')).json()).toEqual({ environment: 'city', shareMode: 'all', layout: 'scattered', treeDensity: 2 });
       expect(await (await send('PUT', '/api/settings', 'ada', { environment: 'island' })).json()).toEqual({ environment: 'island', shareMode: 'all', layout: 'scattered', treeDensity: 2 });
       expect(await (await send('PUT', '/api/settings', 'ada', { environment: 'moon' })).json()).toEqual({ environment: 'moon', shareMode: 'all', layout: 'scattered', treeDensity: 2 });
+      expect(await (await send('PUT', '/api/settings', 'ada', { environment: 'cloudCity' })).json()).toEqual({ environment: 'cloudCity', shareMode: 'all', layout: 'scattered', treeDensity: 2 });
       expect((await (await get('/api/me')).json()).settings).toBeUndefined();
     });
 

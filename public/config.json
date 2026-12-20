@@ -18,7 +18,6 @@
     "buttons": {
       "back": true,
       "open": true,
-      "home": true,
       "turnLeft": true,
       "forward": true,
       "turnRight": true,
@@ -26,10 +25,10 @@
       "backward": true,
       "strafeRight": true,
       "lookUp": true,
-      "origin": true,
       "lookDown": true,
       "bookmarks": true,
       "places": true,
+      "guide": true,
       "settings": true,
       "hide": true,
       "restore": true
@@ -57,9 +56,6 @@
   },
   "rooms": {
     "decorations": 6
-  },
-  "development": {
-    "enabled": true
   },
   "world": {
     "trees": 40,

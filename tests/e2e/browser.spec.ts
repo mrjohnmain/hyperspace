@@ -3,7 +3,7 @@
  * the real proxy, browsing local fixture sites.
  */
 import { expect, test, type Page } from '@playwright/test';
-import { activateAndSettle, clickHud, FIXTURES, hudPoint, openApp, openHut, openRoomDoor, state, waitIdle } from './helpers';
+import { activateAndSettle, clickCrumb, clickHud, FIXTURES, hudPoint, openApp, openHut, openRoomDoor, state, waitIdle } from './helpers';
 
 const ALPHA = `${FIXTURES}/alpha/index.html`;
 const BETA = `${FIXTURES}/beta/index.html`;
@@ -16,6 +16,37 @@ function watchForErrors(page: Page): string[] {
   page.on('pageerror', (err) => errors.push(err.message));
   page.on('console', (msg) => {
     if (msg.type() === 'error' && !/404|502|Failed to load resource/.test(msg.text())) errors.push(msg.text());
+  });
+
+  test('WASD walks and turns, and S no longer opens Settings', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }]);
+    let before = (await state(page)).pose;
+    await page.keyboard.down('KeyW');
+    await expect.poll(async () => (await state(page)).pose.z).toBeLessThan(before.z - 0.2);
+    await page.keyboard.up('KeyW');
+    before = (await state(page)).pose;
+    await page.keyboard.down('KeyS');
+    await expect.poll(async () => (await state(page)).pose.z).toBeGreaterThan(before.z + 0.2);
+    await page.keyboard.up('KeyS');
+    before = (await state(page)).pose;
+    await page.keyboard.down('KeyA');
+    await expect.poll(async () => (await state(page)).pose.yaw).toBeGreaterThan(before.yaw + 0.05);
+    await page.keyboard.up('KeyA');
+    before = (await state(page)).pose;
+    await page.keyboard.down('KeyD');
+    await expect.poll(async () => (await state(page)).pose.yaw).toBeLessThan(before.yaw - 0.05);
+    await page.keyboard.up('KeyD');
+    expect((await state(page)).settingsOpen).toBe(false);
+  });
+
+  test('the guide button beside Settings opens the guide', async ({ page }) => {
+    await openApp(page, [{ url: ALPHA }]);
+    await clickHud(page, 'guide');
+    await expect(page.locator('#splash')).toBeVisible();
+    await expect(page.locator('#splash')).toContainText('Walk forward and backward');
+    await expect(page.locator('#splash')).toContainText('Show this guide again');
+    await page.getByRole('button', { name: 'Start exploring' }).click();
+    await expect(page.locator('#splash')).toBeHidden();
   });
   return errors;
 }
@@ -422,7 +453,7 @@ test.describe('following links', () => {
     expect((await state(page)).location).toMatchObject({ url: ALPHA });
   });
 
-  test('Backspace goes back and H goes all the way home', async ({ page }) => {
+  test('Backspace goes back and the Valley breadcrumb returns to the landscape', async ({ page }) => {
     await openApp(page, STANDARD);
     await openHut(page, 0);
     await openRoomDoor(page, (d) => d.label === 'Gear');
@@ -431,6 +462,9 @@ test.describe('following links', () => {
     expect((await state(page)).depth).toBe(1);
     await openRoomDoor(page, (d) => d.label === 'Gear');
     await page.keyboard.press('KeyV');
+    await page.waitForTimeout(100);
+    expect((await state(page)).depth).toBe(2);
+    await clickCrumb(page, 0);
     await waitIdle(page);
     const s = await state(page);
     expect(s.location).toEqual({ kind: 'world' });
@@ -816,7 +850,7 @@ test.describe('head-up display', () => {
     });
   });
 
-  test('clicking Back and the valley button navigates', async ({ page }) => {
+  test('clicking Back and the Valley breadcrumb navigates', async ({ page }) => {
     await openApp(page, STANDARD);
     await openHut(page, 0);
     await openRoomDoor(page, (d) => d.label === 'Gear');
@@ -827,7 +861,7 @@ test.describe('head-up display', () => {
     expect((await state(page)).depth).toBe(1);
 
     await openRoomDoor(page, (d) => d.label === 'Gear');
-    await clickHud(page, 'home');
+    await clickCrumb(page, 0);
     await waitIdle(page);
     expect((await state(page)).location).toEqual({ kind: 'world' });
   });
@@ -844,19 +878,19 @@ test.describe('head-up display', () => {
     expect((await state(page)).location).toMatchObject({ kind: 'site', url: ALPHA });
   });
 
-  test('Back and the valley button are dimmed with nowhere to go, and do nothing', async ({ page }) => {
+  test('Back is dimmed at the root and Valley is shown as the base breadcrumb', async ({ page }) => {
     await openApp(page, [{ url: ALPHA }]);
     await expect.poll(async () => (await state(page)).hud.back).toBe(false);
-    expect((await state(page)).hud.home).toBe(false);
+    expect((await state(page)).crumbs).toEqual(['Valley']);
+    expect((await state(page)).hud).not.toHaveProperty('home');
     await clickHud(page, 'back');
-    await clickHud(page, 'home');
     await page.waitForTimeout(100);
     const s = await state(page);
     expect(s.location).toEqual({ kind: 'world' });
     expect(s.busy).toBe(false);
 
     await openHut(page, 0);
-    await expect.poll(async () => (await state(page)).hud.home).toBe(true);
+    expect((await state(page)).hud).not.toHaveProperty('home');
   });
 
   test('hovering a button names it and its key', async ({ page }) => {
@@ -1656,7 +1690,7 @@ test.describe('door titles and the cache', () => {
     await openHut(page, 0);
     await expect.poll(async () => (await state(page)).linkDoors.map((d: any) => d.title).join('|'), { timeout: 15_000 }).toContain('Gear');
     await page.waitForTimeout(500);
-    await page.keyboard.press('KeyV');
+    await clickCrumb(page, 0);
     await waitIdle(page);
     const calls = proxyCalls(page);
     await openHut(page, 0);
@@ -2278,44 +2312,22 @@ test.describe('coming back after a reload', () => {
   });
 });
 
-test.describe('the return button', () => {
-  const start = async (page: Page) => {
-    const fresh = await page.evaluate(() => ({ x: 0.2, z: 2.1 }));
-    const { pose } = await state(page);
-    expect(pose.x).toBeCloseTo(fresh.x);
-    expect(pose.z).toBeCloseTo(fresh.z);
-  };
-
-  test('takes you to the start from out in the valley', async ({ page }) => {
-    await openApp(page, [{ url: ALPHA }]);
-    await page.evaluate(() => window.__vrb.aim(30, 30, [0, 2, 0]));
-    await clickHud(page, 'origin');
-    await waitIdle(page);
-    await start(page);
-    const s = await state(page);
-    expect(s.pose.yaw).toBe(0);
-    expect(s.pitch).toBe(0);
-  });
-
-  test('takes you there from inside a building, clearing the way back', async ({ page }) => {
+test.describe('the valley breadcrumb', () => {
+  test('is always present, replacing the Home button as the way back from a building', async ({ page }) => {
     await openApp(page, STANDARD);
+    expect((await state(page)).crumbs).toEqual(['Valley']);
+    expect((await state(page)).hudShown.origin).toBeUndefined();
     await openHut(page, 0);
     await openRoomDoor(page, (d) => d.label === 'Gear');
-    await clickHud(page, 'origin');
+    const crumb = await page.evaluate(() => window.__vrb.crumbPoint(0));
+    expect(crumb).not.toBeNull();
+    await page.mouse.click(crumb!.x, crumb!.y);
     await waitIdle(page);
-    await start(page);
     const s = await state(page);
     expect(s.location).toEqual({ kind: 'world' });
     expect(s.depth).toBe(0);
     expect(s.worldVisible).toBe(true);
-  });
-
-  test('O does the same', async ({ page }) => {
-    await openApp(page, [{ url: ALPHA }]);
-    await page.evaluate(() => window.__vrb.aim(30, 30, [0, 2, 0]));
-    await page.keyboard.press('KeyH');
-    await waitIdle(page);
-    await start(page);
+    expect(s.crumbs).toEqual(['Valley']);
   });
 });
 
@@ -3082,9 +3094,9 @@ test.describe('other villages', () => {
     await expect.poll(async () => (await state(page)).environment).toBe('island');
     await page.keyboard.press('Escape');
     await expect(page.locator('#settings')).toBeHidden();
-    // The comma key opens it too.
+    // S walks backward now; it no longer opens Settings.
     await page.keyboard.press('KeyS');
-    await expect(page.locator('#settings')).toBeVisible();
+    await expect(page.locator('#settings')).toBeHidden();
   });
 
   test('the cabins can stand in a wheel instead, chosen in the settings and remembered', async ({ page }) => {

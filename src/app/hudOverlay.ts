@@ -5,7 +5,7 @@
  * typing keys remain the fallback and the app says development panels are unavailable there.
  *
  * All site/form text is written with textContent. The only HTML ever interpreted is the source
- * document's, inside an iframe sandboxed with no allowances.
+ * document's, inside a script-free sandbox that can load same-origin proxied assets.
  */
 import { FORM_KEYBOARD_ROWS } from '../layout/formKeyboard';
 import type { HudKeyboardModel } from './hudKeyboard';
@@ -14,7 +14,7 @@ import type { DecisionView, OriginalPageView } from './development';
 export type DevelopmentPanelKind = 'originalPage' | 'decisions';
 
 export interface HudOverlayOptions {
-  /** Whether config development.enabled is on. Off means no development panel exists at all. */
+  /** Whether the saved in-app Development tools preference is on at startup. */
   development: boolean;
   /** A key pressed on the HUD keyboard. The app routes it through FormController.typeKey. */
   onKeyboardKey: (key: string) => void;
@@ -257,7 +257,7 @@ export class HudOverlay {
     if (!this.keyboardSessionActive) {
       this.keyboardSessionActive = true;
       this.editingFocus = null;
-      this.setKeyboardTransparency(DEFAULT_KEYBOARD_TRANSPARENCY);
+      this.setKeyboardTransparency(this.transparencyValue);
     }
     this.updateKeyboard(model);
     keyboard.panel.hidden = false;
@@ -272,7 +272,7 @@ export class HudOverlay {
     this.editingFocus = null;
     const active = this.doc.activeElement;
     if (active && keyboard.panel.contains(active)) (active as HTMLElement).blur();
-    this.setKeyboardTransparency(DEFAULT_KEYBOARD_TRANSPARENCY);
+    this.setKeyboardTransparency(this.transparencyValue);
   }
 
   get keyboardVisible(): boolean {
@@ -289,6 +289,12 @@ export class HudOverlay {
     return this.keyboard?.value.textContent ?? '';
   }
 
+  /** Turns review tools on or off from the app's Settings menu. */
+  setDevelopmentEnabled(enabled: boolean): void {
+    if (enabled && !this.development) this.development = this.buildDevelopmentPanel();
+    if (!enabled) this.hideDevelopmentPanel();
+  }
+
   /** Which development panel is open, if any. */
   get developmentPanel(): DevelopmentPanelKind | null {
     return this.activePanel;
@@ -302,7 +308,15 @@ export class HudOverlay {
   /** Sets the slider as a user would, including its visible value and live panel opacity. */
   setTransparency(value: number): void {
     this.transparencyValue = this.clampTransparency(value);
+    this.keyboardTransparencyValue = this.transparencyValue;
     if (this.development) this.paintTransparencyControl(this.development.transparency, this.development.panel, '--development-panel-alpha', this.transparencyValue);
+    if (this.keyboard) this.paintTransparencyControl(this.keyboard.transparency, this.keyboard.panel, '--hud-keyboard-alpha', this.transparencyValue);
+  }
+
+  /** Applies the main HUD opacity to keyboard/shortcut UI only, never to Original Page or Decisions. */
+  setHudOpacity(opacity: number): void {
+    const safe = Math.max(25, Math.min(100, Number.isFinite(opacity) ? opacity : 100));
+    if (this.keyboard) this.keyboard.panel.style.opacity = String(safe / 100);
   }
 
   /** Keyboard transparency as shown, independently of the Development panel's, 0 to 100. */
@@ -353,12 +367,11 @@ export class HudOverlay {
       this.setOriginalPage(null, true);
       this.setDecisions(null, true);
       this.hideDevelopmentPanel();
-      this.setTransparency(DEFAULT_DEVELOPMENT_TRANSPARENCY);
     }
     // Cabin teardown/fresh edit is the boundary for the keyboard too, even in a build with Development off:
     // hide its surface and leave it at the fresh default, independently of Development's own reset.
     this.hideKeyboard();
-    this.setKeyboardTransparency(DEFAULT_KEYBOARD_TRANSPARENCY); // covers the no-keyboard defensive case
+    this.setKeyboardTransparency(this.transparencyValue); // covers the no-keyboard defensive case
   }
 
   /** Shows (or clears) the source panel. Null is an honest "no cabin loaded", not an error look. */
@@ -383,8 +396,8 @@ export class HudOverlay {
     if (view.finalUrl) line(d.originalUrls, 'development-url', 'Final response URL: ', view.finalUrl);
     else line(d.originalUrls, 'development-url', 'Final response URL: ', 'not reported by this page source.');
     if (view.available && view.srcdoc !== undefined) {
-      // Exactly the document Stream A supplies; sandbox="" gives it no scripts, forms, same-origin, popups or top navigation.
-      d.frame.setAttribute('sandbox', '');
+      // The script-free frame needs the app origin so its same-origin proxied images can load.
+      d.frame.setAttribute('sandbox', 'allow-same-origin');
       d.frame.setAttribute('srcdoc', view.srcdoc);
       d.frame.setAttribute('title', `Original page, script-free: ${view.title}`);
       d.frame.setAttribute('tabindex', '-1');
@@ -695,7 +708,7 @@ export class HudOverlay {
     // range currently has focus. A plain label click would first mouse-focus nothing, which looks like focus
     // leaving the editing surface and would end a desktop edit; take over pointer focus explicitly instead.
     for (const type of ['pointerdown', 'mousedown'] as const) transparency.label.addEventListener(type, (event) => { event.preventDefault(); this.focusElement(transparency.slider); });
-    panel.append(context, value, hint, transparency.row);
+    panel.append(context, value, hint);
     // Build every character slot the three layers can need, then show the live layer in them.
     const rows = Math.max(...Object.values(FORM_KEYBOARD_ROWS).map((layer) => layer.length));
     const cols = Math.max(...Object.values(FORM_KEYBOARD_ROWS).flatMap((layer) => layer.map((row) => row.length)));
@@ -790,7 +803,7 @@ export class HudOverlay {
     inner.className = 'development-frame-inner';
     const frame = doc.createElement('iframe');
     frame.id = 'development-original-frame';
-    frame.setAttribute('sandbox', '');
+    frame.setAttribute('sandbox', 'allow-same-origin');
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.setAttribute('title', 'Original page, script-free');
     frame.tabIndex = -1;
@@ -807,7 +820,7 @@ export class HudOverlay {
     const decisionsContent = doc.createElement('div');
     decisionsContent.id = 'development-decisions-content';
     decisions.append(decisionsContent);
-    panel.append(head, transparency.row, original, decisions);
+    panel.append(head, original, decisions);
     this.root.append(panel);
     this.paintTransparencyControl(transparency, panel, '--development-panel-alpha', this.transparencyValue);
     return { panel, title, close, slider, output, transparency, original, frame, frameWrap, originalUrls, originalMissing, decisions, decisionsContent };

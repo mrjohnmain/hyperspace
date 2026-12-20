@@ -1,6 +1,4 @@
 import { expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 
 export const FIXTURES = 'http://127.0.0.1:4610';
 
@@ -39,12 +37,11 @@ declare global {
   }
 }
 
-/** Opens the app with the given bookmark list. By default this uses the shipped config (Development on in this Alpha); pass development: false to exercise the off path or true to force it on without relying on the default. */
+/** Opens the app with the given bookmark list. Development tools are a saved in-app preference, not deployment config. */
 export async function openApp(page: Page, bookmarks: unknown[], options: { awaitPreviews?: boolean; development?: boolean } = {}): Promise<void> {
   await page.route('**/bookmarks.json', (route) => route.fulfill({ json: bookmarks }));
   if (typeof options.development === 'boolean') {
-    const shipped = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/config.json', import.meta.url)), 'utf8')) as { development?: { enabled: boolean } };
-    await page.route('**/config.json', (route) => route.fulfill({ json: { ...shipped, development: { enabled: options.development } } }));
+    await page.addInitScript((enabled) => localStorage.setItem('hyperspace.development.enabled', String(enabled)), options.development);
   }
   await page.goto('/app/?debug');
   await page.waitForFunction(() => !!window.__vrb);
@@ -104,4 +101,11 @@ export const hudPoint = (page: Page, id: string) => page.evaluate((button) => wi
 export async function clickHud(page: Page, id: string): Promise<void> {
   const { x, y } = await hudPoint(page, id);
   await page.mouse.click(x, y);
+}
+
+/** Clicks an earlier breadcrumb, such as Valley, through the real HUD raycast path. */
+export async function clickCrumb(page: Page, index: number): Promise<void> {
+  const point = await page.evaluate((i) => window.__vrb.crumbPoint(i), index);
+  if (!point) throw new Error(`No clickable breadcrumb at index ${index}`);
+  await page.mouse.click(point.x, point.y);
 }

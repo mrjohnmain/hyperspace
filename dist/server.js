@@ -19762,6 +19762,7 @@ var init_store = __esmMin((() => {
 		"mountains",
 		"island",
 		"city",
+		"cloudCity",
 		"moon",
 		"wasteland"
 	];
@@ -21781,6 +21782,44 @@ var DEFAULTS = {
 	deadlineMs: 6e4,
 	maxRedirects: 5
 };
+/** Shared cache for public, non-cookie site assets. Personalized jar responses never enter it. */
+var ASSET_CACHE_TTL_MS = 36e5;
+var ASSET_CACHE_MAX_ENTRIES = 512;
+var ASSET_CACHE_MAX_BYTES = 0x6000000;
+var assetCache = /* @__PURE__ */ new Map();
+var assetCacheBytes = 0;
+function cachedAsset(key) {
+	const entry = assetCache.get(key);
+	if (!entry) return null;
+	if (entry.expires <= Date.now()) {
+		assetCache.delete(key);
+		assetCacheBytes -= entry.bytes;
+		return null;
+	}
+	assetCache.delete(key);
+	assetCache.set(key, entry);
+	return entry.result;
+}
+function rememberAsset(key, result) {
+	if (result.status !== 200 || !/^(image\/|font\/|text\/css|text\/javascript|application\/javascript|application\/x-javascript)/i.test(result.contentType) || result.body.length > 8388608) return;
+	const previous = assetCache.get(key);
+	if (previous) assetCacheBytes -= previous.bytes;
+	const entry = {
+		result,
+		expires: Date.now() + ASSET_CACHE_TTL_MS,
+		bytes: result.body.length
+	};
+	assetCache.delete(key);
+	assetCache.set(key, entry);
+	assetCacheBytes += entry.bytes;
+	while (assetCache.size > ASSET_CACHE_MAX_ENTRIES || assetCacheBytes > ASSET_CACHE_MAX_BYTES) {
+		const oldest = assetCache.keys().next().value;
+		if (!oldest) break;
+		const removed = assetCache.get(oldest);
+		assetCache.delete(oldest);
+		assetCacheBytes -= removed.bytes;
+	}
+}
 var blocked = new BlockList();
 for (const [net, bits] of [
 	["0.0.0.0", 8],
@@ -21983,12 +22022,15 @@ async function handle(req, res, options, locks, callerKey) {
 	const jarred = !!options.jar && token !== null && locks.useJar(req);
 	const jarKeyForRequest = jarred ? jarKey(token, callerKey ?? `ip:${req.socket.remoteAddress ?? "unknown"}`) : void 0;
 	try {
-		const result = jarred ? await locks.locked(`${jarKeyForRequest}|${new URL(target).origin}`, () => siteFetch(target, {
+		const assetKey = new URL(target).href;
+		const cached = jarred ? null : cachedAsset(assetKey);
+		const result = cached ?? (jarred ? await locks.locked(`${jarKeyForRequest}|${new URL(target).origin}`, () => siteFetch(target, {
 			...options,
 			jar: options.jar,
 			jarKey: jarKeyForRequest,
 			origin: new URL(target).origin
-		})) : await guardedFetch(target, options);
+		})) : await guardedFetch(target, options));
+		if (!jarred && !cached) rememberAsset(assetKey, result);
 		const personalized = jarred ? result.cookieMetadata.usedCookies || result.cookieMetadata.receivedSetCookie : false;
 		res.statusCode = result.status;
 		res.setHeader("Content-Type", result.contentType);
@@ -21996,7 +22038,7 @@ async function handle(req, res, options, locks, callerKey) {
 		res.setHeader("X-Final-URL", encodeURI(result.finalUrl));
 		res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
 		res.setHeader("X-Content-Type-Options", "nosniff");
-		res.setHeader("Cache-Control", personalized ? "private, no-store" : "private, max-age=300");
+		res.setHeader("Cache-Control", personalized ? "private, no-store" : "public, max-age=3600, stale-while-revalidate=86400");
 		if (personalized) res.setHeader("X-HyperSpace-Personalized", "1");
 		res.end(result.body);
 	} catch (err) {

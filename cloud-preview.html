@@ -1,0 +1,29 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#9fc9e4}canvas{display:block}</style></head><body><script type="module">
+import * as THREE from '/node_modules/three/build/three.module.js';
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x9fc9e4); scene.fog=new THREE.Fog(0x9fc9e4,115,310);
+const camera=new THREE.PerspectiveCamera(42,16/9,.1,600); camera.position.set(105,68,145); camera.lookAt(0,7,0);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false}); renderer.setSize(960,540); renderer.setPixelRatio(1); renderer.outputColorSpace=THREE.SRGBColorSpace; renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.15; document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xeaf7ff,0x56718c,2.2)); const sun=new THREE.DirectionalLight(0xfff1d8,3); sun.position.set(-70,130,60); scene.add(sun);
+const silver=new THREE.MeshStandardMaterial({color:0xddebf2,metalness:.45,roughness:.3}); const glass=new THREE.MeshStandardMaterial({color:0x4d91b2,metalness:.5,roughness:.17,emissive:0x16445f,emissiveIntensity:.5}); const gold=new THREE.MeshBasicMaterial({color:0xffd59a}); const cyan=new THREE.MeshBasicMaterial({color:0x73dfff});
+// broad clean engineered island and its tapered underside
+const deck=new THREE.Mesh(new THREE.CylinderGeometry(62,59,2.2,128),new THREE.MeshStandardMaterial({color:0xd8e7ef,metalness:.32,roughness:.34})); deck.position.y=0; scene.add(deck);
+const under=new THREE.Mesh(new THREE.CylinderGeometry(44,23,22,96),new THREE.MeshStandardMaterial({color:0x607f98,metalness:.65,roughness:.42})); under.position.y=-12; scene.add(under);
+const rim=new THREE.Mesh(new THREE.TorusGeometry(61,.42,10,180),cyan); rim.rotation.x=Math.PI/2; rim.position.y=1.15; scene.add(rim);
+// subtle deck seams
+const lineMat=new THREE.MeshBasicMaterial({color:0x9bb9ca,transparent:true,opacity:.38}); for(let r=14;r<60;r+=14){const ring=new THREE.Mesh(new THREE.TorusGeometry(r,.045,4,120),lineMat);ring.rotation.x=Math.PI/2;ring.position.y=1.13;scene.add(ring)}
+// residential cabin clusters, warm windows, curved silver roofs
+function cabin(x,z,w,h,d){const g=new THREE.Group();g.position.set(x,1.2,z);const body=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),silver);body.position.y=h/2;g.add(body);const roof=new THREE.Mesh(new THREE.CylinderGeometry(w*.68,w*.72,1.5,6),silver);roof.position.y=h+0.6;roof.rotation.y=Math.PI/6;g.add(roof);const winMat=new THREE.MeshBasicMaterial({color:0xffd39a});for(let yy=1.1;yy<h-.2;yy+=1.35)for(let xx=-w/2+.65;xx<w/2;xx+=1.25){const win=new THREE.Mesh(new THREE.BoxGeometry(.55,.65,.08),winMat);win.position.set(xx,yy,d/2+.05);g.add(win)}scene.add(g)}
+for(const [x,z,w,h,d] of [[-24,-10,12,8,9],[-9,-20,10,11,8],[10,-23,13,9,10],[27,-9,11,12,9],[-30,15,10,7,8],[-12,21,12,9,9],[12,18,11,8,9],[29,18,13,10,10],[0,2,14,10,10]])cabin(x,z,w,h,d);
+// tall elegant city towers around the settlement
+function tower(x,z,h,w){const base=new THREE.Mesh(new THREE.CylinderGeometry(w*1.3,w*1.6,3,12),silver);base.position.set(x,1.5,z);scene.add(base);const shaft=new THREE.Mesh(new THREE.CylinderGeometry(w*.7,w,h,12),glass);shaft.position.set(x,3+h/2,z);scene.add(shaft);for(let y=8;y<h;y+=5){const band=new THREE.Mesh(new THREE.CylinderGeometry(w*.74,w*.74,.28,12),gold);band.position.set(x,y,z);scene.add(band)}const crown=new THREE.Mesh(new THREE.CylinderGeometry(w*.9,w*.72,2,12),silver);crown.position.set(x,h+4,z);scene.add(crown);const cap=new THREE.Mesh(new THREE.SphereGeometry(w*.42,12,8),cyan);cap.position.set(x,h+5.2,z);scene.add(cap)}
+for(const [x,z,h,w] of [[-75,-30,35,5],[-65,42,52,6],[70,-44,43,5],[77,35,62,6],[-5,-78,47,6],[22,76,38,5]])tower(x,z,h,w);
+// enclosed skybridges between distant towers
+function bridge(a,b,y){const A=new THREE.Vector3(...a),B=new THREE.Vector3(...b),delta=B.clone().sub(A),mid=A.clone().add(B).multiplyScalar(.5);const mesh=new THREE.Mesh(new THREE.BoxGeometry(3,2,delta.length()),new THREE.MeshPhysicalMaterial({color:0xbfe5f2,metalness:.3,roughness:.15,transmission:.3,transparent:true,opacity:.78}));mesh.position.set(mid.x,y,mid.z);mesh.rotation.y=Math.atan2(delta.x,delta.z);scene.add(mesh)}bridge([-75,-30,0],[-65,42,0],16);bridge([70,-44,0],[77,35,0],19);
+// clouds below the deck and broad cloud banks filling the horizon
+const cloudMat=new THREE.MeshLambertMaterial({color:0xf6fbff,transparent:true,opacity:.86,depthWrite:false});const puffGeo=new THREE.SphereGeometry(1,16,12);
+function cloud(x,y,z,sx,sy,sz){const m=new THREE.Mesh(puffGeo,cloudMat);m.position.set(x,y,z);m.scale.set(sx,sy,sz);scene.add(m)}
+let seed=421;const rand=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296};
+for(const [radius,count,y] of [[85,70,-25],[135,90,-39],[205,110,-52],[285,130,-48]])for(let i=0;i<count;i++){const a=rand()*Math.PI*2,r=radius*(.55+rand()*.55),s=7+rand()*12;cloud(Math.cos(a)*r,y+rand()*8,Math.sin(a)*r,s*2,s*.55,s*1.7)}
+// shuttlecraft in the upper distance
+function shuttle(x,y,z,scale,rot){const g=new THREE.Group();g.position.set(x,y,z);g.scale.setScalar(scale);g.rotation.y=rot;const hull=new THREE.Mesh(new THREE.ConeGeometry(1.5,7,8),silver);hull.rotation.x=Math.PI/2;g.add(hull);const wing=new THREE.Mesh(new THREE.BoxGeometry(8,.22,2.3),silver);wing.position.z=.6;g.add(wing);const cockpit=new THREE.Mesh(new THREE.SphereGeometry(.75,12,8),new THREE.MeshBasicMaterial({color:0x7ee7ff}));cockpit.position.set(0,.5,-1.2);g.add(cockpit);for(const sx of [-2.5,2.5]){const eng=new THREE.Mesh(new THREE.CylinderGeometry(.3,.45,1.7,10),cyan);eng.rotation.x=Math.PI/2;eng.position.set(sx,0,1.2);g.add(eng)}scene.add(g)}shuttle(-50,35,-95,1.6,.45);shuttle(68,46,-120,1.1,-.5);
+renderer.render(scene,camera);</script></body></html>

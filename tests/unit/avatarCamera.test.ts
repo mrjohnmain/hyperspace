@@ -47,6 +47,13 @@ describe('third person: constants, yaw, pitch, and clear boom', () => {
     expect(tuned.desired).toMatchObject({ right: 0.7, up: 1.95, back: 2.4 }); expect(tuned.view?.pitch).toBeCloseTo(0.08, 15); expect(tuned.actual).toMatchObject({ right: 0.7, up: 1.95, back: 2.4 }); expect(DEFAULT_AVATAR_CAMERA).toEqual(before);
   });
 
+  test('keeps a deliberately close half-metre third-person view instead of treating it as cramped', () => {
+    const out = avatarCamera({ selection: 'doctor', yaw: 0, pitch: 0, rigOrigin: at(), space: open, constants: { back: 0.5 } });
+    expect(out.mode).toBe('third-person');
+    expect(out.actual.back).toBe(0.5);
+    expect(out.avatarVisible).toBe(true);
+  });
+
   test('rig yaw rotates the physical boom; local child offset stays +x/+z while world camera goes behind the avatar', () => {
     for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
       const out = avatarCamera({ selection: 'police', yaw, pitch: 0, rigOrigin: at(2, 0, 5), space: worldCollisionSpace([], 100) });

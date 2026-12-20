@@ -1111,7 +1111,7 @@ describe('cabin finishes', () => {
   });
 
   it('suit their environment', () => {
-    const share = (environment: 'mountains' | 'island' | 'city' | 'moon' | 'wasteland', test: (look: ReturnType<typeof chooseLook>) => boolean) => {
+    const share = (environment: 'mountains' | 'island' | 'city' | 'cloudCity' | 'moon' | 'wasteland', test: (look: ReturnType<typeof chooseLook>) => boolean) => {
       let hits = 0;
       for (let seed = 0; seed < 600; seed++) if (test(chooseLook(seed, { windows: { width: 0.9, height: 0.9 } }, environment))) hits++;
       return hits / 600;
@@ -1429,6 +1429,20 @@ describe('HUD controls', () => {
     const { hud, camera } = setup();
     // The arrow that brings the controls back is there only while they're put away.
     for (const def of HUD_BUTTONS) expect(hud.buttonAt(rayAt(camera, hud.buttonMesh(def.id)))).toBe(def.id === 'restore' ? null : def.id);
+  });
+
+  it('keeps the valley crumb visible at the root and makes it a link in deeper history', () => {
+    const { hud, camera } = setup();
+    hud.setCrumbs(['Valley']);
+    expect(hud.crumbLabels).toEqual(['Valley']);
+    expect(hud.crumbAt(rayAt(camera, hud.crumbsMesh))).toBeNull();
+    hud.setCrumbs(['Valley', 'Alpha']);
+    expect(hud.crumbLabels).toEqual(['Valley', 'Alpha']);
+    const point = hud.crumbsMesh.getWorldPosition(new THREE.Vector3());
+    point.x += hud.crumbPosition(0)! * hud.crumbsMesh.scale.x;
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(), point.normalize());
+    raycaster.camera = camera;
+    expect(hud.crumbAt(raycaster)).toMatchObject({ index: 0, label: 'Valley' });
   });
 
   it('when the controls are put away, finds only the arrow that brings them back', () => {

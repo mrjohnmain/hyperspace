@@ -21,7 +21,7 @@ export interface User {
   picture: string | null;
 }
 
-export const ENVIRONMENTS = ['mountains', 'island', 'city', 'moon', 'wasteland'] as const;
+export const ENVIRONMENTS = ['mountains', 'island', 'city', 'cloudCity', 'moon', 'wasteland'] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 export const SHARE_MODES = ['all', 'chosen'] as const;
 /** 'all': friends see every bookmark, new ones too. 'chosen': only those marked shared. */

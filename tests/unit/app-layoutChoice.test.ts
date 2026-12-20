@@ -70,7 +70,7 @@ describe('how the cabins stand', () => {
 });
 
 describe('the keyboard help along the bottom', () => {
-  it('can be turned off in the Landscape tab, and shows as it is now each time', () => {
+  it('can be turned off in the Display tab, and shows as it is now each time', () => {
     document.body.replaceChildren();
     const state = new SocialState({ account: { authRequired: false, user: null }, client: new SocialClient(mockFetch({}).fetch), storage: memoryStorage() });
     let shown = true;
@@ -78,7 +78,7 @@ describe('the keyboard help along the bottom', () => {
       shown = on;
     });
     const panel = new SettingsPanel(document.body, { state, environments: [], onEnvironment: vi.fn(), showHelp: () => shown, onShowHelp, closed: vi.fn() });
-    panel.open('landscape');
+    panel.open('display');
     const toggle = panel.root.querySelector<HTMLInputElement>('#show-help')!;
     expect(toggle.checked).toBe(true);
     expect(toggle.closest('label')?.textContent).toMatch(/keyboard help/);
@@ -86,7 +86,7 @@ describe('the keyboard help along the bottom', () => {
     toggle.dispatchEvent(new Event('change'));
     expect(onShowHelp).toHaveBeenCalledWith(false);
     panel.close();
-    panel.open('landscape');
+    panel.open('display');
     expect(panel.root.querySelector<HTMLInputElement>('#show-help')!.checked).toBe(false);
   });
 
@@ -94,7 +94,7 @@ describe('the keyboard help along the bottom', () => {
     document.body.replaceChildren();
     const state = new SocialState({ account: { authRequired: false, user: null }, client: new SocialClient(mockFetch({}).fetch), storage: memoryStorage() });
     const panel = new SettingsPanel(document.body, { state, environments: [], onEnvironment: vi.fn(), closed: vi.fn() });
-    panel.open('landscape');
+    panel.open('display');
     expect(panel.root.querySelector('#show-help')).toBeNull();
   });
 });

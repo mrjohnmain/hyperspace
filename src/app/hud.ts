@@ -17,7 +17,7 @@ export const BRAND_ROOM_PX = 46;
 /** Smaller than this, in CSS pixels, a button is hard to hit with a finger or read on a small screen. */
 export const MIN_BUTTON_PX = 44;
 /** The control column, as a number of button heights: what has to fit down the view. */
-const COLUMN_IN_BUTTONS = 14.5;
+const COLUMN_IN_BUTTONS = 15;
 const CRUMB_MAX_CHARS = 30;
 const CRUMB_SEPARATOR = '  ›  ';
 const SLIDER_PX_W = 384;
@@ -37,7 +37,6 @@ const IMMERSIVE_HALF_H = 0.46;
 export type HudButtonId =
   | 'back'
   | 'open'
-  | 'home'
   | 'turnLeft'
   | 'forward'
   | 'turnRight'
@@ -47,8 +46,8 @@ export type HudButtonId =
   | 'lookUp'
   | 'bookmarks'
   | 'lookDown'
-  | 'origin'
   | 'places'
+  | 'guide'
   | 'settings'
   | 'hide'
   | 'restore';
@@ -64,8 +63,8 @@ export interface HudButtonDef {
   text?: string;
   /**
    * Where it goes: in the grid (by col and row, the default), the full width straight under the
-   * compass ('top'), the full width under the grid ('text', for any with words), or by itself at
-   * the bottom right, under the slider ('corner').
+   * compass ('top'), the full width under the grid ('text', for any with words), or in the bottom
+   * corner beside Settings ('corner').
    */
   place?: 'grid' | 'top' | 'corner' | 'restore';
 }
@@ -73,26 +72,25 @@ export interface HudButtonDef {
 export const HUD_BUTTONS: HudButtonDef[] = [
   { id: 'back', label: 'Back (Backspace)', hold: false, col: 0, row: 0 },
   { id: 'open', label: 'Open what the ring is on (Space)', hold: false, col: 1, row: 0 },
-  { id: 'home', label: 'Back to the valley (V)', hold: false, col: 2, row: 0 },
-  { id: 'turnLeft', label: 'Turn left (←)', hold: true, col: 0, row: 1 },
-  { id: 'forward', label: 'Walk forward (↑)', hold: true, col: 1, row: 1 },
-  { id: 'turnRight', label: 'Turn right (→)', hold: true, col: 2, row: 1 },
+  { id: 'turnLeft', label: 'Turn left (A / ←)', hold: true, col: 0, row: 1 },
+  { id: 'forward', label: 'Walk forward (W / ↑)', hold: true, col: 1, row: 1 },
+  { id: 'turnRight', label: 'Turn right (D / →)', hold: true, col: 2, row: 1 },
   { id: 'strafeLeft', label: 'Step left (Shift + ←)', hold: true, col: 0, row: 2 },
-  { id: 'backward', label: 'Walk backward (↓)', hold: true, col: 1, row: 2 },
+  { id: 'backward', label: 'Walk backward (S / ↓)', hold: true, col: 1, row: 2 },
   { id: 'strafeRight', label: 'Step right (Shift + →)', hold: true, col: 2, row: 2 },
   { id: 'lookUp', label: 'Look up (Shift + ↑)', hold: true, col: 0, row: 3 },
   { id: 'lookDown', label: 'Look down (Shift + ↓)', hold: true, col: 2, row: 3 },
-  { id: 'origin', label: 'Return to the home location (H)', hold: false, col: 0, row: 0, text: 'Home', place: 'top' },
   { id: 'bookmarks', label: 'Bookmarks (B)', hold: false, col: 0, row: 4, text: 'Bookmarks' },
   { id: 'places', label: 'Places: your feeds and friends (P)', hold: false, col: 0, row: 5, text: 'Places' },
   { id: 'hide', label: 'Hide the controls (U)', hold: false, col: 0, row: 0, place: 'corner' },
   { id: 'restore', label: 'Show the controls again (U)', hold: false, col: 0, row: 0, place: 'restore' },
-  { id: 'settings', label: 'Settings: landscape, friends and feeds (S)', hold: false, col: 2, row: 0, place: 'corner' },
+  { id: 'guide', label: 'Show the guide (?)', hold: false, col: 1, row: 0, place: 'corner' },
+  { id: 'settings', label: 'Settings: landscape, friends and feeds', hold: false, col: 2, row: 0, place: 'corner' },
 ];
 
 /**
- * The development controls, kept out of the ordinary button list and settings: they appear only
- * when `development.enabled` is set in config.json. Each opens a DOM panel in the HUD.
+ * The development controls are icon-only and positioned under the breadcrumbs. Their visibility
+ * is a saved in-app preference; each opens a DOM panel in the HUD.
  */
 export type DevelopmentHudButtonId = 'originalPage' | 'decisions';
 export type HudControlId = HudButtonId | DevelopmentHudButtonId;
@@ -101,18 +99,19 @@ export interface DevelopmentHudButtonDef {
   id: DevelopmentHudButtonId;
   /** The full action, used by assistive/debug seams and the status line. */
   label: string;
-  /** The word painted on the HUD button. */
-  text: string;
+  /** Development controls are icon-only. */
+  text?: never;
 }
 
 export const DEVELOPMENT_HUD_BUTTONS: readonly DevelopmentHudButtonDef[] = [
-  { id: 'originalPage', label: "Show the original page in the HUD (development)", text: 'Original' },
-  { id: 'decisions', label: 'Show the rendering decisions (development)', text: 'Decisions' },
+  { id: 'originalPage', label: 'Show the original page in the HUD (development)' },
+  { id: 'decisions', label: 'Show the rendering decisions (development)' },
 ];
 
 /** The development buttons in force, if the config asks for them. */
 export function shownDevelopmentButtons(): readonly DevelopmentHudButtonDef[] {
-  return config().development?.enabled ? DEVELOPMENT_HUD_BUTTONS : [];
+  // Construct both controls once; the in-app setting only changes visibility, never the scene graph.
+  return DEVELOPMENT_HUD_BUTTONS;
 }
 
 export function isDevelopmentHudButton(id: HudControlId): id is DevelopmentHudButtonId {
@@ -153,6 +152,7 @@ export interface HudLayout {
   /** Development controls, below Places. Present only when development mode is on. */
   development?: Record<DevelopmentHudButtonId, { x: number; y: number; size: number; width: number }>;
   slider: { x: number; y: number; width: number; height: number };
+  transparencySlider: { x: number; y: number; width: number; height: number };
   /** Under the name in the top-left corner, up to the compass. */
   crumbs: { x: number; y: number; width: number; height: number };
   statusY: number;
@@ -162,15 +162,15 @@ export interface HudLayout {
 
 /**
  * Anchors everything to the top-right of a view with these half-extents at the HUD's distance:
- * the compass, under it the way back to the start, then the grid of controls, the buttons with
- * words, the speed slider, and the settings in the corner below. Buttons left out, by the settings
+ * the compass, then the grid of controls, the buttons with words, the speed slider, and the guide
+ * and settings in the corner below. Buttons left out, by the settings
  * or for now (`hidden`), close up the column.
  */
 export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: ReadonlySet<HudControlId> = new Set(), room: HudRoom = {}): HudLayout {
   const brandRoom = room.brandRoom ?? 0;
-  // Development controls add two full-width rows. Include their space when giving way on small views.
+  // Development controls live below the breadcrumbs at top-left, not in the navigation column.
   const developmentButtons = shownDevelopmentButtons();
-  const columnButtons = COLUMN_IN_BUTTONS + (developmentButtons.length ? developmentButtons.length * 1.12 : 0);
+  const columnButtons = COLUMN_IN_BUTTONS;
   // Size the column to the view: honor an enlarged/headset scale and the least hit size, but if the
   // requested column (normal buttons plus any Development rows) cannot fit, give way rather than
   // pushing its bottom off the screen. Below the least hit size only when there is no other way.
@@ -207,13 +207,20 @@ export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: Reado
   const development = developmentButtons.length
     ? ({} as Record<DevelopmentHudButtonId, { x: number; y: number; size: number; width: number }>)
     : undefined;
-  for (const def of developmentButtons) {
-    development![def.id] = wide(cursor - size / 2);
-    cursor -= size + gap;
-  }
+  const devSize = size * 0.72;
+  const devGap = gap * 0.8;
+  const crumbTop = halfH * (1 - CRUMB_TOP_FRACTION);
+  const crumbHeightForDev = Math.min(size * 0.6, (Math.max(size, left - margin * 2 - (-halfW + margin)) * CRUMB_PX_H) / CRUMB_PX_W);
+  const devY = crumbTop - crumbHeightForDev - devGap - devSize / 2;
+  const devLeft = -halfW + margin;
+  developmentButtons.forEach((def, index) => {
+    const x = devLeft + devSize / 2 + index * (devSize + devGap);
+    development![def.id] = { x, y: devY, size: devSize, width: devSize };
+  });
   const sliderHeight = size * 0.8;
   const slider = { x: left + gridW / 2, y: cursor - gap - sliderHeight / 2, width: gridW, height: sliderHeight };
-  cursor = slider.y - sliderHeight / 2 - gap * 2;
+  const transparencySlider = { x: slider.x, y: slider.y - sliderHeight - gap * 0.65, width: slider.width, height: slider.height };
+  cursor = transparencySlider.y - sliderHeight / 2 - gap * 2;
   // Alone in the top-right corner, small, while everything else is hidden.
   const small = size * 0.7;
   for (const def of HUD_BUTTONS.filter((d) => placeOf(d) === 'restore')) {
@@ -227,7 +234,7 @@ export function hudLayout(halfW: number, halfH: number, scale = 1, hidden: Reado
   const crumbsHeight = Math.min(size * 0.6, (crumbsRoom * CRUMB_PX_H) / CRUMB_PX_W);
   const crumbsWidth = (crumbsHeight * CRUMB_PX_W) / CRUMB_PX_H;
   const crumbs = { x: crumbsLeft + crumbsWidth / 2, y: halfH * (1 - CRUMB_TOP_FRACTION) - crumbsHeight / 2, width: crumbsWidth, height: crumbsHeight };
-  return { compass, buttons, ...(development ? { development } : {}), slider, crumbs, statusY: -halfH * 0.6, statusScale: Math.min(1, (halfW * 1.8) / STATUS_WIDTH) };
+  return { compass, buttons, ...(development ? { development } : {}), slider, transparencySlider, crumbs, statusY: -halfH * 0.72, statusScale: Math.min(1, (halfW * 1.8) / STATUS_WIDTH) };
 }
 
 /** What's to be kept clear, in the HUD's units: room above the compass for the name, and the least a button may be. */
@@ -355,6 +362,22 @@ export function paintWordButton(ctx: Ctx, width: number, height: number, text: s
 }
 
 /** Button faces are drawn as shapes, so they don't depend on what fonts exist. */
+function paintDevelopmentButton(ctx: Ctx, size: number, id: DevelopmentHudButtonId): void {
+  const c = size / 2;
+  const u = size * 0.22;
+  ctx.clearRect(0, 0, size, size);
+  ctx.beginPath(); ctx.roundRect(2, 2, size - 4, size - 4, size * 0.2);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.82)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.65)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.strokeStyle = '#eef2ff'; ctx.fillStyle = '#eef2ff'; ctx.lineWidth = Math.max(2, size * 0.045); ctx.lineCap = 'round';
+  if (id === 'originalPage') {
+    ctx.strokeRect(c - u * 0.72, c - u, u * 1.44, u * 2);
+    ctx.beginPath(); ctx.moveTo(c - u * 0.42, c - u * 0.35); ctx.lineTo(c + u * 0.42, c - u * 0.35); ctx.moveTo(c - u * 0.42, c + u * 0.05); ctx.lineTo(c + u * 0.42, c + u * 0.05); ctx.moveTo(c - u * 0.42, c + u * 0.45); ctx.lineTo(c + u * 0.2, c + u * 0.45); ctx.stroke();
+  } else {
+    for (let i = -1; i <= 1; i++) { const y = c + i * u * 0.72; ctx.beginPath(); ctx.arc(c - u * 0.72, y, u * 0.12, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.moveTo(c - u * 0.32, y); ctx.lineTo(c + u * 0.8, y); ctx.stroke(); }
+  }
+}
+
 export function paintButton(ctx: Ctx, size: number, id: HudButtonId): void {
   const c = size / 2;
   const unit = size * 0.26;
@@ -391,29 +414,11 @@ export function paintButton(ctx: Ctx, size: number, id: HudButtonId): void {
       ctx.closePath();
       ctx.fill();
       return;
-    case 'home':
-      ctx.beginPath();
-      ctx.moveTo(c, c - unit * 1.1);
-      ctx.lineTo(c + unit * 1.1, c - unit * 0.05);
-      ctx.lineTo(c + unit * 0.7, c - unit * 0.05);
-      ctx.lineTo(c + unit * 0.7, c + unit);
-      ctx.lineTo(c - unit * 0.7, c + unit);
-      ctx.lineTo(c - unit * 0.7, c - unit * 0.05);
-      ctx.lineTo(c - unit * 1.1, c - unit * 0.05);
-      ctx.closePath();
-      ctx.fill();
-      return;
-    case 'origin':
-      // A map pin.
-      ctx.beginPath();
-      ctx.arc(c, c - unit * 0.35, unit * 0.7, Math.PI * 0.85, Math.PI * 0.15);
-      ctx.lineTo(c, c + unit * 1.05);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = 'rgba(8, 11, 24, 0.9)';
-      ctx.beginPath();
-      ctx.arc(c, c - unit * 0.35, unit * 0.26, 0, Math.PI * 2);
-      ctx.fill();
+    case 'guide':
+      ctx.font = `700 ${size * 0.62}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('?', c, c + size * 0.025);
       return;
     case 'hide':
     case 'restore': {
@@ -593,6 +598,24 @@ function hudMaterial(map: THREE.Texture): THREE.MeshBasicMaterial {
 
 const NORMAL_OPACITY = 0.82;
 
+/** Same footprint and typography as speed, with a plain centred label and 25–100% opacity. */
+export function paintTransparencySlider(ctx: Ctx, width: number, height: number, opacity: number): void {
+  ctx.clearRect(0, 0, width, height);
+  ctx.beginPath(); ctx.roundRect(2, 2, width - 4, height - 4, height * 0.18);
+  ctx.fillStyle = 'rgba(8, 11, 24, 0.78)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(223, 230, 255, 0.55)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.font = `600 ${height * 0.34}px system-ui, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#eef2ff';
+  ctx.fillText('Transparency', width / 2, height * 0.3);
+  const y = height * 0.72; const from = width * SLIDER_INSET; const to = width * (1 - SLIDER_INSET);
+  const fraction = (Math.max(25, Math.min(100, opacity)) - 25) / 75;
+  const knob = from + (to - from) * fraction;
+  ctx.lineCap = 'round'; ctx.lineWidth = height * 0.08; ctx.strokeStyle = 'rgba(223, 230, 255, 0.4)';
+  ctx.beginPath(); ctx.moveTo(from, y); ctx.lineTo(to, y); ctx.stroke();
+  ctx.strokeStyle = '#ffd166'; ctx.beginPath(); ctx.moveTo(from, y); ctx.lineTo(knob, y); ctx.stroke();
+  ctx.fillStyle = 'rgba(223, 230, 255, 0.8)'; ctx.fillRect((from + to) / 2 - 1.5, y - height * 0.11, 3, height * 0.22);
+}
+
 export class Hud {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly texture: THREE.CanvasTexture;
@@ -630,6 +653,10 @@ export class Hud {
   private readonly slider: THREE.Mesh;
   private readonly sliderCtx: CanvasRenderingContext2D;
   private readonly sliderTexture: THREE.CanvasTexture;
+  private readonly transparencySlider: THREE.Mesh;
+  private readonly transparencySliderCtx: CanvasRenderingContext2D;
+  private readonly transparencySliderTexture: THREE.CanvasTexture;
+  private transparencyValue = 100;
   private readonly crumbs: THREE.Mesh;
   private readonly crumbsCtx: CanvasRenderingContext2D;
   private readonly crumbsTexture: THREE.CanvasTexture;
@@ -686,7 +713,8 @@ export class Hud {
 
     const addFace = (id: HudControlId, label: string | undefined, text: string | undefined, parent: THREE.Object3D): void => {
       const buttonCanvas = createCanvas(text ? BUTTON_PX * 3 : BUTTON_PX, BUTTON_PX);
-      if (text) paintWordButton(context2d(buttonCanvas), BUTTON_PX * 3, BUTTON_PX, text);
+      if (isDevelopmentHudButton(id)) paintDevelopmentButton(context2d(buttonCanvas), BUTTON_PX, id);
+      else if (text) paintWordButton(context2d(buttonCanvas), BUTTON_PX * 3, BUTTON_PX, text);
       else paintButton(context2d(buttonCanvas), BUTTON_PX, id as HudButtonId);
       const material = hudMaterial(canvasTexture(buttonCanvas, 1));
       material.opacity = NORMAL_OPACITY;
@@ -703,7 +731,10 @@ export class Hud {
       addFace(def.id, def.label, def.text, restore ? camera : this.controlGroup);
       if (restore) this.buttons.get(def.id)!.visible = false;
     }
-    for (const def of shownDevelopmentButtons()) addFace(def.id, def.label, def.text, this.controlGroup);
+    for (const def of shownDevelopmentButtons()) {
+      addFace(def.id, def.label, undefined, this.controlGroup);
+      this.buttons.get(def.id)!.visible = false;
+    }
     const sliderCanvas = createCanvas(SLIDER_PX_W, SLIDER_PX_H);
     this.sliderCtx = context2d(sliderCanvas);
     this.sliderTexture = canvasTexture(sliderCanvas, 1);
@@ -714,6 +745,13 @@ export class Hud {
     this.slider.renderOrder = 1001;
     this.slider.visible = hud.speedSlider;
     this.controlGroup.add(this.slider);
+    const transparencyCanvas = createCanvas(SLIDER_PX_W, SLIDER_PX_H);
+    this.transparencySliderCtx = context2d(transparencyCanvas);
+    this.transparencySliderTexture = canvasTexture(transparencyCanvas, 1);
+    this.transparencySlider = new THREE.Mesh(square(), hudMaterial(this.transparencySliderTexture));
+    this.transparencySlider.name = 'hud-transparency';
+    this.transparencySlider.renderOrder = 1001;
+    this.controlGroup.add(this.transparencySlider);
     const crumbCanvas = createCanvas(CRUMB_PX_W, CRUMB_PX_H);
     this.crumbsCtx = context2d(crumbCanvas);
     this.crumbsTexture = canvasTexture(crumbCanvas, 1);
@@ -723,6 +761,7 @@ export class Hud {
     this.crumbs.visible = false;
     this.controlGroup.add(this.crumbs);
     this.setSpeed(1);
+    this.setTransparency(100);
     this.setHeading(0);
     this.setViewport(16 / 9, 70);
   }
@@ -768,6 +807,8 @@ export class Hud {
     this.crumbs.scale.set(layout.crumbs.width, layout.crumbs.height, 1);
     this.slider.position.set(layout.slider.x, layout.slider.y, -DISTANCE);
     this.slider.scale.set(layout.slider.width, layout.slider.height, 1);
+    this.transparencySlider.position.set(layout.transparencySlider.x, layout.transparencySlider.y, -DISTANCE);
+    this.transparencySlider.scale.set(layout.transparencySlider.width, layout.transparencySlider.height, 1);
     this.panel.position.set(0, statusY, -DISTANCE);
     this.panel.scale.setScalar(statusScale);
   }
@@ -810,12 +851,12 @@ export class Hud {
     return null;
   }
 
-  /** Shows the trail of places travelled through. With only one, there's nothing to show. */
+  /** Shows the trail from the valley, even when it is the only place in the history. */
   setCrumbs(labels: readonly string[]): void {
     const key = labels.join('\n');
     if (key === this.crumbKey) return;
     this.crumbKey = key;
-    this.crumbs.visible = labels.length > 1 && config().hud.breadcrumbs;
+    this.crumbs.visible = labels.length > 0 && config().hud.breadcrumbs;
     this.crumbsCtx.font = CRUMB_FONT;
     this.crumbRegions = layoutCrumbs(labels, CRUMB_PX_W, (text) => this.crumbsCtx.measureText(text).width);
     paintCrumbs(this.crumbsCtx, this.crumbRegions);
@@ -846,6 +887,29 @@ export class Hud {
     return this.crumbs.visible ? this.crumbRegions.map((region) => region.label) : [];
   }
 
+  /** Shows or hides the two review tools without rebuilding the HUD. */
+  setDevelopmentEnabled(enabled: boolean): void {
+    for (const id of ['originalPage', 'decisions'] as const) {
+      const mesh = this.buttons.get(id);
+      if (mesh) mesh.visible = enabled;
+    }
+  }
+
+  /** Applies one opacity setting to every visible HUD element, including controls and navigation. */
+  setTransparency(value: number): void {
+    this.transparencyValue = Math.max(25, Math.min(100, Number.isFinite(value) ? value : 100));
+    const opacity = this.transparencyValue / 100;
+    for (const mesh of [this.card, this.marker, this.readout, this.slider, this.transparencySlider, this.crumbs, this.panel, this.reticle, ...this.buttons.values()]) {
+      const material = mesh.material as THREE.MeshBasicMaterial;
+      material.transparent = true;
+      material.opacity = opacity * (mesh === this.panel ? 1 : NORMAL_OPACITY);
+      material.needsUpdate = true;
+    }
+    for (const id of this.buttons.keys()) this.refreshButton(id);
+    paintTransparencySlider(this.transparencySliderCtx, SLIDER_PX_W, SLIDER_PX_H, this.transparencyValue);
+    this.transparencySliderTexture.needsUpdate = true;
+  }
+
   /** Shows a movement speed on the slider. */
   setSpeed(speed: number): void {
     paintSlider(this.sliderCtx, SLIDER_PX_W, SLIDER_PX_H, speed);
@@ -853,30 +917,33 @@ export class Hud {
   }
 
   isOnSlider(raycaster: THREE.Raycaster): boolean {
-    // A ray finds a mesh whether it's shown or not.
     return this.slider.visible && raycaster.intersectObject(this.slider, false).length > 0;
   }
 
+  isOnTransparencySlider(raycaster: THREE.Raycaster): boolean {
+    return this.transparencySlider.visible && raycaster.intersectObject(this.transparencySlider, false).length > 0;
+  }
+
   /** Where a ray points along the slider, from 0 to 1, even off its ends: it's being dragged. */
-  sliderFractionFrom(ray: THREE.Ray): number | null {
-    this.slider.updateWorldMatrix(true, false);
+  sliderFractionFrom(ray: THREE.Ray, transparency = false): number | null {
+    const mesh = transparency ? this.transparencySlider : this.slider;
+    mesh.updateWorldMatrix(true, false);
     const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
-      new THREE.Vector3(0, 0, 1).transformDirection(this.slider.matrixWorld),
-      new THREE.Vector3().setFromMatrixPosition(this.slider.matrixWorld),
+      new THREE.Vector3(0, 0, 1).transformDirection(mesh.matrixWorld),
+      new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld),
     );
     const point = ray.intersectPlane(plane, new THREE.Vector3());
     if (!point) return null;
-    const x = this.slider.worldToLocal(point).x + 0.5;
+    const x = mesh.worldToLocal(point).x + 0.5;
     return Math.max(0, Math.min(1, (x - SLIDER_INSET) / (1 - SLIDER_INSET * 2)));
   }
 
-  get sliderMesh(): THREE.Mesh {
-    return this.slider;
-  }
+  get sliderMesh(): THREE.Mesh { return this.slider; }
+  get transparencySliderMesh(): THREE.Mesh { return this.transparencySlider; }
 
   /** Everything the mouse can see of the HUD, for checking how it fits the window. */
   get controls(): THREE.Mesh[] {
-    return [this.card, ...this.buttons.values(), this.slider].filter((mesh) => mesh.visible && (mesh.parent !== this.controlGroup || !this.collapsedValue));
+    return [this.card, ...this.buttons.values(), this.slider, this.transparencySlider].filter((mesh) => mesh.visible && (mesh.parent !== this.controlGroup || !this.collapsedValue));
   }
 
   /** Whether the settings put this button on the HUD. */
@@ -952,11 +1019,11 @@ export class Hud {
     if (!mesh) return;
     const material = mesh.material as THREE.MeshBasicMaterial;
     if (this.disabled.has(id)) {
-      material.opacity = 0.28;
+      material.opacity = 0.28 * (this.transparencyValue / 100);
       material.color.setHex(0xffffff);
       return;
     }
-    material.opacity = this.hovered === id || this.pressed.has(id) ? 1 : NORMAL_OPACITY;
+    material.opacity = (this.hovered === id || this.pressed.has(id) ? 1 : NORMAL_OPACITY) * (this.transparencyValue / 100);
     material.color.setHex(this.pressed.has(id) ? 0xffd166 : 0xffffff);
   }
 

@@ -49,6 +49,8 @@ export class AvatarRuntime {
   private bounds: AvatarBounds | null = null;
   /** Last build failure, for startup reporting; user-initiated failures are returned directly. */
   private lastError: string | undefined;
+  private walkPhase = 0;
+  private walkBlend = 0;
 
   constructor(
     initial: AvatarId | null,
@@ -104,6 +106,21 @@ export class AvatarRuntime {
     this.lastError = undefined;
     void previousSelection;
     return this.result(true, requested, true);
+  }
+
+  /** Swings the built arm and leg joints while walking; eases them to rest when movement stops. */
+  tickWalking(dt: number, walking: boolean): void {
+    if (!this.group || !Number.isFinite(dt) || dt <= 0) return;
+    const step = Math.min(0.08, dt);
+    this.walkBlend += ((walking ? 1 : 0) - this.walkBlend) * Math.min(1, step * 9);
+    if (this.walkBlend > 0.001) this.walkPhase += step * 9.5;
+    for (const child of this.group.children) {
+      const motion = child.userData?.motion;
+      if (motion !== 'arm' && motion !== 'leg') continue;
+      const phase = this.walkPhase + Number(child.userData.phase ?? 0) + (motion === 'arm' ? Math.PI : 0);
+      child.rotation.x = Math.sin(phase) * (motion === 'arm' ? 0.48 : 0.58) * this.walkBlend;
+    }
+    this.group.position.y = Math.abs(Math.sin(this.walkPhase * 2)) * 0.035 * this.walkBlend;
   }
 
   /** Removes and disposes the live avatar, if any. Repeated calls are no-ops; used on App teardown. */

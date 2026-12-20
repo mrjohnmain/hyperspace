@@ -26,7 +26,8 @@ describe('removing active content', () => {
 
   it('removes refresh and competing CSP metas, and base', async () => {
     const { doc } = await prepared('', '<meta http-equiv="refresh" content="0;url=x"><meta http-equiv="Content-Security-Policy" content="default-src *"><base href="https://o.test/">');
-    expect(doc.querySelector('meta[http-equiv="refresh"], base')).toBeNull();
+    expect(doc.querySelector('meta[http-equiv="refresh"]')).toBeNull();
+    expect(doc.querySelector('base')?.getAttribute('href')).not.toBe('https://o.test/');
     expect(doc.querySelectorAll('meta[http-equiv="Content-Security-Policy"]')).toHaveLength(1);
   });
 
@@ -36,6 +37,7 @@ describe('removing active content', () => {
     expect(first.getAttribute('http-equiv')).toBe('Content-Security-Policy');
     expect(first.getAttribute('content')).toContain("default-src 'none'");
     expect(first.getAttribute('content')).not.toContain('script-src');
+    expect(doc.querySelector('base')?.getAttribute('href')).toMatch(/^https?:\/\//);
   });
 
   it('removes active content smuggled inside noscript', async () => {
@@ -52,6 +54,13 @@ describe('routing resources through the proxy', () => {
     expect(img.getAttribute('src')).toBe(proxied('https://site.test/dir/a.png'));
     expect(img.getAttribute('srcset')).toBe(`${proxied('https://site.test/dir/b.png')} 2x, ${proxied('https://site.test/c.png')} 3x`);
     expect(doc.querySelector('source')?.getAttribute('srcset')).toBe(proxied('https://site.test/dir/d.webp'));
+  });
+
+  it('rewrites external SVG image references and image-submit controls through the proxy', async () => {
+    const { doc } = await prepared('<svg><image href="/art/map.png"/><use href="icons.svg#pin"/></svg><input type="image" src="button.png">');
+    expect(doc.querySelector('svg image')?.getAttribute('href')).toBe(proxied('https://site.test/art/map.png'));
+    expect(doc.querySelector('svg use')?.getAttribute('href')).toBe(proxied('https://site.test/dir/icons.svg#pin'));
+    expect(doc.querySelector('input[type="image"]')?.getAttribute('src')).toBe(proxied('https://site.test/dir/button.png'));
   });
 
   it('resolves against a base element', async () => {

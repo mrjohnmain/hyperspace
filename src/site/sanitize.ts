@@ -274,6 +274,17 @@ export async function prepareDocument(html: string, pageUrl: string, fetchText: 
   doc.querySelectorAll('source[srcset]').forEach((source) => {
     source.setAttribute('srcset', rewriteSrcset(source.getAttribute('srcset') ?? '', baseUrl));
   });
+  // SVG image resources and image-submit controls are assets too; leave local fragment
+  // references alone, but resolve and proxy every remote URL just like an <img>.
+  doc.querySelectorAll('svg image, svg feImage, svg use, input[type="image"][src]').forEach((element) => {
+    const isInput = element.tagName.toLowerCase() === 'input';
+    const attribute = isInput ? 'src' : element.hasAttribute('href') ? 'href' : 'xlink:href';
+    const raw = element.getAttribute(attribute);
+    if (!raw || raw.startsWith('#') || raw.startsWith('data:')) return;
+    const abs = absolute(raw, baseUrl);
+    if (abs) element.setAttribute(attribute, proxied(abs));
+    else element.removeAttribute(attribute);
+  });
   doc.querySelectorAll('video').forEach((video) => {
     const poster = absolute(video.getAttribute('poster'), baseUrl);
     if (!poster) return video.remove();
@@ -315,9 +326,18 @@ export async function prepareDocument(html: string, pageUrl: string, fetchText: 
   await Promise.all(styleJobs);
   doc.querySelectorAll('style').forEach((style) => faces.push(...parseFontFaces(style.textContent ?? '')));
 
+  // Proxied assets are same-origin paths. A srcdoc iframe otherwise has an about:srcdoc URL,
+  // and browsers differ in how relative URLs and CSP 'self' are resolved for its opaque sandbox.
+  // An explicit app-origin base makes every rewritten /api/fetch URL resolve to the proxy host.
+  const origin = appOrigin();
+  if (origin) {
+    const base = doc.createElement('base');
+    base.setAttribute('href', `${origin}/`);
+    doc.head.prepend(base);
+  }
   const csp = doc.createElement('meta');
   csp.setAttribute('http-equiv', 'Content-Security-Policy');
-  csp.setAttribute('content', iframeCsp(appOrigin()));
+  csp.setAttribute('content', iframeCsp(origin));
   doc.head.prepend(csp);
 
   const detectedFormBehaviour = detectFormInlineBehaviour(doc);

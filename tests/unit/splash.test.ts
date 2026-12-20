@@ -23,7 +23,8 @@ describe('the welcome', () => {
     const text = document.getElementById('splash')!.textContent!;
     expect(text).toContain('Welcome to HyperSpace');
     expect(text).toContain('web browser you walk through');
-    for (const words of ['Walk', 'Back a page', 'Bookmarks', 'searches the web', 'Enter VR']) expect(text).toContain(words);
+    for (const words of ['Walk forward and backward', 'Turn left and right', 'Back a page', 'Bookmarks', 'Places', 'searches the web', 'Enter VR']) expect(text).toContain(words);
+    expect(text).toContain('Show this guide again');
     expect(document.activeElement).toBe(start());
   });
 

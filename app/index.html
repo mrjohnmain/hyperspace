@@ -62,7 +62,8 @@
       #signin .signin-button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
       #signin .signin-note { margin: 16px 0 0; color: #a8b1d3; font-size: 13px; }
       :is(#bookmarks, #settings, #places):focus { outline: none; }
-      #settings .environments { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+      #settings .environments { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+      #settings .environments legend { grid-column: 1 / -1; }
       #settings .choice.with-thumbnail { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px;
         border: 1px solid rgb(223 230 255 / 20%); border-radius: 8px; cursor: pointer; }
       #settings .choice.with-thumbnail:has(input:checked) { border-color: #ffd166; background: rgb(255 209 102 / 10%); }
@@ -70,6 +71,13 @@
       #settings .choice.with-thumbnail:has(input:focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
       #settings .thumbnail { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; background: #0b1030; }
       #settings .layouts { margin-top: 12px; }
+      #settings .avatar-view-offset-row, #settings .avatar-size-row { display: grid; grid-template-columns: minmax(90px, 140px) minmax(100px, 1fr) 54px; align-items: center; gap: 12px; margin: 8px 0; }
+      #settings .avatar-view-offset-row input[type=range], #settings .avatar-size-row input[type=range], #settings .hud-appearance input[type=range] { width: 100%; margin: 0; padding: 0; accent-color: #ffd166; }
+      #settings .hud-appearance > label { margin-bottom: 8px; }
+      #settings .development-tools-setting label, #settings label.help-choice { display: flex; align-items: center; gap: 10px; width: fit-content; flex: none; margin: 0 0 8px; }
+      #settings .development-tools-setting input[type=checkbox], #settings label.help-choice input[type=checkbox] { margin: 0 2px 0 0; }
+      #settings .environments .choice { min-width: 0; }
+      @media (max-width: 520px) { #settings .environments { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       #settings .trees { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
       #settings .trees label { flex: 0 0 auto; }
       #settings .trees input[type="range"] { flex: 1 1 auto; width: auto; margin: 0; padding: 0; accent-color: #ffd166; }
@@ -122,7 +130,10 @@
       :is(#bookmarks, #settings, #places) input:is([type="radio"], [type="checkbox"]) { display: inline-block; flex: none; width: 18px; height: 18px;
         margin: 0; padding: 0; accent-color: #ffd166; }
       /* Room to breathe: a little wider, more padding, and space between the sections of a tab. */
-      #settings { width: min(760px, calc(100vw - 32px)); padding: 22px 24px; }
+      #settings { width: min(760px, calc(100vw - 32px)); height: min(760px, calc(100vh - 48px)); padding: 22px 24px;
+        display: flex; flex-direction: column; overflow: hidden; }
+      #settings > .panel-head, #settings > .account, #settings > .tabs { flex: 0 0 auto; }
+      #settings > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
       #settings .tabs { margin: 4px 0 20px; }
       #settings h3 { margin: 22px 0 10px; font-size: 15px; }
       #settings [role="tabpanel"] > :first-child, #settings [role="tabpanel"] > section > :first-child { margin-top: 0; }
@@ -167,11 +178,12 @@
   <body>
     <div id="brand"><img src="/logo.svg" alt="" width="28" height="28" /><span>HyperSpace</span></div>
     <div id="help">
-      Drag to look · <kbd>←</kbd><kbd>→</kbd> turn · <kbd>↑</kbd><kbd>↓</kbd> walk ·
+      Drag to look · <kbd>W</kbd><kbd>S</kbd> walk · <kbd>A</kbd><kbd>D</kbd> turn ·
+      <kbd>←</kbd><kbd>→</kbd> turn · <kbd>↑</kbd><kbd>↓</kbd> walk ·
       <kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> step sideways · <kbd>Shift</kbd>+<kbd>↑</kbd><kbd>↓</kbd> look ·
       <kbd>Space</kbd>/<kbd>Click</kbd> open · <kbd>Backspace</kbd> back ·
-      <kbd>H</kbd> home · <kbd>V</kbd> valley · <kbd>B</kbd> bookmarks · <kbd>P</kbd> places · <kbd>S</kbd> settings ·
-      <kbd>M</kbd> mouse look · <kbd>U</kbd> hide controls · <kbd>?</kbd> welcome
+      <kbd>B</kbd> bookmarks · <kbd>P</kbd> places ·
+      <kbd>M</kbd> mouse look · <kbd>U</kbd> hide controls · <kbd>?</kbd> guide
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

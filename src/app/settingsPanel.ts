@@ -7,7 +7,7 @@ import { PanelDom, SocialSections, type SocialPanelOptions } from './socialPanel
 
 export type { EnvironmentChoice, SocialPanelOptions } from './socialPanel';
 
-export type SettingsTab = 'landscape' | 'friends' | 'feeds' | 'profile';
+export type SettingsTab = 'landscape' | 'display' | 'friends' | 'feeds' | 'profile';
 
 export interface SettingsPanelOptions extends SocialPanelOptions {
   /** Who's signed in. With signOut, shows their name, and a Profile tab with Sign out and deleting the account. */
@@ -21,6 +21,7 @@ export interface SettingsPanelOptions extends SocialPanelOptions {
 
 const TABS: { tab: SettingsTab; label: string }[] = [
   { tab: 'landscape', label: 'Landscape' },
+  { tab: 'display', label: 'Display' },
   { tab: 'friends', label: 'Friends' },
   { tab: 'feeds', label: 'Feeds' },
   { tab: 'profile', label: 'Profile' },
@@ -82,6 +83,7 @@ export class SettingsPanel {
 
     this.sections = new SocialSections(d, options);
     this.panes.set('landscape', this.sections.landscape);
+    this.panes.set('display', this.sections.display);
     this.panes.set('friends', this.sections.friends);
     this.panes.set('feeds', this.sections.feeds);
     if (this.profile) this.panes.set('profile', this.profile.root);

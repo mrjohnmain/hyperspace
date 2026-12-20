@@ -32,15 +32,9 @@ describe('parseConfig', () => {
     expect(parseConfig([]).problems).toEqual(['The settings should be an object']);
   });
 
-  it('ships Development aids on for Alpha review, while the switch still turns them off or on', () => {
-    expect(DEFAULT_CONFIG.development.enabled).toBe(true);
-    expect(parseConfig({}).config.development.enabled).toBe(true);
-    expect(parseConfig({ development: { enabled: false } }).config.development.enabled).toBe(false);
-    expect(parseConfig({ development: { enabled: true } }).config.development.enabled).toBe(true);
-    // A malformed value falls back to the review default, and is reported.
-    const malformed = parseConfig({ development: { enabled: 'no' } });
-    expect(malformed.config.development.enabled).toBe(true);
-    expect(malformed.problems).toEqual(['development.enabled should be a boolean']);
+  it('keeps Development tools out of deployment config', () => {
+    expect(DEFAULT_CONFIG).not.toHaveProperty('development');
+    expect(parseConfig({ development: { enabled: false } }).problems).toContain('Unknown setting development');
   });
 
   it('brings numbers into range', () => {

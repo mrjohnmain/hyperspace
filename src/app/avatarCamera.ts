@@ -16,7 +16,7 @@ import type { AvatarId } from '../scene/avatars/catalog';
 import { CAMERA_RADIUS, BOOM_CLEARANCE, boomCollision, type BoomCollisionResult, type CollisionSpace } from './avatarCollision';
 
 /** Actual back, in metres, below which a third-person view would put the camera too close to read as behind the avatar. Selection remains; only this frame's view falls back. */
-export const CRAMPED_BACK = 1.1;
+export const CRAMPED_BACK = 0.45;
 /** Minimum height of the boom camera above outdoor terrain at its target, above its desired 2.15 m rig-local height. */
 export const TERRAIN_CLEARANCE = 0.25;
 

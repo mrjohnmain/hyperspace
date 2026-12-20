@@ -15,8 +15,8 @@ export interface Motion {
 const clampUnit = (n: number) => Math.max(-1, Math.min(1, n));
 
 /**
- * Left and right (arrows or A/D) turn, or step sideways with Shift. Up and down arrows walk, or
- * look up and down with Shift. The letter keys are left free for shortcuts.
+ * WASD moves and turns; the arrow keys do the same, with Shift changing the arrows to sideways
+ * steps and looking up or down.
  */
 export function readMotion(keys: ReadonlySet<string>, held: ReadonlySet<HudControlId>): Motion {
   const has = (code: string) => (keys.has(code) ? 1 : 0);
@@ -24,11 +24,11 @@ export function readMotion(keys: ReadonlySet<string>, held: ReadonlySet<HudContr
   const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
   const sideways = clampUnit(has('ArrowRight') - has('ArrowLeft'));
   const upDown = has('ArrowUp') - has('ArrowDown');
-  const forward = clampUnit((shift ? 0 : upDown) + on('forward') - on('backward'));
+  const forward = clampUnit((shift ? 0 : upDown) + has('KeyW') - has('KeyS') + on('forward') - on('backward'));
   return {
     forward,
     strafe: clampUnit((shift ? sideways : 0) + on('strafeRight') - on('strafeLeft')),
-    yaw: clampUnit((shift ? 0 : -sideways) + on('turnLeft') - on('turnRight')),
+    yaw: clampUnit((shift ? 0 : -sideways) + has('KeyA') - has('KeyD') + on('turnLeft') - on('turnRight')),
     pitch: clampUnit((shift ? upDown : 0) + on('lookUp') - on('lookDown')),
   };
 }

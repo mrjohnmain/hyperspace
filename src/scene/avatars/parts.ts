@@ -375,6 +375,21 @@ function mergeTagged(id: string, pieces: Piece[], col: number): { geometry: THRE
   return { geometry: merged, tags };
 }
 
+function avatarMotionKey(avatar: string, tag: string): string | null {
+  const match = /^(arm|hand|leg|boot)-(left|right)$/.exec(tag);
+  if (match) return `${match[1] === 'arm' || match[1] === 'hand' ? 'arm' : 'leg'}-${match[2]}`;
+  // Handheld profession props follow the hand carrying them rather than floating in place.
+  if (avatar === 'engineer' && tag.startsWith('wrench-')) return 'arm-right';
+  if (avatar === 'engineer' && tag.startsWith('blueprint')) return 'arm-left';
+  if (avatar === 'chef' && tag.startsWith('spoon-')) return 'arm-right';
+  if (avatar === 'police' && tag.startsWith('baton')) return 'arm-right';
+  return null;
+}
+function avatarMotionPivot(key: string): [number, number, number] {
+  const side = key.endsWith('left') ? -1 : 1;
+  return key.startsWith('arm') ? [side * 0.34, 1.23, 0.012] : [side * 0.15, 0.78, 0.012];
+}
+
 function hex(col: number): string { return col.toString(16).padStart(6, '0'); }
 
 class BuiltAvatarGroup extends THREE.Group implements AvatarGroup {
@@ -412,7 +427,12 @@ export function assembleAvatar(adapter: AvatarAdapter): AvatarGroup {
     adapter.build(builder);
     if (!builder.parts.length) throw new Error(`Avatar "${adapter.id}" built no parts.`);
     const byColor = new Map<number, Piece[]>();
-    for (const piece of builder.parts) byColor.set(piece.color, [...(byColor.get(piece.color) ?? []), piece]);
+    const moving = new Map<string, Piece[]>();
+    for (const piece of builder.parts) {
+      const motionKey = avatarMotionKey(adapter.id, piece.tag);
+      if (motionKey) moving.set(motionKey, [...(moving.get(motionKey) ?? []), piece]);
+      else byColor.set(piece.color, [...(byColor.get(piece.color) ?? []), piece]);
+    }
     const allPieces = builder.parts.slice();
     builder.release(); // assembly owns the pieces now; each is disposed exactly once on success or failure
     const remaining = new Set(allPieces);
@@ -420,15 +440,25 @@ export function assembleAvatar(adapter: AvatarAdapter): AvatarGroup {
     group = new BuiltAvatarGroup([material]);
     group.name = `avatar-${adapter.id}`;
     try {
-      for (const [col, pieces] of byColor) {
-        const merged = mergeTagged(adapter.id, pieces, col); // leaves piece disposal to the assembler below
-      pieces.forEach((piece) => { piece.geometry.dispose(); remaining.delete(piece); }); // merged output is independent
-      const mesh = new THREE.Mesh(merged.geometry, material);
-        mesh.name = `avatar-${adapter.id}-${hex(col)}`;
-        mesh.castShadow = true;
-        mesh.receiveShadow = false;
+      const addMerged = (parent: THREE.Object3D, pieces: Piece[], col: number, prefix: string) => {
+        const merged = mergeTagged(adapter.id, pieces, col);
+        pieces.forEach((piece) => { piece.geometry.dispose(); remaining.delete(piece); });
+        const mesh = new THREE.Mesh(merged.geometry, material);
+        mesh.name = `${prefix}-${hex(col)}`; mesh.castShadow = true; mesh.receiveShadow = false;
         mesh.userData = { avatarId: adapter.id, color: col, tags: [...merged.tags] };
-        group.add(mesh);
+        parent.add(mesh);
+      };
+      for (const [col, pieces] of byColor) addMerged(group, pieces, col, `avatar-${adapter.id}`);
+      for (const [key, pieces] of moving) {
+        const pivot = avatarMotionPivot(key);
+        const joint = new THREE.Group(); joint.name = `avatar-motion-${key}`;
+        joint.position.set(...pivot);
+        joint.userData = { motion: key.startsWith('arm') ? 'arm' : 'leg', phase: key.endsWith('left') ? 0 : Math.PI };
+        for (const piece of pieces) piece.geometry.translate(-pivot[0], -pivot[1], -pivot[2]);
+        const byJointColor = new Map<number, Piece[]>();
+        for (const piece of pieces) byJointColor.set(piece.color, [...(byJointColor.get(piece.color) ?? []), piece]);
+        for (const [col, sameColor] of byJointColor) addMerged(joint, sameColor, col, `avatar-${adapter.id}`);
+        group.add(joint);
       }
     } catch (error) {
       remaining.forEach((piece) => piece.geometry.dispose()); // pieces not yet merged keep ownership here

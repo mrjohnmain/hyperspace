@@ -221,15 +221,17 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
 
   // The path that leads to each cabin, by the cabin it leads to.
   const pathTo = new Map<number, THREE.Mesh>();
-  for (const edge of village.paths) {
-    const path = new THREE.Mesh(buildRibbon(edge.points, PATH_WIDTH, heightAt), pathMaterial);
-    path.name = 'path';
-    group.add(path);
-    pathTo.set(edge.to, path);
+  if (environment.villagePaths !== false) {
+    for (const edge of village.paths) {
+      const path = new THREE.Mesh(buildRibbon(edge.points, PATH_WIDTH, heightAt), pathMaterial);
+      path.name = 'path';
+      group.add(path);
+      pathTo.set(edge.to, path);
+    }
   }
 
   // The other villages' clearings, and the signs that name them and point the way.
-  for (const cluster of land.clusters.slice(1)) {
+  if (environment.villagePaths !== false) for (const cluster of land.clusters.slice(1)) {
     // Its texture at the paths' scale, one tile to a path's width, rather than one across the whole disc.
     const disc = new THREE.CircleGeometry(CLEARING_RADIUS, 32);
     const uv = disc.attributes.uv;
@@ -244,7 +246,13 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
   group.add(signs.group);
 
   const parts = createCabinParts();
-  const huts = village.huts.map((placement) => buildHut(placement, styles[placement.index], parts, cabins.cabinFor(placement.index), { seed: cabinSeed(styles[placement.index], placement.index), environment: environment.name }));
+  const nonBeachCabins = cabins.styles.filter((cabin) => cabin.style !== 'beach');
+  const cabinFor = (index: number) => {
+    const cabin = cabins.cabinFor(index);
+    if (environment.name !== 'cloudCity' || cabin.style !== 'beach' || !nonBeachCabins.length) return cabin;
+    return nonBeachCabins[index % nonBeachCabins.length];
+  };
+  const huts = village.huts.map((placement) => buildHut(placement, styles[placement.index], parts, cabinFor(placement.index), { seed: cabinSeed(styles[placement.index], placement.index), environment: environment.name }));
   huts.forEach((hut) => group.add(hut.group));
 
   const { treeSeed } = config().world;
@@ -361,9 +369,11 @@ export function buildWorld(styles: DoorStyle[], skySeed = Math.floor(Math.random
         search.door.paint(style);
         return search;
       }
-      const path = new THREE.Mesh(buildRibbon(SEARCH_PATH, PATH_WIDTH, heightAt), pathMaterial);
-      path.name = 'path';
-      group.add(path);
+      if (environment.villagePaths !== false) {
+        const path = new THREE.Mesh(buildRibbon(SEARCH_PATH, PATH_WIDTH, heightAt), pathMaterial);
+        path.name = 'path';
+        group.add(path);
+      }
       search = buildHut(SEARCH_CABIN, style, parts, cabins.cabinFor(SEARCH_CABIN.index), { seed: SEARCH_SEED, environment: environment.name });
       group.add(search.group);
       colliders.push(hutCollider(SEARCH_CABIN));
